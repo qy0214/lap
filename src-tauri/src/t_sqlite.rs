@@ -40,7 +40,15 @@ use walkdir::WalkDir;
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
 static THUMB_BACKGROUND_TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static THUMB_BACKGROUND_GENERATION_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-const MAX_BACKGROUND_THUMB_GENERATIONS: usize = 4;
+/// Adaptive concurrency for background thumbnail generation.
+/// Auto mode scales with CPU cores (keeping headroom for the UI thread) and
+/// caps so very large machines do not decode dozens of images at once.
+fn background_thumb_generation_limit() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    cores.saturating_sub(2).clamp(2, 16)
+}
 
 fn subtree_like_pattern(path: &str) -> String {
     let separator = std::path::MAIN_SEPARATOR;
@@ -161,7 +169,7 @@ fn thumb_background_tasks() -> &'static Mutex<HashSet<String>> {
 
 pub(crate) fn thumb_background_generation_permits() -> Arc<Semaphore> {
     THUMB_BACKGROUND_GENERATION_PERMITS
-        .get_or_init(|| Arc::new(Semaphore::new(MAX_BACKGROUND_THUMB_GENERATIONS)))
+        .get_or_init(|| Arc::new(Semaphore::new(background_thumb_generation_limit())))
         .clone()
 }
 
