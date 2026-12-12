@@ -109,7 +109,7 @@ fn build_libheif() {
         configure.arg("-DCMAKE_CXX_FLAGS=/DLIBDE265_STATIC_BUILD");
     }
 
-    run_command(&mut configure, "configure libheif");
+    run_cmake_configure(&mut configure, is_windows, &binary_dir, "configure libheif");
 
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());
     run_command(
@@ -128,7 +128,7 @@ fn build_libheif() {
 
     // Link - locate the static library output.
     // libheif's output name differs across platforms/build systems; keep it permissive.
-    let candidates: [(&str, PathBuf); 14] = [
+    let candidates: [(&str, PathBuf); 15] = [
         ("heif", binary_dir.join("libheif.a")),
         ("heif", binary_dir.join("Release").join("libheif.a")),
         ("heif", binary_dir.join("libheif").join("libheif.a")),
@@ -161,6 +161,7 @@ fn build_libheif() {
             "libheif",
             binary_dir.join("libheif").join("Debug").join("libheif.lib"),
         ),
+        ("heif", binary_dir.join("libheif").join("heif.lib")),
     ];
 
     let (lib_name, lib_path) = match candidates.iter().find(|(_, p)| p.exists()) {
@@ -440,7 +441,12 @@ fn build_libjpeg(manifest_dir: &Path, out_dir: &Path, is_windows: bool) -> Optio
             .arg(source_dir.as_os_str())
             .current_dir(&binary_dir);
 
-        run_command(&mut configure, "configure libjpeg-turbo");
+        run_cmake_configure(
+            &mut configure,
+            is_windows,
+            &binary_dir,
+            "configure libjpeg-turbo",
+        );
 
         let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());
         run_command(
@@ -488,7 +494,7 @@ fn build_libde265(
     let binary_dir = build_root.join("build");
     fs::create_dir_all(&binary_dir).unwrap();
 
-    let candidates: [(&str, PathBuf); 13] = [
+    let candidates: [(&str, PathBuf); 14] = [
         ("de265", binary_dir.join("libde265.a")),
         ("de265", binary_dir.join("Release").join("libde265.a")),
         ("de265", binary_dir.join("libde265").join("libde265.a")),
@@ -523,6 +529,12 @@ fn build_libde265(
                 .join("Debug")
                 .join("libde265.lib"),
         ),
+        // NMake / single-config MSVC generators emit the MSVC-named library
+        // directly inside the libde265 subdirectory.
+        (
+            "libde265",
+            binary_dir.join("libde265").join("libde265.lib"),
+        ),
     ];
 
     let is_msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
@@ -554,7 +566,12 @@ fn build_libde265(
                 .arg("-DCMAKE_CXX_FLAGS_RELEASE=/O1 /Ob2 /DNDEBUG");
         }
 
-        run_command(&mut configure, "configure libde265");
+        run_cmake_configure(
+            &mut configure,
+            use_cmake_default_generator,
+            &binary_dir,
+            "configure libde265",
+        );
 
         let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());
         run_command(
@@ -678,4 +695,67 @@ fn run_command(command: &mut Command, description: &str) {
     if !status.success() {
         panic!("Failed to {description}: exit status {status}");
     }
+}
+
+fn find_ninja() -> Option<PathBuf> {
+    let binary = if cfg!(windows) { "ninja.exe" } else { "ninja" };
+    if let Ok(path_var) = env::var("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn try_run_command(command: &mut Command, description: &str) -> Result<(), String> {
+    let status = command
+        .status()
+        .map_err(|e| format!("Failed to {description}: {e}"))?;
+    if !status.success() {
+        return Err(format!("Failed to {description}: exit status {status}"));
+    }
+    Ok(())
+}
+
+/// Configure a CMake project. On Windows, when the default generator fails
+/// (e.g. the Visual Studio instance is not registered with vswhere, which
+/// makes "could not find any instance of Visual Studio" unavoidable), retry
+/// once with the Ninja generator, which only needs cl.exe/rc.exe/nasm on PATH.
+fn run_cmake_configure(
+    configure: &mut Command,
+    is_windows: bool,
+    binary_dir: &Path,
+    description: &str,
+) {
+    if !is_windows {
+        try_run_command(configure, description).unwrap_or_else(|e| panic!("{e}"));
+        return;
+    }
+    if try_run_command(configure, description).is_ok() {
+        return;
+    }
+    println!(
+        "cargo:warning={description}: default generator failed, retrying with the Ninja generator"
+    );
+    // The failed default attempt leaves a cache that pins the old generator;
+    // Ninja refuses to run against it, so clear the stale build directory first.
+    let cache = binary_dir.join("CMakeCache.txt");
+    if cache.exists() {
+        let _ = fs::remove_file(&cache);
+    }
+    let files = binary_dir.join("CMakeFiles");
+    if files.exists() {
+        let _ = fs::remove_dir_all(&files);
+    }
+    // CMake accepts -G after the source path, so the already-built command can
+    // simply be extended with the fallback generator.
+    configure.arg("-G").arg("Ninja");
+    if let Some(ninja) = find_ninja() {
+        configure.arg("-DCMAKE_MAKE_PROGRAM").arg(ninja);
+    }
+    try_run_command(configure, description)
+        .unwrap_or_else(|e| panic!("{e} (Ninja fallback also failed)"));
 }

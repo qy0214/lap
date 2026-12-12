@@ -66,6 +66,65 @@ struct Anchor {
     cy: f32,
 }
 
+/// Load an image for face analysis.
+///
+/// JPEG originals are decoded with libjpeg-turbo scaled decoding targeted at
+/// the detection input size (~640px), avoiding full-size decode of large
+/// photos (a 50MP image decodes ~64x less data on the 1/8 scale). Other
+/// formats fall back to the generic decoder.
+fn load_for_face_analysis(path: &str) -> Result<DynamicImage, String> {
+    const DETECT_TARGET: u32 = 640;
+    if crate::t_image::is_jpeg_path(path) {
+        if let Ok((bytes, width, height)) =
+            crate::t_jpeg::decode_rgb8_scaled(path, DETECT_TARGET, DETECT_TARGET)
+        {
+            if let Some(rgb) = image::RgbImage::from_raw(width, height, bytes) {
+                return Ok(DynamicImage::ImageRgb8(rgb));
+            }
+        }
+        // fall through to the generic decoder on failure
+    }
+    image::open(path).map_err(|e| format!("Failed to open image: {}", e))
+}
+
+type PendingFaceWrite = (i64, i32, Vec<(String, Vec<f32>)>);
+
+/// Write a batch of face results in a single transaction. Batching reduces
+/// fsync overhead from one transaction per image to one per batch.
+fn flush_pending_face_writes(
+    db_conn: &rusqlite::Connection,
+    pending: &mut Vec<PendingFaceWrite>,
+    total_faces: &mut usize,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let tx = match db_conn.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => {
+            eprintln!("Failed to begin face write batch: {}", e);
+            pending.clear();
+            return;
+        }
+    };
+    for (file_id, status, faces) in pending.iter() {
+        if let Err(e) = t_sqlite::Face::mark_scanned_with_conn(&tx, *file_id, *status) {
+            eprintln!("Failed to mark file {} as scanned: {}", file_id, e);
+            continue;
+        }
+        for (bbox_json, embedding) in faces {
+            match t_sqlite::Face::add_with_conn(&tx, *file_id, bbox_json, embedding) {
+                Ok(_) => *total_faces += 1,
+                Err(e) => eprintln!("Failed to store face: {}", e),
+            }
+        }
+    }
+    if let Err(e) = tx.commit() {
+        eprintln!("Failed to commit face write batch: {}", e);
+    }
+    pending.clear();
+}
+
 pub struct FaceEngine {
     detection_model: Option<Session>, // RetinaFace
     embedding_model: Option<Session>, // MobileFaceNet
@@ -453,7 +512,7 @@ impl FaceEngine {
         &mut self,
         image_path: &str,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
-        let img = image::open(image_path).map_err(|e| format!("Failed to open image: {}", e))?;
+        let img = load_for_face_analysis(image_path)?;
         self.process_dynamic_image(&img)
     }
 
@@ -741,6 +800,8 @@ pub fn run_face_indexing(
             }
         };
 
+        let mut pending_writes: Vec<PendingFaceWrite> = Vec::new();
+
         for (file_id, file_path, width, height) in files {
             if *cancel_token.lock().unwrap() {
                 cancelled = true;
@@ -792,44 +853,33 @@ pub fn run_face_indexing(
                     let has_faces = !faces.is_empty();
                     let status = if has_faces { 1 } else { 2 };
 
-                    if let Err(e) =
-                        t_sqlite::Face::mark_scanned_with_conn(&db_conn, file_id, status)
-                    {
-                        eprintln!("Failed to mark file {} as scanned: {}", file_id, e);
+                    let mut face_rows = Vec::with_capacity(faces.len());
+                    for face_data in &faces {
+                        let bbox_json = serde_json::json!({
+                            "x": face_data.bbox.x,
+                            "y": face_data.bbox.y,
+                            "width": face_data.bbox.width,
+                            "height": face_data.bbox.height,
+                            "confidence": face_data.bbox.confidence,
+                        })
+                        .to_string();
+                        face_rows.push((bbox_json, face_data.embedding.clone()));
                     }
-
-                    if has_faces {
-                        for face_data in &faces {
-                            let bbox_json = serde_json::json!({
-                                "x": face_data.bbox.x,
-                                "y": face_data.bbox.y,
-                                "width": face_data.bbox.width,
-                                "height": face_data.bbox.height,
-                                "confidence": face_data.bbox.confidence,
-                            })
-                            .to_string();
-
-                            match t_sqlite::Face::add_with_conn(
-                                &db_conn,
-                                file_id,
-                                &bbox_json,
-                                &face_data.embedding,
-                            ) {
-                                Ok(_) => total_faces += 1,
-                                Err(e) => eprintln!("Failed to store face: {}", e),
-                            }
-                        }
-                    }
+                    pending_writes.push((file_id, status, face_rows));
                 }
                 Err(e) => {
                     if !crate::t_utils::content_readable(&file_path) { continue; }
                     eprintln!("Failed to process image {}: {}", file_path, e);
                     // Do not retry files the decoder cannot read on every resume.
                     // Status 2 means the image was processed without a face result.
-                    if let Err(mark_error) = t_sqlite::Face::mark_scanned_with_conn(&db_conn, file_id, 2) {
-                        eprintln!("Failed to mark unreadable file {} as skipped: {}", file_id, mark_error);
-                    }
+                    pending_writes.push((file_id, 2, Vec::new()));
                 }
+            }
+
+            // Batch DB writes: one transaction per 32 images instead of one
+            // transaction per image.
+            if pending_writes.len() >= 32 {
+                flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
             }
 
             // Periodic progress update (every 10 files or at end)
@@ -851,6 +901,9 @@ pub fn run_face_indexing(
                 );
             }
         }
+
+        // Flush any results gathered before the loop ended (including cancel).
+        flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
 
         if cancelled {
             let _ = app_handle.emit(

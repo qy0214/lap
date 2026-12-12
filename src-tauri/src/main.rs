@@ -237,6 +237,7 @@ async fn main() {
             t_cmds::switch_library,
             t_cmds::is_database_corrupted,
             t_cmds::get_library_info,
+            t_cmds::get_device_profile,
             t_cmds::get_thumbnail_cache_size,
             t_cmds::save_library_state,
             t_cmds::get_library_state,

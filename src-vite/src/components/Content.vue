@@ -737,6 +737,7 @@ import { getExternalDropUris, getExternalHttpDropUrls, getExternalFileDropPaths,
 import PrintImage from '@/components/PrintImage.vue';
 import { defineAsyncComponent, ref, shallowRef, watch, computed, createVNode, onMounted, onBeforeUnmount, nextTick, render, markRaw } from 'vue';
 import { emit as tauriEmit, listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { WebviewWindow, getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { PREVIEW_WINDOW_FOCUS_RESTORED } from '@/common/previewWindow';
@@ -11629,8 +11630,18 @@ function invalidateRawThumbnailPolicy() {
   appliedRawThumbnailPolicies.clear();
   invalidateThumbnailRequests();
 }
+// Adaptive thumbnail-fetch concurrency: start conservative, then scale with
+// CPU cores once the device profile arrives (auto rule from the perf plan).
+let thumbnailSchedulerConcurrency = 4;
+invoke('get_device_profile')
+  .then((profile: any) => {
+    const cores = Number(profile?.logicalCores) || 4;
+    thumbnailSchedulerConcurrency = Math.min(16, Math.max(2, cores - 2));
+  })
+  .catch(() => {});
 const thumbnailScheduler = createThumbnailScheduler({
   // Cache-read IPC has a separate budget from backend background generation.
+  concurrency: () => thumbnailSchedulerConcurrency,
   priority: (task: any) => task.requestId !== currentThumbRequestId ? null
     : thumbnailPriorities.get(Number(task.file.id)) ?? (task.viewportBound ? null : 2),
   loadBatch: (tasks: any[]) => getFileThumbs(tasks.map(({ file }) => ({ fileId: file.id })), tasks[0].thumbnailSize, tasks[0].forceRegenerate),

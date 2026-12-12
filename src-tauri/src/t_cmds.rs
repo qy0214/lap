@@ -476,6 +476,18 @@ pub async fn switch_library(app_handle: tauri::AppHandle, id: String) -> Result<
     Ok(())
 }
 
+/// Device profile for adaptive concurrency decisions on the frontend.
+#[tauri::command]
+pub fn get_device_profile() -> Result<serde_json::Value, String> {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    Ok(serde_json::json!({
+        "logicalCores": cores,
+        "platform": std::env::consts::OS,
+    }))
+}
+
 #[tauri::command]
 pub async fn get_thumbnail_cache_size() -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(t_config::get_thumbnail_cache_size)

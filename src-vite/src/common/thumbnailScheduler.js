@@ -1,6 +1,9 @@
 // One queue for all thumbnail batches in the main grid. Running IPC requests
 // finish normally; only queued work can be discarded or reprioritized.
 export function createThumbnailScheduler({ loadBatch, priority, concurrency = 4, batchSize = 4 }) {
+  // `concurrency` may be a number or a () => number so callers can adapt it
+  // asynchronously (e.g. after fetching a device profile from the backend).
+  const concurrencyOf = typeof concurrency === 'function' ? concurrency : () => concurrency;
   const tasks = new Map();
   let active = 0;
   let scheduled = false;
@@ -43,7 +46,7 @@ export function createThumbnailScheduler({ loadBatch, priority, concurrency = 4,
     for (const task of tasks.values()) {
       if (!task.running && taskPriority(task) == null) settle(task);
     }
-    while (active < concurrency) {
+    while (active < concurrencyOf()) {
       const queued = [...tasks.values()]
         .filter(task => !task.running && taskPriority(task) != null)
         .sort((a, b) => taskPriority(a) - taskPriority(b));
