@@ -1,3 +1,5 @@
+> ⚠️ **实验性能模式**：本仓库为 julyx10/lap 的性能优化实验 fork，改动可能不稳定，仅供实验测试。
+
 <div align="center">
   <img src="docs/public/icon.png" alt="Lap Logo" width="120" style="border-radius: 20px">
   <h1>Lap - Private Local Photo Manager</h1>
