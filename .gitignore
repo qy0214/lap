@@ -13,3 +13,6 @@ set_db_version.py
 set_version.py
 publish_release.sh
 release-downloads.sh
+
+# Local build tooling (portable cmake/nasm/ninja, env scripts, bench bats)
+.tools/
