@@ -143,8 +143,20 @@ jobs:
       - name: Install pinned Tauri CLI
         run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
 
+      - name: Detect Apple signing secrets
+        id: apple_signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "APPLE_CERTIFICATE not configured - building unsigned bundle (fork fallback)"
+          fi
+
       - name: Build and Sign (macOS ${{ matrix.arch }})
-        if: contains(matrix.platform, 'macos')
+        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed == 'true'
         uses: tauri-apps/tauri-action@v0.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -155,6 +167,18 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tauriScript: tauri
+          args: --verbose --target ${{ matrix.target }}
+
+      - name: Build unsigned macOS bundle (no Apple certificate configured)
+        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed != 'true'
+        uses: tauri-apps/tauri-action@v0.5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APTABASE_KEY: ${{ secrets.APTABASE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tauriScript: tauri
           args: --verbose --target ${{ matrix.target }}
@@ -187,7 +211,7 @@ jobs:
 
       # Notarize and Staple (Sync)
       - name: Notarize and Staple
-        if: contains(matrix.platform, 'macos')
+        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
