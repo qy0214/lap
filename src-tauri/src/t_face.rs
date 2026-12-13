@@ -11,7 +11,7 @@ use ort::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
 // cancellation token for face indexing
@@ -125,6 +125,103 @@ fn flush_pending_face_writes(
     pending.clear();
 }
 
+/// One pending face-index task.
+struct FaceTask {
+    file_id: i64,
+    original_width: i64,
+    original_height: i64,
+    source: FaceImageSource,
+}
+
+enum FaceImageSource {
+    /// Stored thumbnail bytes (preferred; already in memory).
+    Bytes(Vec<u8>),
+    /// Original file on disk (fallback when no thumbnail is available).
+    Path(String),
+}
+
+enum FaceTaskOutcome {
+    /// A worker stopped prematurely (model load failure or panic). Remaining
+    /// tasks stay unprocessed and are picked up by the next indexing run.
+    WorkerStopped(String),
+    Done {
+        file_id: i64,
+        original_width: i64,
+        original_height: i64,
+        used_thumb: bool,
+        result: Result<(Vec<FaceData>, (u32, u32)), String>,
+    },
+}
+
+/// Task queue shared by the face-indexing workers.
+struct TaskQueue {
+    state: Mutex<TaskQueueState>,
+    signal: Condvar,
+}
+
+struct TaskQueueState {
+    tasks: std::collections::VecDeque<FaceTask>,
+    closed: bool,
+}
+
+impl TaskQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(TaskQueueState {
+                tasks: std::collections::VecDeque::new(),
+                closed: false,
+            }),
+            signal: Condvar::new(),
+        }
+    }
+
+    fn push(&self, task: FaceTask) {
+        let mut state = self.state.lock().unwrap();
+        state.tasks.push_back(task);
+        self.signal.notify_one();
+    }
+
+    /// Blocks until a task is available. Returns None once the queue is
+    /// closed and fully drained.
+    fn pop(&self) -> Option<FaceTask> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(task) = state.tasks.pop_front() {
+                return Some(task);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.signal.wait(state).unwrap();
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        self.signal.notify_all();
+    }
+}
+
+/// Adaptive worker count for face indexing: half the logical cores, clamped
+/// so small machines stay responsive and large ones stay within the memory
+/// budget (each worker holds its own ONNX sessions).
+fn face_worker_count() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / 2).clamp(2, 12)
+}
+
+/// Per-worker intra-op threads so workers * threads stay within the core
+/// count.
+fn face_worker_intra_threads(workers: usize) -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / workers).max(1)
+}
+
 pub struct FaceEngine {
     detection_model: Option<Session>, // RetinaFace
     embedding_model: Option<Session>, // MobileFaceNet
@@ -138,7 +235,11 @@ impl FaceEngine {
         }
     }
 
-    pub fn load_models(&mut self, app: &AppHandle) -> Result<(), String> {
+    pub fn load_models_with_threads(
+        &mut self,
+        app: &AppHandle,
+        intra_threads: usize,
+    ) -> Result<(), String> {
         if self.detection_model.is_some() {
             return Ok(());
         }
@@ -171,7 +272,7 @@ impl FaceEngine {
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
-            .with_intra_threads(4)
+            .with_intra_threads(intra_threads)
             .map_err(|e| e.to_string())?
             .commit_from_file(&detection_model_path)
             .map_err(|e| format!("Failed to load detection model: {}", e))?;
@@ -183,7 +284,7 @@ impl FaceEngine {
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
-            .with_intra_threads(4)
+            .with_intra_threads(intra_threads)
             .map_err(|e| e.to_string())?
             .commit_from_file(&embedding_model_path)
             .map_err(|e| format!("Failed to load embedding model: {}", e))?;
@@ -191,10 +292,6 @@ impl FaceEngine {
         self.embedding_model = Some(embedding_model);
 
         Ok(())
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.detection_model.is_some() && self.embedding_model.is_some()
     }
 
     /// Detect faces implementation (from DynamicImage)
@@ -663,12 +760,15 @@ impl FaceEngine {
     }
 }
 
+/// Shared face engine handle. Face indexing now uses its own worker pool;
+/// this state is kept for command-injection API compatibility.
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct FaceState(pub std::sync::Arc<Mutex<FaceEngine>>);
 
 pub fn run_face_indexing(
     app_handle: AppHandle,
-    face_state: FaceState,
+    _face_state: FaceState,
     cancel_token_struct: FaceIndexCancellation,
     status_token_struct: FaceIndexingStatus,
     progress_token_struct: FaceIndexProgressState,
@@ -709,26 +809,8 @@ pub fn run_face_indexing(
             }
         };
 
-        // Load models if not already loaded
-        {
-            let mut engine = face_state.0.lock().unwrap();
-            if !engine.is_loaded() {
-                if let Err(e) = engine.load_models(&app_handle) {
-                    eprintln!("Failed to load face models: {}", e);
-                    let _ = app_handle.emit(
-                        "face_index_finished",
-                        serde_json::json!({
-                            "total_faces": 0,
-                            "total_persons": 0,
-                            "cancelled": false,
-                            "error": e.to_string()
-                        }),
-                    );
-                    reset_status();
-                    return;
-                }
-            }
-        }
+        // Models are loaded lazily per worker inside the pool (step 3);
+        // the shared FaceState stays available for other callers.
 
         // 2. Preparation (Get files and stats)
         let (processed_count, existing_faces_count) = match t_sqlite::Face::get_stats() {
@@ -780,7 +862,13 @@ pub fn run_face_indexing(
             }),
         );
 
-        // 3. Image Processing Loop
+        // 3. Image processing via a worker pool.
+        //
+        // The original implementation locked one shared FaceEngine and
+        // processed images strictly serially. This pool gives every worker
+        // its own engine instance so detection and embedding run in parallel
+        // across CPU cores; the producer (this thread) prefetches thumbnail
+        // bytes so workers only compute.
         let mut cancelled = false;
         let db_conn = match t_sqlite::open_conn() {
             Ok(conn) => conn,
@@ -802,107 +890,198 @@ pub fn run_face_indexing(
 
         let mut pending_writes: Vec<PendingFaceWrite> = Vec::new();
 
-        for (file_id, file_path, width, height) in files {
-            if *cancel_token.lock().unwrap() {
-                cancelled = true;
-                break;
-            }
+        let worker_count = face_worker_count();
+        let intra_threads = face_worker_intra_threads(worker_count);
+        let queue = Arc::new(TaskQueue::new());
+        let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
 
-            current += 1;
-
-            // Optimization: Try to use thumbnail first
-            // We need to know if we used a thumbnail to scale the bbox
-            let thumb = t_sqlite::AThumb::fetch(file_id);
-            // Reading the online-only original would download it; retry once it is local.
-            if !matches!(&thumb, Ok(Some(t)) if t.thumb_data.is_some()) && crate::t_utils::is_cloud_only_path(&file_path) {
-                continue;
-            }
-            let mut engine = face_state.0.lock().unwrap();
-            let load_original = |engine: &mut FaceEngine| {
-                if !crate::t_utils::content_readable(&file_path) {
-                    return Err("Skipped: the original is not local".to_string());
-                }
-                engine.process_image(&file_path)
-            };
-            let (process_result, used_thumb) = match thumb {
-                Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
-                    let thumb_bytes = thumb.thumb_data.as_ref().unwrap();
-                    match engine.process_image_from_bytes(thumb_bytes) {
-                        Ok(res) => (Ok(res), true),
-                        Err(_) => (load_original(&mut engine), false),
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let result_tx = result_tx.clone();
+            let worker_app = app_handle.clone();
+            let worker_cancel = cancel_token.clone();
+            workers.push(std::thread::spawn(move || {
+                let mut engine = FaceEngine::new();
+                let mut loaded = false;
+                while let Some(task) = queue.pop() {
+                    // Keep cancel response fast: skip remaining work promptly.
+                    if *worker_cancel.lock().unwrap() {
+                        break;
+                    }
+                    if !loaded {
+                        if let Err(e) =
+                            engine.load_models_with_threads(&worker_app, intra_threads)
+                        {
+                            eprintln!("Face worker failed to load models: {}", e);
+                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
+                            break;
+                        }
+                        loaded = true;
+                    }
+                    let process_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || match &task.source {
+                            FaceImageSource::Bytes(bytes) => engine.process_image_from_bytes(bytes),
+                            FaceImageSource::Path(path) => engine.process_image(path),
+                        },
+                    ));
+                    // A panicked worker must not keep using the corrupted engine.
+                    let result = match process_result {
+                        Ok(result) => result,
+                        Err(_) => {
+                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
+                                "worker panicked while processing an image".to_string(),
+                            ));
+                            break;
+                        }
+                    };
+                    let done = FaceTaskOutcome::Done {
+                        file_id: task.file_id,
+                        original_width: task.original_width,
+                        original_height: task.original_height,
+                        used_thumb: matches!(task.source, FaceImageSource::Bytes(_)),
+                        result,
+                    };
+                    if result_tx.send(done).is_err() {
+                        break;
                     }
                 }
-                _ => (load_original(&mut engine), false),
+            }));
+        }
+        // Workers exit once the queue is closed and drained; dropping the
+        // producer's sender lets the consumer observe completion.
+        drop(result_tx);
+
+        // Producer: prefetch thumbnail bytes and enqueue compute tasks.
+        'produce: for (file_id, file_path, width, height) in files {
+            if *cancel_token.lock().unwrap() {
+                cancelled = true;
+                break 'produce;
+            }
+
+            // Prefer the stored thumbnail; workers should not wait on disk IO.
+            let thumb = t_sqlite::AThumb::fetch(file_id);
+            // Reading the online-only original would download it; retry once it is local.
+            if !matches!(&thumb, Ok(Some(t)) if t.thumb_data.is_some())
+                && crate::t_utils::is_cloud_only_path(&file_path)
+            {
+                continue;
+            }
+
+            let source = match thumb {
+                Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
+                    FaceImageSource::Bytes(thumb.thumb_data.unwrap())
+                }
+                _ => {
+                    if !crate::t_utils::content_readable(&file_path) {
+                        continue;
+                    }
+                    FaceImageSource::Path(file_path.clone())
+                }
             };
 
-            match process_result {
-                Ok((mut faces, (proc_w, proc_h))) => {
-                    // If we used a thumbnail, scale bbox to original size
-                    if used_thumb {
-                        let scale_x = width as f32 / proc_w as f32;
-                        let scale_y = height as f32 / proc_h as f32;
+            queue.push(FaceTask {
+                file_id,
+                original_width: width,
+                original_height: height,
+                source,
+            });
+        }
+        queue.close();
 
-                        for face in &mut faces {
-                            face.bbox.x *= scale_x;
-                            face.bbox.y *= scale_y;
-                            face.bbox.width *= scale_x;
-                            face.bbox.height *= scale_y;
+        // Consumer: collect outcomes and write results in batches.
+        while let Ok(outcome) = result_rx.recv() {
+            match outcome {
+                FaceTaskOutcome::WorkerStopped(reason) => {
+                    eprintln!("Face worker stopped early: {}", reason);
+                }
+                FaceTaskOutcome::Done {
+                    file_id,
+                    original_width: width,
+                    original_height: height,
+                    used_thumb,
+                    result,
+                } => {
+                    current += 1;
+
+                    match result {
+                        Ok((mut faces, (proc_w, proc_h))) => {
+                            // If we processed a thumbnail, scale the bbox back
+                            // to the original size.
+                            if used_thumb {
+                                let scale_x = width as f32 / proc_w as f32;
+                                let scale_y = height as f32 / proc_h as f32;
+
+                                for face in &mut faces {
+                                    face.bbox.x *= scale_x;
+                                    face.bbox.y *= scale_y;
+                                    face.bbox.width *= scale_x;
+                                    face.bbox.height *= scale_y;
+                                }
+                            }
+
+                            let has_faces = !faces.is_empty();
+                            let status = if has_faces { 1 } else { 2 };
+
+                            let mut face_rows = Vec::with_capacity(faces.len());
+                            for face_data in &faces {
+                                let bbox_json = serde_json::json!({
+                                    "x": face_data.bbox.x,
+                                    "y": face_data.bbox.y,
+                                    "width": face_data.bbox.width,
+                                    "height": face_data.bbox.height,
+                                    "confidence": face_data.bbox.confidence,
+                                })
+                                .to_string();
+                                face_rows.push((bbox_json, face_data.embedding.clone()));
+                            }
+                            pending_writes.push((file_id, status, face_rows));
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to process image: {}", e);
+                            // Status 2 means the image was processed without a
+                            // face result, so resume will not retry it.
+                            pending_writes.push((file_id, 2, Vec::new()));
                         }
                     }
 
-                    let has_faces = !faces.is_empty();
-                    let status = if has_faces { 1 } else { 2 };
-
-                    let mut face_rows = Vec::with_capacity(faces.len());
-                    for face_data in &faces {
-                        let bbox_json = serde_json::json!({
-                            "x": face_data.bbox.x,
-                            "y": face_data.bbox.y,
-                            "width": face_data.bbox.width,
-                            "height": face_data.bbox.height,
-                            "confidence": face_data.bbox.confidence,
-                        })
-                        .to_string();
-                        face_rows.push((bbox_json, face_data.embedding.clone()));
+                    // Batch DB writes: one transaction per 32 images instead of
+                    // one transaction per image.
+                    if pending_writes.len() >= 32 {
+                        flush_pending_face_writes(
+                            &db_conn,
+                            &mut pending_writes,
+                            &mut total_faces,
+                        );
                     }
-                    pending_writes.push((file_id, status, face_rows));
-                }
-                Err(e) => {
-                    if !crate::t_utils::content_readable(&file_path) { continue; }
-                    eprintln!("Failed to process image {}: {}", file_path, e);
-                    // Do not retry files the decoder cannot read on every resume.
-                    // Status 2 means the image was processed without a face result.
-                    pending_writes.push((file_id, 2, Vec::new()));
-                }
-            }
 
-            // Batch DB writes: one transaction per 32 images instead of one
-            // transaction per image.
-            if pending_writes.len() >= 32 {
-                flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
-            }
+                    // Periodic progress update (every 10 files or at end)
+                    if current % 10 == 0 || current == total_files {
+                        {
+                            let mut progress = progress_token.lock().unwrap();
+                            progress.current = current;
+                            progress.faces_found = total_faces;
+                        }
 
-            // Periodic progress update (every 10 files or at end)
-            if current % 10 == 0 || current == total_files {
-                {
-                    let mut progress = progress_token.lock().unwrap();
-                    progress.current = current;
-                    progress.faces_found = total_faces;
+                        let _ = app_handle.emit(
+                            "face_index_progress",
+                            serde_json::json!({
+                                "current": current,
+                                "total": total_files,
+                                "faces_found": total_faces,
+                                "phase": "indexing"
+                            }),
+                        );
+                    }
                 }
-
-                let _ = app_handle.emit(
-                    "face_index_progress",
-                    serde_json::json!({
-                        "current": current,
-                        "total": total_files,
-                        "faces_found": total_faces,
-                        "phase": "indexing"
-                    }),
-                );
             }
         }
 
-        // Flush any results gathered before the loop ended (including cancel).
+        // Wait for all workers to exit, then flush whatever was gathered
+        // (including results computed before a cancel).
+        for worker in workers {
+            let _ = worker.join();
+        }
         flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
 
         if cancelled {
