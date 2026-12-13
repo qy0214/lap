@@ -11,7 +11,8 @@ use ort::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -157,32 +158,62 @@ enum FaceTaskOutcome {
     },
 }
 
-/// Task queue shared by the face-indexing workers.
+/// Bounded task queue shared by the face-indexing workers.
+///
+/// The bound is what keeps memory flat on large libraries: each task holds the
+/// thumbnail bytes it will process, so without a bound the producer would
+/// buffer the whole library in memory before the slowest worker is done.
+/// `workers` counts live consumers, so a producer blocked on a full queue
+/// returns instead of deadlocking when every worker has exited.
 struct TaskQueue {
     state: Mutex<TaskQueueState>,
-    signal: Condvar,
+    not_empty: Condvar,
+    not_full: Condvar,
+    capacity: usize,
 }
 
 struct TaskQueueState {
     tasks: std::collections::VecDeque<FaceTask>,
     closed: bool,
+    workers: usize,
 }
 
 impl TaskQueue {
-    fn new() -> Self {
+    fn with_capacity(capacity: usize, workers: usize) -> Self {
         Self {
             state: Mutex::new(TaskQueueState {
                 tasks: std::collections::VecDeque::new(),
                 closed: false,
+                workers,
             }),
-            signal: Condvar::new(),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+            capacity: capacity.max(1),
         }
     }
 
-    fn push(&self, task: FaceTask) {
+    /// Enqueue a task, blocking while the queue is full. Returns false when the
+    /// queue is closed or no consumer is left, so the producer stops instead of
+    /// accumulating unbounded work.
+    fn push(&self, task: FaceTask) -> bool {
         let mut state = self.state.lock().unwrap();
-        state.tasks.push_back(task);
-        self.signal.notify_one();
+        loop {
+            if state.closed || state.workers == 0 {
+                return false;
+            }
+            if state.tasks.len() < self.capacity {
+                state.tasks.push_back(task);
+                self.not_empty.notify_one();
+                return true;
+            }
+            // Timed wait so cancellation and worker death are observed even if
+            // no notification arrives.
+            let (guard, _) = self
+                .not_full
+                .wait_timeout(state, std::time::Duration::from_millis(250))
+                .unwrap();
+            state = guard;
+        }
     }
 
     /// Blocks until a task is available. Returns None once the queue is
@@ -191,35 +222,129 @@ impl TaskQueue {
         let mut state = self.state.lock().unwrap();
         loop {
             if let Some(task) = state.tasks.pop_front() {
+                self.not_full.notify_one();
                 return Some(task);
             }
-            if state.closed {
+            if state.closed || state.workers == 0 {
                 return None;
             }
-            state = self.signal.wait(state).unwrap();
+            state = self.not_empty.wait(state).unwrap();
         }
     }
 
     fn close(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
-        self.signal.notify_all();
+        self.not_empty.notify_all();
+    }
+
+    /// Called by a worker when it exits so producers waiting on a full queue
+    /// wake up and stop.
+    fn worker_exited(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.workers = state.workers.saturating_sub(1);
+        self.not_full.notify_all();
     }
 }
 
+/// Decrements the queue's live-consumer count when a worker thread exits.
+struct WorkerGuard {
+    queue: Arc<TaskQueue>,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.queue.worker_exited();
+    }
+}
+
+/// Free (available) physical memory in MiB, when the platform exposes it.
+///
+/// Used only as a downward guardrail: if it is unavailable the pool keeps its
+/// core-based size. Windows uses `GlobalMemoryStatusEx`, Linux reads
+/// `/proc/meminfo`; macOS reports nothing rather than guessing.
+#[cfg(windows)]
+pub(crate) fn available_memory_mb() -> Option<u64> {
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct MemoryStatusEx {
+        dwLength: u32,
+        dwMemoryLoad: u32,
+        ullTotalPhys: u64,
+        ullAvailPhys: u64,
+        ullTotalPageFile: u64,
+        ullAvailPageFile: u64,
+        ullTotalVirtual: u64,
+        ullAvailVirtual: u64,
+        ullAvailExtendedVirtual: u64,
+    }
+
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lpBuffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        dwLength: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dwMemoryLoad: 0,
+        ullTotalPhys: 0,
+        ullAvailPhys: 0,
+        ullTotalPageFile: 0,
+        ullAvailPageFile: 0,
+        ullTotalVirtual: 0,
+        ullAvailVirtual: 0,
+        ullAvailExtendedVirtual: 0,
+    };
+    // SAFETY: `status` is a correctly sized, stack-allocated structure and the
+    // call only writes into it.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        None
+    } else {
+        Some(status.ullAvailPhys / (1024 * 1024))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn available_memory_mb() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn available_memory_mb() -> Option<u64> {
+    None
+}
+
+/// Below this much free memory the pool halves itself (P1-3 guardrail).
+const FACE_WORKER_MEMORY_FLOOR_MB: u64 = 1024;
+
+/// Bounded producer queue: keeps at most this many decoded thumbnails in flight.
+const FACE_TASK_QUEUE_CAPACITY: usize = 64;
+
 /// Adaptive worker count for face indexing: half the logical cores, clamped
 /// so small machines stay responsive and large ones stay within the memory
-/// budget (each worker holds its own ONNX sessions).
-fn face_worker_count() -> usize {
+/// budget (each worker holds its own ONNX sessions). Machines that are already
+/// short on memory get half the workers.
+pub(crate) fn face_worker_count() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    (cores / 2).clamp(2, 12)
+    let workers = (cores / 2).clamp(2, 12);
+    match available_memory_mb() {
+        Some(mb) if mb < FACE_WORKER_MEMORY_FLOOR_MB => (workers / 2).max(1),
+        _ => workers,
+    }
 }
 
 /// Per-worker intra-op threads so workers * threads stay within the core
 /// count.
-fn face_worker_intra_threads(workers: usize) -> usize {
+pub(crate) fn face_worker_intra_threads(workers: usize) -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
@@ -232,6 +357,93 @@ fn lap_face_gpu_disabled() -> bool {
     std::env::var("LAP_FACE_GPU")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false)
+}
+
+/// Acceleration preference coming from the settings UI.
+///
+/// `Auto` keeps the empirical probe (GPU only when it is really faster),
+/// `Cpu` never probes, and `Gpu` accepts any working DirectML device even when
+/// it is not 2x faster (the user asked for it explicitly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceAccelMode {
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+impl FaceAccelMode {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("cpu") | Some("off") | Some("disabled") => Self::Cpu,
+            Some("gpu") | Some("directml") | Some("force_gpu") => Self::Gpu,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+
+    fn allows_gpu(self) -> bool {
+        self != Self::Cpu
+    }
+
+    fn requires_gpu(self) -> bool {
+        self == Self::Gpu
+    }
+}
+
+/// Set once a DirectML session fails at inference time. The EP is then dropped
+/// for the rest of the process instead of failing image after image (P2-3
+/// runtime fallback: an OOM or driver error must not poison an entire run).
+static GPU_RUNTIME_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn gpu_runtime_failed() -> bool {
+    GPU_RUNTIME_FAILED.load(Ordering::Relaxed)
+}
+
+fn note_gpu_runtime_failure(reason: &str) {
+    if !GPU_RUNTIME_FAILED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "[face-index] DirectML failed at inference time ({}); falling back to the CPU pool for the rest of this session",
+            reason
+        );
+    }
+}
+
+/// What the current/last indexing run actually used, surfaced by
+/// `get_face_accel_info` so the settings page can show the effective path.
+#[derive(Clone, serde::Serialize)]
+pub struct FaceAccelInfo {
+    pub requested: String,
+    pub effective: String,
+    pub device: Option<i32>,
+    pub workers: usize,
+    pub intra_threads: usize,
+    pub cpu_ms: Option<f64>,
+    pub gpu_ms: Option<f64>,
+    pub note: Option<String>,
+}
+
+static FACE_ACCEL_STATE: OnceLock<Mutex<Option<FaceAccelInfo>>> = OnceLock::new();
+
+fn record_accel_state(info: FaceAccelInfo) {
+    let state = FACE_ACCEL_STATE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = state.lock() {
+        *guard = Some(info);
+    }
+}
+
+/// Effective acceleration path of the last indexing run (or probe).
+pub fn get_face_accel_info() -> Option<FaceAccelInfo> {
+    FACE_ACCEL_STATE
+        .get()
+        .and_then(|state| state.lock().ok())
+        .and_then(|guard| guard.clone())
 }
 
 /// Concurrent DirectML session count for GPU-mode indexing. Each session has
@@ -303,14 +515,38 @@ fn build_session(
 ///    fastest qualifying device wins. Returns that device id, or `None` when
 ///    the CPU pool should be kept.
 const DML_DEVICE_ID_PROBE_MAX: i32 = 5;
-fn probe_directml(model_dir: &std::path::Path, runs: usize) -> Option<i32> {
+
+/// Outcome of the DirectML timing probe.
+pub(crate) struct GpuProbe {
+    /// CPU inference time for the real detection input (0 when not measured).
+    pub cpu_ms: f64,
+    /// Winning device id, when the probe accepted one.
+    pub device: Option<i32>,
+    /// Inference time of the winning device.
+    pub gpu_ms: Option<f64>,
+}
+
+impl GpuProbe {
+    fn rejected() -> Self {
+        Self {
+            cpu_ms: 0.0,
+            device: None,
+            gpu_ms: None,
+        }
+    }
+}
+
+/// `require_2x` keeps the auto rule (a device must beat the CPU baseline by
+/// 2x); when false (user forced GPU) any working device that is at least not
+/// slower than the CPU is accepted, and the fastest one wins.
+fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) -> GpuProbe {
     let det = model_dir.join(t_common::DETECTION_MODEL);
     if !det.exists() {
-        return None;
+        return GpuProbe::rejected();
     }
     let (mut cpu_session, _) = match build_session(&det, 1, false, 0) {
         Ok(v) => v,
-        Err(_) => return None,
+        Err(_) => return GpuProbe::rejected(),
     };
 
     let array = Array::<f32, _>::zeros((1, 3, 640usize, 640usize));
@@ -338,7 +574,7 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize) -> Option<i32> {
         Some(t) => t,
         None => {
             eprintln!("[face-index] GPU probe: CPU baseline inference failed; using CPU");
-            return None;
+            return GpuProbe::rejected();
         }
     };
 
@@ -361,17 +597,39 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize) -> Option<i32> {
         }
     }
 
+    let cpu_ms = cpu.as_secs_f64() * 1000.0;
     match best {
-        Some((id, gpu)) if gpu.as_secs_f64() * 2.0 < cpu.as_secs_f64() => {
+        Some((id, gpu))
+            if !require_2x || gpu.as_secs_f64() * 2.0 < cpu.as_secs_f64() =>
+        {
             println!(
                 "[face-index] DirectML EP active on device {id} (gpu {:.1?} vs cpu {:.1?})",
                 gpu, cpu
             );
-            Some(id)
+            GpuProbe {
+                cpu_ms,
+                device: Some(id),
+                gpu_ms: Some(gpu.as_secs_f64() * 1000.0),
+            }
         }
-        _ => {
+        Some((id, gpu)) => {
+            eprintln!(
+                "[face-index] DirectML device {id} is not 2x faster than CPU ({:.1?} vs {:.1?}); using CPU",
+                gpu, cpu
+            );
+            GpuProbe {
+                cpu_ms,
+                device: None,
+                gpu_ms: Some(gpu.as_secs_f64() * 1000.0),
+            }
+        }
+        None => {
             eprintln!("[face-index] no DirectML device meaningfully faster than CPU; using CPU");
-            None
+            GpuProbe {
+                cpu_ms,
+                device: None,
+                gpu_ms: None,
+            }
         }
     }
 }
@@ -917,12 +1175,14 @@ pub fn run_face_indexing(
     status_token_struct: FaceIndexingStatus,
     progress_token_struct: FaceIndexProgressState,
     cluster_epsilon: Option<f32>,
+    acceleration: Option<String>,
 ) -> Result<(), String> {
     let cancel_token = cancel_token_struct.0.clone();
     let status_token = status_token_struct.0.clone();
     let progress_token = progress_token_struct.0.clone();
     // Use provided epsilon or default to 0.42
     let epsilon = cluster_epsilon.unwrap_or(0.42);
+    let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
 
     // Check if already running
     {
@@ -1038,18 +1298,33 @@ pub fn run_face_indexing(
         // (no DX12 device, no device meaningfully faster than CPU, env
         // opt-out) silently keeps the M2 CPU pool behavior. The probe also
         // picks the winning DXGI adapter id, since device 0 is often the
-        // iGPU on hybrid-GPU laptops.
+        // iGPU on hybrid-GPU laptops. A DirectML failure at inference time
+        // permanently disables the EP for this process (P2-3).
         let model_dir = app_handle
             .path()
             .resolve("models", tauri::path::BaseDirectory::Resource)
             .ok();
-        let gpu_device = if lap_face_gpu_disabled() || !cfg!(windows) {
-            None
-        } else {
+        let gpu_probe = if accel_mode.allows_gpu() && !lap_face_gpu_disabled() && cfg!(windows) {
             model_dir
                 .as_deref()
-                .and_then(|dir| probe_directml(dir, 3))
+                .map(|dir| probe_directml(dir, 3, !accel_mode.requires_gpu()))
+        } else {
+            None
         };
+        let mut gpu_device = gpu_probe.as_ref().and_then(|probe| probe.device);
+        let mut accel_note: Option<String> = None;
+        if accel_mode.requires_gpu() && gpu_device.is_none() {
+            accel_note = Some(
+                "GPU was requested but no usable DirectML device won the probe; using the CPU pool"
+                    .to_string(),
+            );
+        }
+        if gpu_runtime_failed() {
+            gpu_device = None;
+            accel_note = Some(
+                "DirectML failed earlier in this session; using the CPU pool".to_string(),
+            );
+        }
         if let Some(device) = gpu_device {
             eprintln!(
                 "[face-index] GPU mode: {} DirectML workers on device {device}",
@@ -1063,7 +1338,25 @@ pub fn run_face_indexing(
             face_worker_count()
         };
         let intra_threads = face_worker_intra_threads(worker_count);
-        let queue = Arc::new(TaskQueue::new());
+        record_accel_state(FaceAccelInfo {
+            requested: accel_mode.as_str().to_string(),
+            effective: if gpu_device.is_some() {
+                "directml".to_string()
+            } else {
+                "cpu".to_string()
+            },
+            device: gpu_device,
+            workers: worker_count,
+            intra_threads,
+            cpu_ms: gpu_probe.as_ref().map(|probe| probe.cpu_ms),
+            gpu_ms: gpu_probe.as_ref().and_then(|probe| probe.gpu_ms),
+            note: accel_note.clone(),
+        });
+
+        let queue = Arc::new(TaskQueue::with_capacity(
+            FACE_TASK_QUEUE_CAPACITY,
+            worker_count,
+        ));
         let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
 
         let mut workers = Vec::with_capacity(worker_count);
@@ -1073,8 +1366,14 @@ pub fn run_face_indexing(
             let worker_model_dir = model_dir.clone();
             let worker_cancel = cancel_token.clone();
             workers.push(std::thread::spawn(move || {
+                // Keeps the bounded queue's consumer count accurate so a
+                // producer blocked on a full queue stops when workers die.
+                let _guard = WorkerGuard {
+                    queue: Arc::clone(&queue),
+                };
                 let mut engine = FaceEngine::new();
                 let mut loaded = false;
+                let mut use_gpu = gpu_device.is_some();
                 while let Some(task) = queue.pop() {
                     // Keep cancel response fast: skip remaining work promptly.
                     if *worker_cancel.lock().unwrap() {
@@ -1085,24 +1384,80 @@ pub fn run_face_indexing(
                             Some(dir) => engine.load_models_from_dir_with_gpu(
                                 dir,
                                 intra_threads,
-                                gpu_device.is_some(),
+                                use_gpu,
                                 gpu_device.unwrap_or(0),
                             ),
                             None => Err("models resource directory unavailable".to_string()),
                         };
-                        if let Err(e) = load_result {
-                            eprintln!("Face worker failed to load models: {}", e);
-                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
-                            break;
+                        match load_result {
+                            Ok(()) => loaded = true,
+                            Err(e) if use_gpu => {
+                                // A GPU session that cannot even be created is
+                                // not fatal: drop to CPU and keep working.
+                                note_gpu_runtime_failure(&e);
+                                use_gpu = false;
+                                engine = FaceEngine::new();
+                                if let Some(dir) = worker_model_dir.as_deref() {
+                                    if let Err(cpu_err) = engine.load_models_from_dir_with_gpu(
+                                        dir,
+                                        intra_threads,
+                                        false,
+                                        0,
+                                    ) {
+                                        eprintln!(
+                                            "Face worker failed to load models on CPU: {}",
+                                            cpu_err
+                                        );
+                                        let _ = result_tx
+                                            .send(FaceTaskOutcome::WorkerStopped(cpu_err));
+                                        break;
+                                    }
+                                    loaded = true;
+                                } else {
+                                    let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("Face worker failed to load models: {}", e);
+                                let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
+                                break;
+                            }
                         }
-                        loaded = true;
                     }
-                    let process_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                        || match &task.source {
-                            FaceImageSource::Bytes(bytes) => engine.process_image_from_bytes(bytes),
-                            FaceImageSource::Path(path) => engine.process_image(path),
-                        },
-                    ));
+                    let process_once = |engine: &mut FaceEngine| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            match &task.source {
+                                FaceImageSource::Bytes(bytes) => {
+                                    engine.process_image_from_bytes(bytes)
+                                }
+                                FaceImageSource::Path(path) => engine.process_image(path),
+                            }
+                        }))
+                    };
+                    let mut process_result = process_once(&mut engine);
+                    // A GPU inference error (OOM, driver reset) must not fail
+                    // image after image: retry this one on CPU and stick to it.
+                    if use_gpu
+                        && matches!(&process_result, Ok(Err(_)))
+                    {
+                        let reason = match &process_result {
+                            Ok(Err(e)) => e.clone(),
+                            _ => "unknown DirectML error".to_string(),
+                        };
+                        note_gpu_runtime_failure(&reason);
+                        use_gpu = false;
+                        engine = FaceEngine::new();
+                        loaded = false;
+                        if let Some(dir) = worker_model_dir.as_deref()
+                            && engine
+                                .load_models_from_dir_with_gpu(dir, intra_threads, false, 0)
+                                .is_ok()
+                        {
+                            loaded = true;
+                            process_result = process_once(&mut engine);
+                        }
+                    }
                     // A panicked worker must not keep using the corrupted engine.
                     let result = match process_result {
                         Ok(result) => result,
@@ -1130,7 +1485,10 @@ pub fn run_face_indexing(
         // producer's sender lets the consumer observe completion.
         drop(result_tx);
 
-        // Producer: prefetch thumbnail bytes and enqueue compute tasks.
+        // Producer: prefetch thumbnail bytes and enqueue compute tasks. The
+        // queue is bounded, so this blocks instead of buffering a whole
+        // library of thumbnails in memory (`push` returns false when the pool
+        // has no consumer left, which ends production).
         'produce: for (file_id, file_path, width, height) in files {
             if *cancel_token.lock().unwrap() {
                 cancelled = true;
@@ -1158,16 +1516,22 @@ pub fn run_face_indexing(
                 }
             };
 
-            queue.push(FaceTask {
+            if !queue.push(FaceTask {
                 file_id,
                 original_width: width,
                 original_height: height,
                 source,
-            });
+            }) {
+                eprintln!("Face task queue closed; stopping production");
+                break 'produce;
+            }
         }
         queue.close();
 
         // Consumer: collect outcomes and write results in batches.
+        let index_started = Instant::now();
+        let mut last_emit_at = Instant::now();
+        let mut last_emit_current = processed_count;
         while let Ok(outcome) = result_rx.recv() {
             match outcome {
                 FaceTaskOutcome::WorkerStopped(reason) => {
@@ -1233,8 +1597,22 @@ pub fn run_face_indexing(
                         );
                     }
 
-                    // Periodic progress update (every 10 files or at end)
-                    if current % 10 == 0 || current == total_files {
+                    // Periodic progress update: every 50 files or 500ms
+                    // (whichever comes first), plus the final image, so the UI
+                    // stays live without flooding IPC on fast machines.
+                    let since_emit = current.saturating_sub(last_emit_current);
+                    if since_emit >= 50
+                        || current == total_files
+                        || last_emit_at.elapsed() >= std::time::Duration::from_millis(500)
+                    {
+                        last_emit_current = current;
+                        last_emit_at = Instant::now();
+                        let per_sec = if index_started.elapsed().as_secs_f64() > 0.0 {
+                            (current.saturating_sub(processed_count)) as f64
+                                / index_started.elapsed().as_secs_f64()
+                        } else {
+                            0.0
+                        };
                         {
                             let mut progress = progress_token.lock().unwrap();
                             progress.current = current;
@@ -1247,7 +1625,8 @@ pub fn run_face_indexing(
                                 "current": current,
                                 "total": total_files,
                                 "faces_found": total_faces,
-                                "phase": "indexing"
+                                "phase": "indexing",
+                                "processed_per_sec": (per_sec * 10.0).round() / 10.0
                             }),
                         );
                     }
@@ -1332,277 +1711,5 @@ pub fn run_face_indexing(
     Ok(())
 }
 
-#[cfg(test)]
-mod face_bench {
-    //! Real-sample face-indexing benchmark (serial baseline vs worker pool).
-    //!
-    //! Requires local models (`resources/models`) and a sample image
-    //! directory. Skipped by default; run with:
-    //!
-    //!   FACE_BENCH_DIR=D:/2006 FACE_BENCH_N=300 \
-    //!   cargo test bench_serial_vs_pool -- --ignored --nocapture
-    //!
-    //! Images are pre-decoded once and resized to ~512px JPEG bytes, which
-    //! matches the thumbnails the real indexing pipeline feeds to workers, so
-    //! both phases measure pure detection+embedding compute (no disk IO).
+pub mod bench;
 
-    use super::{
-        FaceEngine, FaceImageSource, FaceTask, FaceTaskOutcome, TaskQueue,
-        face_gpu_worker_count, face_worker_count, face_worker_intra_threads, probe_directml,
-    };
-    use std::io::Cursor;
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
-    use std::sync::mpsc;
-    use std::time::Instant;
-
-    fn collect_samples(dir: &Path, limit: usize) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let ext = entry
-                .path()
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
-                files.push(entry.path().to_path_buf());
-                if files.len() >= limit {
-                    break;
-                }
-            }
-        }
-        files
-    }
-
-    fn prepare_thumb_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
-        paths
-            .iter()
-            .filter_map(|p| {
-                let img = image::open(p).ok()?;
-                let small = if img.width() > 512 || img.height() > 512 {
-                    img.resize(512, 512, image::imageops::FilterType::Triangle)
-                } else {
-                    img
-                };
-                let mut buf = Cursor::new(Vec::new());
-                small.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
-                Some(buf.into_inner())
-            })
-            .collect()
-    }
-
-    fn model_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("models")
-    }
-
-    fn run_serial(samples: &[Vec<u8>], intra: usize) -> (usize, std::time::Duration) {
-        let mut engine = FaceEngine::new();
-        engine
-            .load_models_from_dir_with_gpu(&model_dir(), intra, false, 0)
-            .expect("failed to load models");
-        let mut faces = 0usize;
-        let start = Instant::now();
-        for bytes in samples {
-            if let Ok((found, _)) = engine.process_image_from_bytes(bytes) {
-                faces += found.len();
-            }
-        }
-        (faces, start.elapsed())
-    }
-
-    fn run_pool(
-        samples: &[Vec<u8>],
-        cancelled: Arc<Mutex<bool>>,
-        gpu: Option<i32>,
-    ) -> (usize, std::time::Duration, usize) {
-        let worker_count = if gpu.is_some() {
-            face_gpu_worker_count()
-        } else {
-            face_worker_count()
-        };
-        let intra = face_worker_intra_threads(worker_count);
-        let queue = Arc::new(TaskQueue::new());
-        let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
-
-        let mut workers = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let queue = Arc::clone(&queue);
-            let result_tx = result_tx.clone();
-            let cancel = Arc::clone(&cancelled);
-            let dir = model_dir();
-            workers.push(std::thread::spawn(move || {
-                let mut engine = FaceEngine::new();
-                let mut loaded = false;
-                while let Some(task) = queue.pop() {
-                    if *cancel.lock().unwrap() {
-                        break;
-                    }
-                    if !loaded {
-                        if engine
-                            .load_models_from_dir_with_gpu(&dir, intra, gpu.is_some(), gpu.unwrap_or(0))
-                            .is_err()
-                        {
-                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
-                                "model load failed".to_string(),
-                            ));
-                            break;
-                        }
-                        loaded = true;
-                    }
-                    let bytes = match &task.source {
-                        FaceImageSource::Bytes(bytes) => bytes.clone(),
-                        FaceImageSource::Path(_) => continue,
-                    };
-                    let outcome = std::panic::catch_unwind(
-                        std::panic::AssertUnwindSafe(|| engine.process_image_from_bytes(&bytes)),
-                    );
-                    let result = match outcome {
-                        Ok(result) => result,
-                        Err(_) => {
-                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
-                                "worker panicked".to_string(),
-                            ));
-                            break;
-                        }
-                    };
-                    let done = FaceTaskOutcome::Done {
-                        file_id: task.file_id,
-                        original_width: task.original_width,
-                        original_height: task.original_height,
-                        used_thumb: true,
-                        result,
-                    };
-                    if result_tx.send(done).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-        drop(result_tx);
-
-        // Producer: enqueue all samples in-memory (no disk IO in the timed path).
-        let start = Instant::now();
-        for (i, bytes) in samples.iter().enumerate() {
-            queue.push(FaceTask {
-                file_id: i as i64,
-                original_width: 0,
-                original_height: 0,
-                // Cloned per task so workers consume owned bytes; the clone
-                // happens before the timed hot loop at the caller, and here
-                // it is part of enqueueing, not inference.
-                source: FaceImageSource::Bytes(bytes.clone()),
-            });
-        }
-        queue.close();
-
-        let mut faces = 0usize;
-        let mut processed = 0usize;
-        while let Ok(outcome) = result_rx.recv() {
-            if let FaceTaskOutcome::Done { result, .. } = outcome {
-                processed += 1;
-                if let Ok((found, _)) = result {
-                    faces += found.len();
-                }
-            }
-        }
-        for w in workers {
-            let _ = w.join();
-        }
-        (faces, start.elapsed(), processed)
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_serial_vs_pool() {
-        let dir = std::env::var("FACE_BENCH_DIR").unwrap_or_else(|_| "D:/2006".to_string());
-        let n: usize = std::env::var("FACE_BENCH_N")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(300);
-
-        let dir = PathBuf::from(dir);
-        assert!(dir.exists(), "FACE_BENCH_DIR does not exist: {}", dir.display());
-        let samples = collect_samples(&dir, n);
-        assert!(!samples.is_empty(), "no jpg/png samples found in {}", dir.display());
-        let samples = prepare_thumb_bytes(&samples);
-        let count = samples.len();
-        println!("samples: {count} (from {})", dir.display());
-        println!(
-            "cores: {:?}, pool workers: {}, intra/worker: {}",
-            std::thread::available_parallelism().map(|v| v.get()).ok(),
-            face_worker_count(),
-            face_worker_intra_threads(face_worker_count()),
-        );
-
-        // Warm-up: first ONNX inference includes lazy graph init; exclude it
-        // from both phases by processing a few images first.
-        {
-            let mut engine = FaceEngine::new();
-            engine
-                .load_models_from_dir_with_gpu(&model_dir(), 2, false, 0)
-                .expect("load models");
-            for bytes in samples.iter().take(3) {
-                let _ = engine.process_image_from_bytes(bytes);
-            }
-        }
-
-        // Serial baseline: one engine, intra threads like the old default (4).
-        let (serial_faces, serial_t) = run_serial(&samples, 4);
-        println!(
-            "serial : {:>10.2?}  faces={serial_faces}  ({:.1} ms/img)",
-            serial_t,
-            serial_t.as_secs_f64() * 1000.0 / count as f64,
-        );
-
-        // Parallel: the M2 worker-pool concurrency rules (CPU engines).
-        let cancelled = Arc::new(Mutex::new(false));
-        let (pool_faces, pool_t, pool_processed) = run_pool(&samples, cancelled, None);
-        println!(
-            "pool   : {:>10.2?}  faces={pool_faces}  ({:.1} ms/img)  processed={pool_processed}",
-            pool_t,
-            pool_t.as_secs_f64() * 1000.0 / count as f64,
-        );
-
-        let speedup = serial_t.as_secs_f64() / pool_t.as_secs_f64();
-        println!("speedup: {speedup:.2}x");
-        assert_eq!(pool_processed, count, "pool must process every sample");
-        if pool_faces != serial_faces {
-            eprintln!("WARN: pool faces {pool_faces} != serial faces {serial_faces}");
-        }
-
-        // GPU: the dummy-inference probe decides (Windows only), so a
-        // GPU-less machine prints the skip line instead of pretending. The
-        // probe also picks the winning adapter id on hybrid-GPU machines.
-        let gpu_device = if cfg!(windows) {
-            probe_directml(&model_dir(), 3)
-        } else {
-            None
-        };
-        if let Some(device) = gpu_device {
-            let gpu_cancelled = Arc::new(Mutex::new(false));
-            let (gpu_faces, gpu_t, gpu_processed) = run_pool(&samples, gpu_cancelled, Some(device));
-            println!(
-                "gpu    : {:>10.2?}  faces={gpu_faces}  ({:.1} ms/img)  processed={gpu_processed}",
-                gpu_t,
-                gpu_t.as_secs_f64() * 1000.0 / count as f64,
-            );
-            println!(
-                "gpu speedup vs serial: {:.2}x  vs cpu-pool: {:.2}x",
-                serial_t.as_secs_f64() / gpu_t.as_secs_f64(),
-                pool_t.as_secs_f64() / gpu_t.as_secs_f64(),
-            );
-            assert_eq!(gpu_processed, count, "gpu pool must process every sample");
-            if gpu_faces != serial_faces {
-                eprintln!("WARN: gpu faces {gpu_faces} != serial faces {serial_faces}");
-            }
-        } else {
-            println!("gpu    : skipped (DirectML not effective on this machine)");
-        }
-    }
-}

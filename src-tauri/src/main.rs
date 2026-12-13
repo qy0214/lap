@@ -58,6 +58,41 @@ async fn main() {
         eprintln!("Unhandled panic: {}", panic_info);
     }));
 
+    // Headless benchmark, before any window/database setup so it can be
+    // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]
+    if let Some(parsed) = t_face::bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        let exit_code = match parsed {
+            Ok((options, out)) => match t_face::bench::run(&options) {
+                Ok(report) => {
+                    let json = t_face::bench::to_json(&report);
+                    println!("{}", json);
+                    match out {
+                        Some(path) => match std::fs::write(&path, format!("{}\n", json)) {
+                            Ok(()) => {
+                                eprintln!("Report written to {}", path.display());
+                                0
+                            }
+                            Err(e) => {
+                                eprintln!("Failed to write {}: {}", path.display(), e);
+                                1
+                            }
+                        },
+                        None => 0,
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Benchmark failed: {}", e);
+                    1
+                }
+            },
+            Err(message) => {
+                eprintln!("{}", message);
+                2
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
     let startup = t_startup::StartupState::default();
     let builder = tauri::Builder::default();
     let builder = t_protocol::register_protocols(builder);
@@ -238,6 +273,7 @@ async fn main() {
             t_cmds::is_database_corrupted,
             t_cmds::get_library_info,
             t_cmds::get_device_profile,
+            t_cmds::get_face_accel_info,
             t_cmds::get_thumbnail_cache_size,
             t_cmds::save_library_state,
             t_cmds::get_library_state,

@@ -1,0 +1,663 @@
+//! Built-in face-indexing benchmark and equivalence measurement (P3).
+//!
+//! Two entry points use this module:
+//!
+//! * `lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]`
+//!   (headless CLI, no window, no database);
+//! * the ignored cargo test in `tests` below, kept for CI-less development.
+//!
+//! The report answers the acceptance questions from the performance plan:
+//! how much faster the worker pool is than the original serial path, and
+//! whether the results are equivalent (face count, bbox IoU, embedding
+//! cosine), on the same machine and the same samples.
+
+use super::{
+    FaceData, FaceEngine, FaceTask, FaceTaskOutcome, TaskQueue, build_session,
+    face_gpu_worker_count, face_worker_count, face_worker_intra_threads, probe_directml,
+};
+use serde_json::{json, Value};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Instant;
+
+/// Benchmark configuration (CLI flags land here).
+#[derive(Debug, Clone)]
+pub struct BenchOptions {
+    /// Directory scanned for sample photos (jpg/jpeg/png).
+    pub dir: PathBuf,
+    /// Maximum number of samples to use.
+    pub limit: usize,
+    /// "auto" (default), "cpu" or "gpu".
+    pub acceleration: String,
+    /// Model directory override; defaults to the bundled resources.
+    pub model_dir: Option<PathBuf>,
+}
+
+impl BenchOptions {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            limit: 300,
+            acceleration: "auto".to_string(),
+            model_dir: None,
+        }
+    }
+}
+
+/// Result of one measured phase.
+struct PhaseResult {
+    seconds: f64,
+    faces: usize,
+    processed: usize,
+    per_sample: Vec<Vec<FaceData>>,
+}
+
+/// Corresponds to the `lap bench` CLI sub-command.
+pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--models <dir>] [--out report.json]";
+
+/// Resolve the model directory for a standalone (CLI) run.
+fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(dir) = override_dir {
+        if dir.join(crate::t_common::DETECTION_MODEL).exists() {
+            return Ok(dir.to_path_buf());
+        }
+        return Err(format!(
+            "No {} in the given model directory {}",
+            crate::t_common::DETECTION_MODEL,
+            dir.display()
+        ));
+    }
+    if let Ok(dir) = std::env::var("LAP_BENCH_MODELS") {
+        let path = PathBuf::from(dir);
+        if path.join(crate::t_common::DETECTION_MODEL).exists() {
+            return Ok(path);
+        }
+    }
+    let candidates = [
+        // Development builds: resources live next to the crate manifest.
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("models"),
+        // Installed builds: resources live next to the executable.
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("resources").join("models")))
+            .unwrap_or_default(),
+    ];
+    for candidate in candidates {
+        if candidate.join(crate::t_common::DETECTION_MODEL).exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(
+        "AI models not found; pass --models <dir> or run scripts/download_models.ps1"
+            .to_string(),
+    )
+}
+
+fn collect_samples(dir: &Path, limit: usize) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+            files.push(entry.path().to_path_buf());
+            if files.len() >= limit {
+                break;
+            }
+        }
+    }
+    files
+}
+
+/// Decode each sample once and re-encode it at ~512px, which is what the real
+/// indexing pipeline feeds workers (stored thumbnail bytes). Both phases then
+/// measure detection + embedding, not disk IO.
+fn prepare_thumb_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let img = image::open(p).ok()?;
+            let small = if img.width() > 512 || img.height() > 512 {
+                img.resize(512, 512, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            let mut buf = Cursor::new(Vec::new());
+            small.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
+            Some(buf.into_inner())
+        })
+        .collect()
+}
+
+/// Peak resident set size in MiB for this process (None where unsupported).
+fn peak_rss_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(
+                process: isize,
+                counters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+
+        let mut counters = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            PageFaultCount: 0,
+            PeakWorkingSetSize: 0,
+            WorkingSetSize: 0,
+            QuotaPeakPagedPoolUsage: 0,
+            QuotaPagedPoolUsage: 0,
+            QuotaPeakNonPagedPoolUsage: 0,
+            QuotaNonPagedPoolUsage: 0,
+            PagefileUsage: 0,
+            PeakPagefileUsage: 0,
+        };
+        // SAFETY: `counters` is a correctly sized stack structure; the call
+        // only writes into it. Kernel32 exports K32GetProcessMemoryInfo.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        if ok == 0 {
+            None
+        } else {
+            Some((counters.PeakWorkingSetSize / (1024 * 1024)) as u64)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmHWM:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb / 1024);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Serial baseline: one engine, four intra-op threads — the behavior of the
+/// original implementation.
+fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<PhaseResult, String> {
+    let mut engine = FaceEngine::new();
+    engine.load_models_from_dir_with_gpu(model_dir, intra, false, 0)?;
+    let mut per_sample = Vec::with_capacity(samples.len());
+    let mut faces = 0usize;
+    let start = Instant::now();
+    for bytes in samples {
+        let found = engine
+            .process_image_from_bytes(bytes)
+            .map(|(faces, _)| faces)
+            .unwrap_or_default();
+        faces += found.len();
+        per_sample.push(found);
+    }
+    Ok(PhaseResult {
+        seconds: start.elapsed().as_secs_f64(),
+        faces,
+        processed: samples.len(),
+        per_sample,
+    })
+}
+
+/// Pool phase: the production worker pool (bounded queue, per-worker engines),
+/// optionally on DirectML.
+fn run_pool(
+    samples: &[Vec<u8>],
+    model_dir: &Path,
+    gpu: Option<i32>,
+) -> Result<PhaseResult, String> {
+    let worker_count = if gpu.is_some() {
+        face_gpu_worker_count()
+    } else {
+        face_worker_count()
+    };
+    let intra = face_worker_intra_threads(worker_count);
+    let queue = Arc::new(TaskQueue::with_capacity(super::FACE_TASK_QUEUE_CAPACITY, worker_count));
+    let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
+
+    let mut workers = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let queue = Arc::clone(&queue);
+        let result_tx = result_tx.clone();
+        let model_dir = model_dir.to_path_buf();
+        workers.push(std::thread::spawn(move || {
+            let _guard = super::WorkerGuard {
+                queue: Arc::clone(&queue),
+            };
+            let mut engine = FaceEngine::new();
+            let mut loaded = false;
+            while let Some(task) = queue.pop() {
+                if !loaded {
+                    if engine
+                        .load_models_from_dir_with_gpu(
+                            &model_dir,
+                            intra,
+                            gpu.is_some(),
+                            gpu.unwrap_or(0),
+                        )
+                        .is_err()
+                    {
+                        let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
+                            "model load failed".to_string(),
+                        ));
+                        break;
+                    }
+                    loaded = true;
+                }
+                let bytes = match &task.source {
+                    super::FaceImageSource::Bytes(bytes) => bytes,
+                    super::FaceImageSource::Path(_) => continue,
+                };
+                let result = engine.process_image_from_bytes(bytes);
+                let done = FaceTaskOutcome::Done {
+                    file_id: task.file_id,
+                    original_width: 0,
+                    original_height: 0,
+                    used_thumb: true,
+                    result,
+                };
+                if result_tx.send(done).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    drop(result_tx);
+
+    let start = Instant::now();
+    for (index, bytes) in samples.iter().enumerate() {
+        let queued = queue.push(FaceTask {
+            file_id: index as i64,
+            original_width: 0,
+            original_height: 0,
+            source: super::FaceImageSource::Bytes(bytes.clone()),
+        });
+        if !queued {
+            break;
+        }
+    }
+    queue.close();
+
+    let mut per_sample: Vec<Vec<FaceData>> = vec![Vec::new(); samples.len()];
+    let mut faces = 0usize;
+    let mut processed = 0usize;
+    while let Ok(outcome) = result_rx.recv() {
+        if let FaceTaskOutcome::Done {
+            file_id, result, ..
+        } = outcome
+        {
+            processed += 1;
+            let found = result.map(|(faces, _)| faces).unwrap_or_default();
+            faces += found.len();
+            if let Some(slot) = per_sample.get_mut(file_id as usize) {
+                *slot = found;
+            }
+        }
+    }
+    for worker in workers {
+        let _ = worker.join();
+    }
+    Ok(PhaseResult {
+        seconds: start.elapsed().as_secs_f64(),
+        faces,
+        processed,
+        per_sample,
+    })
+}
+
+fn bbox_iou(a: &super::FaceBox, b: &super::FaceBox) -> f32 {
+    let x1 = a.x.max(b.x);
+    let y1 = a.y.max(b.y);
+    let x2 = (a.x + a.width).min(b.x + b.width);
+    let y2 = (a.y + a.height).min(b.y + b.height);
+    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+    let union = a.width * a.height + b.width * b.height - inter;
+    if union <= 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na <= 0.0 || nb <= 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
+}
+
+/// Pairs faces between the baseline and a candidate run, then reports bbox IoU
+/// and embedding cosine over the matched pairs (P3-2 hard gates).
+fn equivalence(baseline: &[Vec<FaceData>], candidate: &[Vec<FaceData>]) -> Value {
+    let mut matched = 0usize;
+    let mut unmatched = 0usize;
+    let mut iou_sum = 0.0f64;
+    let mut iou_min = f64::INFINITY;
+    let mut cos_sum = 0.0f64;
+    let mut cos_min = f64::INFINITY;
+    let mut count_diff = 0usize;
+
+    for (left, right) in baseline.iter().zip(candidate.iter()) {
+        count_diff += left.len().abs_diff(right.len());
+        let mut used = vec![false; right.len()];
+        for face in left {
+            let mut best: Option<(usize, f32)> = None;
+            for (index, other) in right.iter().enumerate() {
+                if used[index] {
+                    continue;
+                }
+                let iou = bbox_iou(&face.bbox, &other.bbox);
+                if best.is_none_or(|(_, best_iou)| iou > best_iou) {
+                    best = Some((index, iou));
+                }
+            }
+            match best {
+                Some((index, iou)) if iou >= 0.5 => {
+                    used[index] = true;
+                    matched += 1;
+                    iou_sum += iou as f64;
+                    iou_min = iou_min.min(iou as f64);
+                    let cos = cosine(&face.embedding, &right[index].embedding) as f64;
+                    cos_sum += cos;
+                    cos_min = cos_min.min(cos);
+                }
+                _ => unmatched += 1,
+            }
+        }
+    }
+
+    let mean_or = |sum: f64, min: f64, n: usize| -> Value {
+        if n == 0 {
+            Value::Null
+        } else {
+            json!({
+                "mean": (sum / n as f64 * 1e6).round() / 1e6,
+                "min": (min * 1e6).round() / 1e6,
+            })
+        }
+    };
+
+    json!({
+        "face_count_baseline": baseline.iter().map(|v| v.len()).sum::<usize>(),
+        "face_count_candidate": candidate.iter().map(|v| v.len()).sum::<usize>(),
+        "per_sample_count_diff": count_diff,
+        "matched_faces": matched,
+        "unmatched_faces": unmatched,
+        "bbox_iou": mean_or(iou_sum, iou_min, matched),
+        "embedding_cosine": mean_or(cos_sum, cos_min, matched),
+        "bbox_iou_threshold": 0.98,
+        "embedding_cosine_threshold": 0.99,
+        "passes": count_diff == 0
+            && unmatched == 0
+            && matched > 0
+            && iou_min >= 0.98
+            && cos_min >= 0.99,
+    })
+}
+
+fn model_input_shapes(model_dir: &Path) -> Value {
+    let mut shapes = serde_json::Map::new();
+    for (label, file) in [
+        ("detection", crate::t_common::DETECTION_MODEL),
+        ("embedding", crate::t_common::EMBEDDING_MODEL),
+    ] {
+        let path = model_dir.join(file);
+        let shape = build_session(&path, 1, false, 0)
+            .ok()
+            .and_then(|(session, _)| {
+                session.inputs.first().map(|input| match &input.input_type {
+                    ort::value::ValueType::Tensor { shape, .. } => {
+                        shape.iter().copied().collect::<Vec<i64>>()
+                    }
+                    _ => Vec::new(),
+                })
+            })
+            .unwrap_or_default();
+        shapes.insert(label.to_string(), json!(shape));
+    }
+    Value::Object(shapes)
+}
+
+/// Run the benchmark and return the JSON report.
+pub fn run(options: &BenchOptions) -> Result<Value, String> {
+    let model_dir = resolve_model_dir(options.model_dir.as_deref())?;
+    if !options.dir.exists() {
+        return Err(format!("Sample directory does not exist: {}", options.dir.display()));
+    }
+    let paths = collect_samples(&options.dir, options.limit);
+    if paths.is_empty() {
+        return Err(format!(
+            "No jpg/png samples found in {}",
+            options.dir.display()
+        ));
+    }
+    let samples = prepare_thumb_bytes(&paths);
+    if samples.is_empty() {
+        return Err("Sample decoding failed for every file".to_string());
+    }
+    let count = samples.len();
+    let accel = super::FaceAccelMode::parse(Some(options.acceleration.as_str()));
+
+    // Warm-up: the first ONNX inference includes lazy graph init and would
+    // otherwise be charged to the serial phase.
+    {
+        let mut engine = FaceEngine::new();
+        engine.load_models_from_dir_with_gpu(&model_dir, 2, false, 0)?;
+        for bytes in samples.iter().take(3) {
+            let _ = engine.process_image_from_bytes(bytes);
+        }
+    }
+
+    let shapes = model_input_shapes(&model_dir);
+    let detection_batch_dynamic = shapes
+        .get("detection")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.as_i64())
+        .is_some_and(|dim| dim < 0);
+
+    let serial = run_serial(&samples, &model_dir, 4)?;
+    let pool = run_pool(&samples, &model_dir, None)?;
+
+    let gpu_probe = if accel == super::FaceAccelMode::Cpu {
+        None
+    } else {
+        Some(probe_directml(&model_dir, 3, !accel.requires_gpu()))
+    };
+    let gpu_device = gpu_probe.as_ref().and_then(|probe| probe.device);
+    let gpu = match gpu_device {
+        Some(device) => Some(run_pool(&samples, &model_dir, Some(device))?),
+        None => None,
+    };
+
+    let peak_mb = peak_rss_mb();
+    let pool_speedup = if pool.seconds > 0.0 {
+        serial.seconds / pool.seconds
+    } else {
+        0.0
+    };
+
+    let report = json!({
+        "tool": "lap bench",
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "samples": count,
+        "source": options.dir.display().to_string(),
+        "hardware": {
+            "platform": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "logical_cores": std::thread::available_parallelism().map(|n| n.get()).ok(),
+            "available_memory_mb": super::available_memory_mb(),
+            "peak_rss_mb": peak_mb,
+        },
+        "acceleration": {
+            "requested": accel.as_str(),
+            "effective": if gpu.is_some() { "directml" } else { "cpu" },
+            "device": gpu_device,
+            "cpu_ms": gpu_probe.as_ref().map(|p| (p.cpu_ms * 100.0).round() / 100.0),
+            "gpu_ms": gpu_probe.as_ref().and_then(|p| p.gpu_ms.map(|ms| (ms * 100.0).round() / 100.0)),
+        },
+        "models": {
+            "dir": model_dir.display().to_string(),
+            "input_shapes": shapes,
+            "detection_batch_dynamic": detection_batch_dynamic,
+            "batch_inference_available": detection_batch_dynamic,
+        },
+        "serial": {
+            "seconds": (serial.seconds * 1000.0).round() / 1000.0,
+            "ms_per_image": (serial.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
+            "faces": serial.faces,
+            "processed": serial.processed,
+        },
+        "pool": {
+            "seconds": (pool.seconds * 1000.0).round() / 1000.0,
+            "ms_per_image": (pool.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
+            "faces": pool.faces,
+            "processed": pool.processed,
+            "workers": face_worker_count(),
+            "intra_threads": face_worker_intra_threads(face_worker_count()),
+        },
+        "gpu": gpu.as_ref().map(|g| json!({
+            "seconds": (g.seconds * 1000.0).round() / 1000.0,
+            "ms_per_image": (g.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
+            "faces": g.faces,
+            "processed": g.processed,
+            "workers": face_gpu_worker_count(),
+        })),
+        "speedup": {
+            "pool_vs_serial": (pool_speedup * 100.0).round() / 100.0,
+            "gpu_vs_serial": gpu.as_ref().and_then(|g| {
+                if g.seconds > 0.0 {
+                    Some((serial.seconds / g.seconds * 100.0).round() / 100.0)
+                } else {
+                    None
+                }
+            }),
+        },
+        "equivalence": {
+            "pool_vs_serial": equivalence(&serial.per_sample, &pool.per_sample),
+            "gpu_vs_serial": gpu.as_ref().map(|g| equivalence(&serial.per_sample, &g.per_sample)),
+        },
+    });
+
+    Ok(report)
+}
+
+/// Parse `lap bench ...` arguments. Returns None when the first argument is not
+/// the `bench` sub-command.
+pub fn parse_cli(args: &[String]) -> Option<Result<(BenchOptions, Option<PathBuf>), String>> {
+    if args.get(1).map(|a| a.as_str()) != Some("bench") {
+        return None;
+    }
+    Some(parse_bench_args(args))
+}
+
+fn parse_bench_args(args: &[String]) -> Result<(BenchOptions, Option<PathBuf>), String> {
+    let mut options = BenchOptions::new(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut out: Option<PathBuf> = None;
+    let mut dir_set = false;
+    let mut index = 2;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let mut next = |what: &str| -> Result<String, String> {
+            index += 1;
+            args.get(index)
+                .cloned()
+                .ok_or_else(|| format!("Missing value for {what}\n{USAGE}"))
+        };
+        match arg {
+            "--dir" | "-d" => {
+                options.dir = PathBuf::from(next("--dir")?);
+                dir_set = true;
+            }
+            "--n" | "--limit" => {
+                options.limit = next("--n")?
+                    .parse()
+                    .map_err(|_| format!("--n expects a number\n{USAGE}"))?;
+            }
+            "--accel" => options.acceleration = next("--accel")?,
+            "--models" => options.model_dir = Some(PathBuf::from(next("--models")?)),
+            "--out" | "-o" => out = Some(PathBuf::from(next("--out")?)),
+            "--help" | "-h" => return Err(USAGE.to_string()),
+            other => {
+                return Err(format!("Unknown argument {other}\n{USAGE}"));
+            }
+        }
+        index += 1;
+    }
+    if !dir_set {
+        return Err(format!("--dir is required\n{USAGE}"));
+    }
+    if options.limit == 0 {
+        return Err(format!("--n must be greater than 0\n{USAGE}"));
+    }
+    Ok((options, out))
+}
+
+/// Format the report for the CLI: pretty JSON on stdout.
+pub fn to_json(report: &Value) -> String {
+    serde_json::to_string_pretty(report).unwrap_or_else(|_| report.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real-sample benchmark; ignored so `cargo test` stays fast:
+    ///
+    ///   FACE_BENCH_DIR=D:/photos FACE_BENCH_N=300 \
+    ///     cargo test bench_serial_vs_pool -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_serial_vs_pool() {
+        let dir = std::env::var("FACE_BENCH_DIR").unwrap_or_else(|_| "D:/2006".to_string());
+        let limit = std::env::var("FACE_BENCH_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let mut options = BenchOptions::new(dir);
+        options.limit = limit;
+        options.acceleration =
+            std::env::var("FACE_BENCH_ACCEL").unwrap_or_else(|_| "auto".to_string());
+        let report = run(&options).expect("benchmark failed");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        let equivalence = &report["equivalence"]["pool_vs_serial"];
+        assert_eq!(report["pool"]["processed"], report["samples"]);
+        assert!(
+            equivalence["face_count_baseline"] == equivalence["face_count_candidate"],
+            "pool must detect the same faces as the serial baseline: {equivalence}"
+        );
+    }
+}

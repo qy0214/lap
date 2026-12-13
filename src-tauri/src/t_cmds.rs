@@ -482,9 +482,23 @@ pub fn get_device_profile() -> Result<serde_json::Value, String> {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
+    let memory_mb = t_face::available_memory_mb();
+    // Same rules the backend applies, so the frontend budget matches reality:
+    // thumbnails keep `cores - 2` permits (2..=16), further capped by memory
+    // (one permit per 2GB of free RAM) so a huge grid cannot exhaust RAM.
+    let thumb_permits = cores.saturating_sub(2).clamp(2, 16);
+    let thumb_permits = match memory_mb {
+        Some(mb) => thumb_permits.min(((mb / 2048).max(2)) as usize),
+        None => thumb_permits,
+    };
     Ok(serde_json::json!({
         "logicalCores": cores,
         "platform": std::env::consts::OS,
+        "availableMemoryMb": memory_mb,
+        "thumbnailConcurrency": thumb_permits,
+        "faceWorkers": t_face::face_worker_count(),
+        "faceIntraThreads": t_face::face_worker_intra_threads(t_face::face_worker_count()),
+        "faceAcceleration": t_face::get_face_accel_info(),
     }))
 }
 
@@ -5330,6 +5344,7 @@ pub fn index_faces(
     status_state: State<t_face::FaceIndexingStatus>,
     progress_state: State<t_face::FaceIndexProgressState>,
     cluster_epsilon: Option<f32>,
+    acceleration: Option<String>,
 ) -> Result<(), String> {
     t_face::run_face_indexing(
         app_handle,
@@ -5338,7 +5353,14 @@ pub fn index_faces(
         (*status_state).clone(),
         (*progress_state).clone(),
         cluster_epsilon,
+        acceleration,
     )
+}
+
+/// Effective acceleration path of the last (or running) face indexing pass.
+#[tauri::command]
+pub fn get_face_accel_info() -> Option<t_face::FaceAccelInfo> {
+    t_face::get_face_accel_info()
 }
 
 /// get face indexing stats
