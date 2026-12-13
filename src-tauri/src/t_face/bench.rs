@@ -12,13 +12,14 @@
 //! cosine), on the same machine and the same samples.
 
 use super::{
-    FaceData, FaceEngine, FaceTask, FaceTaskOutcome, TaskQueue, build_session,
+    FaceData, FaceEngine, FaceTask, FaceTaskOutcome, StageTimings, TaskQueue, build_session,
     face_gpu_worker_count, face_worker_count, face_worker_intra_threads, probe_directml,
 };
 use serde_json::{json, Value};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -33,6 +34,9 @@ pub struct BenchOptions {
     pub acceleration: String,
     /// Model directory override; defaults to the bundled resources.
     pub model_dir: Option<PathBuf>,
+    /// Worker-count override; `None` uses the production rule. Lets a machine
+    /// sweep `--workers` to check whether the adaptive rule is actually good.
+    pub workers: Option<usize>,
 }
 
 impl BenchOptions {
@@ -42,6 +46,7 @@ impl BenchOptions {
             limit: 300,
             acceleration: "auto".to_string(),
             model_dir: None,
+            workers: None,
         }
     }
 }
@@ -52,10 +57,11 @@ struct PhaseResult {
     faces: usize,
     processed: usize,
     per_sample: Vec<Vec<FaceData>>,
+    stages: StageTimings,
 }
 
 /// Corresponds to the `lap bench` CLI sub-command.
-pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--models <dir>] [--out report.json]";
+pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--workers N] [--models <dir>] [--out report.json]";
 
 /// Resolve the model directory for a standalone (CLI) run.
 fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
@@ -212,12 +218,15 @@ fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<Pha
     engine.load_models_from_dir_with_gpu(model_dir, intra, false, 0)?;
     let mut per_sample = Vec::with_capacity(samples.len());
     let mut faces = 0usize;
+    let mut stages = StageTimings::default();
     let start = Instant::now();
     for bytes in samples {
+        let mut timings = StageTimings::default();
         let found = engine
-            .process_image_from_bytes(bytes)
+            .process_bytes_timed(bytes, &mut timings)
             .map(|(faces, _)| faces)
             .unwrap_or_default();
+        stages.merge(&timings);
         faces += found.len();
         per_sample.push(found);
     }
@@ -226,30 +235,42 @@ fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<Pha
         faces,
         processed: samples.len(),
         per_sample,
+        stages,
     })
 }
 
 /// Pool phase: the production worker pool (bounded queue, per-worker engines),
-/// optionally on DirectML.
+/// optionally on DirectML. `workers` overrides the adaptive rule when set.
 fn run_pool(
     samples: &[Vec<u8>],
     model_dir: &Path,
     gpu: Option<i32>,
+    workers_override: Option<usize>,
 ) -> Result<PhaseResult, String> {
-    let worker_count = if gpu.is_some() {
-        face_gpu_worker_count()
-    } else {
-        face_worker_count()
+    let worker_count = match (workers_override, gpu.is_some()) {
+        (Some(count), _) => count.max(1),
+        (None, true) => face_gpu_worker_count(),
+        (None, false) => face_worker_count(),
     };
     let intra = face_worker_intra_threads(worker_count);
-    let queue = Arc::new(TaskQueue::with_capacity(super::FACE_TASK_QUEUE_CAPACITY, worker_count));
+    let queue = Arc::new(TaskQueue::with_capacity(
+        super::FACE_TASK_QUEUE_CAPACITY,
+        worker_count,
+    ));
     let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
+    // Stage timings are summed across workers with atomics: bench-only cost.
+    let stage_decode = Arc::new(AtomicU64::new(0));
+    let stage_detect = Arc::new(AtomicU64::new(0));
+    let stage_embed = Arc::new(AtomicU64::new(0));
 
     let mut workers = Vec::with_capacity(worker_count);
     for _ in 0..worker_count {
         let queue = Arc::clone(&queue);
         let result_tx = result_tx.clone();
         let model_dir = model_dir.to_path_buf();
+        let stage_decode = Arc::clone(&stage_decode);
+        let stage_detect = Arc::clone(&stage_detect);
+        let stage_embed = Arc::clone(&stage_embed);
         workers.push(std::thread::spawn(move || {
             let _guard = super::WorkerGuard {
                 queue: Arc::clone(&queue),
@@ -278,7 +299,11 @@ fn run_pool(
                     super::FaceImageSource::Bytes(bytes) => bytes,
                     super::FaceImageSource::Path(_) => continue,
                 };
-                let result = engine.process_image_from_bytes(bytes);
+                let mut timings = StageTimings::default();
+                let result = engine.process_bytes_timed(bytes, &mut timings);
+                stage_decode.fetch_add(timings.decode_ns, Ordering::Relaxed);
+                stage_detect.fetch_add(timings.detect_ns, Ordering::Relaxed);
+                stage_embed.fetch_add(timings.embed_ns, Ordering::Relaxed);
                 let done = FaceTaskOutcome::Done {
                     file_id: task.file_id,
                     original_width: 0,
@@ -332,6 +357,11 @@ fn run_pool(
         faces,
         processed,
         per_sample,
+        stages: StageTimings {
+            decode_ns: stage_decode.load(Ordering::Relaxed),
+            detect_ns: stage_detect.load(Ordering::Relaxed),
+            embed_ns: stage_embed.load(Ordering::Relaxed),
+        },
     })
 }
 
@@ -452,6 +482,36 @@ fn model_input_shapes(model_dir: &Path) -> Value {
     Value::Object(shapes)
 }
 
+/// Per-image stage cost plus its share of the measured processing time.
+/// Values are CPU time on the measured path (pool stages are summed across
+/// workers), so they show where the work goes even when wall time is parallel.
+fn stage_json(stages: &StageTimings, samples: usize) -> Value {
+    let samples = samples.max(1) as f64;
+    let decode = stages.decode_ns as f64 / samples / 1_000_000.0;
+    let detect = stages.detect_ns as f64 / samples / 1_000_000.0;
+    let embed = stages.embed_ns as f64 / samples / 1_000_000.0;
+    let total = decode + detect + embed;
+    let share = |part: f64| {
+        if total > 0.0 {
+            (part / total * 1000.0).round() / 10.0
+        } else {
+            0.0
+        }
+    };
+    json!({
+        "per_image_ms": {
+            "decode": (decode * 100.0).round() / 100.0,
+            "detect": (detect * 100.0).round() / 100.0,
+            "embed": (embed * 100.0).round() / 100.0,
+        },
+        "share_percent": {
+            "decode": share(decode),
+            "detect": share(detect),
+            "embed": share(embed),
+        },
+    })
+}
+
 /// Run the benchmark and return the JSON report.
 pub fn run(options: &BenchOptions) -> Result<Value, String> {
     let model_dir = resolve_model_dir(options.model_dir.as_deref())?;
@@ -490,7 +550,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
         .is_some_and(|dim| dim < 0);
 
     let serial = run_serial(&samples, &model_dir, 4)?;
-    let pool = run_pool(&samples, &model_dir, None)?;
+    let pool = run_pool(&samples, &model_dir, None, options.workers)?;
 
     let gpu_probe = if accel == super::FaceAccelMode::Cpu {
         None
@@ -499,7 +559,12 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
     };
     let gpu_device = gpu_probe.as_ref().and_then(|probe| probe.device);
     let gpu = match gpu_device {
-        Some(device) => Some(run_pool(&samples, &model_dir, Some(device))?),
+        Some(device) => Some(run_pool(
+            &samples,
+            &model_dir,
+            Some(device),
+            options.workers,
+        )?),
         None => None,
     };
 
@@ -540,21 +605,24 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
             "ms_per_image": (serial.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
             "faces": serial.faces,
             "processed": serial.processed,
+            "stage": stage_json(&serial.stages, count),
         },
         "pool": {
             "seconds": (pool.seconds * 1000.0).round() / 1000.0,
             "ms_per_image": (pool.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
             "faces": pool.faces,
             "processed": pool.processed,
-            "workers": face_worker_count(),
-            "intra_threads": face_worker_intra_threads(face_worker_count()),
+            "workers": options.workers.unwrap_or_else(face_worker_count),
+            "intra_threads": face_worker_intra_threads(options.workers.unwrap_or_else(face_worker_count)),
+            "stage": stage_json(&pool.stages, count),
         },
         "gpu": gpu.as_ref().map(|g| json!({
             "seconds": (g.seconds * 1000.0).round() / 1000.0,
             "ms_per_image": (g.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
             "faces": g.faces,
             "processed": g.processed,
-            "workers": face_gpu_worker_count(),
+            "workers": options.workers.unwrap_or_else(face_gpu_worker_count),
+            "stage": stage_json(&g.stages, count),
         })),
         "speedup": {
             "pool_vs_serial": (pool_speedup * 100.0).round() / 100.0,
@@ -608,6 +676,13 @@ fn parse_bench_args(args: &[String]) -> Result<(BenchOptions, Option<PathBuf>), 
                     .map_err(|_| format!("--n expects a number\n{USAGE}"))?;
             }
             "--accel" => options.acceleration = next("--accel")?,
+            "--workers" | "-w" => {
+                options.workers = Some(
+                    next("--workers")?
+                        .parse()
+                        .map_err(|_| format!("--workers expects a number\n{USAGE}"))?,
+                );
+            }
             "--models" => options.model_dir = Some(PathBuf::from(next("--models")?)),
             "--out" | "-o" => out = Some(PathBuf::from(next("--out")?)),
             "--help" | "-h" => return Err(USAGE.to_string()),

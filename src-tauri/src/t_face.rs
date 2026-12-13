@@ -94,6 +94,25 @@ fn load_for_face_analysis(path: &str) -> Result<DynamicImage, String> {
 
 type PendingFaceWrite = (i64, i32, Vec<(String, Vec<f32>)>);
 
+/// Time spent per processing stage, accumulated over many images. Reported by
+/// `lap bench` so the cost split (decode vs detect vs embed) is measured rather
+/// than guessed — that split is what decides whether batching or a separate
+/// decode stage can still buy anything.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StageTimings {
+    pub decode_ns: u64,
+    pub detect_ns: u64,
+    pub embed_ns: u64,
+}
+
+impl StageTimings {
+    pub(crate) fn merge(&mut self, other: &StageTimings) {
+        self.decode_ns += other.decode_ns;
+        self.detect_ns += other.detect_ns;
+        self.embed_ns += other.embed_ns;
+    }
+}
+
 /// Write a batch of face results in a single transaction. Batching reduces
 /// fsync overhead from one transaction per image to one per batch.
 fn flush_pending_face_writes(
@@ -324,31 +343,53 @@ pub(crate) fn available_memory_mb() -> Option<u64> {
 /// Below this much free memory the pool halves itself (P1-3 guardrail).
 const FACE_WORKER_MEMORY_FLOOR_MB: u64 = 1024;
 
+/// Rough per-worker memory reservation used to cap the pool by free RAM.
+const FACE_WORKER_MEMORY_MB: u64 = 256;
+
+/// Upper bound on CPU workers, whatever the core count.
+const FACE_WORKER_MAX: usize = 16;
+
 /// Bounded producer queue: keeps at most this many decoded thumbnails in flight.
 const FACE_TASK_QUEUE_CAPACITY: usize = 64;
 
-/// Adaptive worker count for face indexing: half the logical cores, clamped
-/// so small machines stay responsive and large ones stay within the memory
-/// budget (each worker holds its own ONNX sessions). Machines that are already
-/// short on memory get half the workers.
+/// Adaptive worker count for face indexing.
+///
+/// Measured shape on a 20-core machine (`lap bench --workers N`, 150 real
+/// samples): 2 workers 0.6x, 4 -> 1.3x, 6 -> 1.9x, 8 -> 2.7x, 10 -> 2.5x,
+/// 12 -> 3.3x, 16 -> 3.4x, 20 -> 3.2x, 24 -> 3.0x. Concurrency therefore scales
+/// best near `0.8 x cores` with a single intra-op thread per worker (more
+/// workers, fewer threads each) and regresses past that point, so the rule
+/// targets 80% of the cores, capped at 16 and by free memory.
 pub(crate) fn face_worker_count() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    let workers = (cores / 2).clamp(2, 12);
+    let target = (cores * 4 / 5).clamp(2, FACE_WORKER_MAX);
     match available_memory_mb() {
-        Some(mb) if mb < FACE_WORKER_MEMORY_FLOOR_MB => (workers / 2).max(1),
-        _ => workers,
+        Some(mb) => {
+            // Each worker holds its own ONNX sessions; do not plan more than
+            // the machine can hold.
+            let budget = ((mb / FACE_WORKER_MEMORY_MB).max(2) as usize).min(FACE_WORKER_MAX);
+            let workers = target.min(budget);
+            if mb < FACE_WORKER_MEMORY_FLOOR_MB {
+                (workers / 2).max(1)
+            } else {
+                workers
+            }
+        }
+        None => target,
     }
 }
 
 /// Per-worker intra-op threads so workers * threads stay within the core
-/// count.
+/// count. With the worker counts above this is 1 on machines with 3+ cores,
+/// which measured faster than the previous "half the cores, two threads each"
+/// split.
 pub(crate) fn face_worker_intra_threads(workers: usize) -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    (cores / workers).max(1)
+    (cores / workers.max(1)).max(1)
 }
 
 /// Whether GPU (DirectML) is disabled via env var. Default: enabled on
@@ -1024,11 +1065,39 @@ impl FaceEngine {
         self.process_dynamic_image(&img)
     }
 
+    /// Same as [`process_image_from_bytes`], but reports how the time splits
+    /// between decoding, detection and embedding. Used by `lap bench` so the
+    /// report can answer "where would batching or a decode stage help?".
+    pub(crate) fn process_bytes_timed(
+        &mut self,
+        image_bytes: &[u8],
+        timings: &mut StageTimings,
+    ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        let decode_start = Instant::now();
+        let img = image::load_from_memory(image_bytes)
+            .map_err(|e| format!("Failed to load image from memory: {}", e))?;
+        timings.decode_ns += decode_start.elapsed().as_nanos() as u64;
+        self.process_dynamic_image_timed(&img, Some(timings))
+    }
+
     fn process_dynamic_image(
         &mut self,
         img: &DynamicImage,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        self.process_dynamic_image_timed(img, None)
+    }
+
+    fn process_dynamic_image_timed(
+        &mut self,
+        img: &DynamicImage,
+        mut timings: Option<&mut StageTimings>,
+    ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        let detect_start = Instant::now();
         let faces = self.detect_faces(img)?;
+        let detect_ns = detect_start.elapsed().as_nanos() as u64;
+        if let Some(timings) = timings.as_deref_mut() {
+            timings.detect_ns += detect_ns;
+        }
 
         let mut results = Vec::new();
         for face in faces {
@@ -1052,13 +1121,23 @@ impl FaceEngine {
             // }
 
             // Filter 4: Skip blurry faces
+            let blur_start = Instant::now();
             let blur_score = self.calculate_blur_score(img, &face);
+            let blur_ns = blur_start.elapsed().as_nanos() as u64;
             if blur_score < t_common::MIN_BLUR_SCORE {
+                if let Some(timings) = timings.as_deref_mut() {
+                    timings.embed_ns += blur_ns;
+                }
                 continue;
             }
 
             // Get embedding for quality face
+            let embed_start = Instant::now();
             let embedding = self.get_face_embedding(img, &face)?;
+            let embed_ns = embed_start.elapsed().as_nanos() as u64 + blur_ns;
+            if let Some(timings) = timings.as_deref_mut() {
+                timings.embed_ns += embed_ns;
+            }
             results.push(FaceData {
                 bbox: face,
                 embedding,
