@@ -277,6 +277,18 @@ impl Drop for WorkerGuard {
     }
 }
 
+/// Closes the task queue when the producer thread exits, including on panic, so
+/// workers and the consumer always reach a terminal state.
+struct ProducerGuard {
+    queue: Arc<TaskQueue>,
+}
+
+impl Drop for ProducerGuard {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
 /// Free (available) physical memory in MiB, when the platform exposes it.
 ///
 /// Used only as a downward guardrail: if it is unavailable the pool keeps its
@@ -1568,11 +1580,26 @@ pub fn run_face_indexing(
         // queue is bounded, so this blocks instead of buffering a whole
         // library of thumbnails in memory (`push` returns false when the pool
         // has no consumer left, which ends production).
-        'produce: for (file_id, file_path, width, height) in files {
-            if *cancel_token.lock().unwrap() {
-                cancelled = true;
-                break 'produce;
-            }
+        //
+        // It runs on its own thread so the consumer below can drain results
+        // *while* production is still going. Without that, every result would
+        // sit in the unbounded result channel until the last file was enqueued,
+        // which is the same kind of memory growth the bounded queue removed on
+        // the input side.
+        let producer_queue = Arc::clone(&queue);
+        let producer_cancel = cancel_token.clone();
+        let producer = std::thread::spawn(move || {
+            // Closes the queue even if this thread panics, so workers (and thus
+            // the consumer) never wait forever for more tasks.
+            let _guard = ProducerGuard {
+                queue: Arc::clone(&producer_queue),
+            };
+            let mut cancelled_by_producer = false;
+            for (file_id, file_path, width, height) in files {
+                if *producer_cancel.lock().unwrap() {
+                    cancelled_by_producer = true;
+                    break;
+                }
 
             // Prefer the stored thumbnail; workers should not wait on disk IO.
             let thumb = t_sqlite::AThumb::fetch(file_id);
@@ -1595,17 +1622,18 @@ pub fn run_face_indexing(
                 }
             };
 
-            if !queue.push(FaceTask {
+            if !producer_queue.push(FaceTask {
                 file_id,
                 original_width: width,
                 original_height: height,
                 source,
             }) {
                 eprintln!("Face task queue closed; stopping production");
-                break 'produce;
+                break;
             }
-        }
-        queue.close();
+            }
+            cancelled_by_producer
+        });
 
         // Consumer: collect outcomes and write results in batches.
         let index_started = Instant::now();
@@ -1715,6 +1743,9 @@ pub fn run_face_indexing(
 
         // Wait for all workers to exit, then flush whatever was gathered
         // (including results computed before a cancel).
+        if producer.join().unwrap_or(false) {
+            cancelled = true;
+        }
         for worker in workers {
             let _ = worker.join();
         }
@@ -1791,4 +1822,53 @@ pub fn run_face_indexing(
 }
 
 pub mod bench;
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{FaceImageSource, FaceTask, TaskQueue, WorkerGuard};
+    use std::sync::Arc;
+
+    fn task(file_id: i64) -> FaceTask {
+        FaceTask {
+            file_id,
+            original_width: 0,
+            original_height: 0,
+            source: FaceImageSource::Bytes(Vec::new()),
+        }
+    }
+
+    /// A producer blocked on a full queue must give up once the last worker is
+    /// gone, otherwise indexing would hang forever instead of finishing.
+    #[test]
+    fn producer_stops_when_the_last_worker_exits() {
+        let queue = Arc::new(TaskQueue::with_capacity(1, 1));
+        {
+            // A worker that exits immediately (no task to consume, so no pop).
+            let worker_queue = Arc::clone(&queue);
+            std::thread::spawn(move || {
+                let _guard = WorkerGuard {
+                    queue: Arc::clone(&worker_queue),
+                };
+            })
+            .join()
+            .unwrap();
+        }
+        // No consumer is left: neither push may block.
+        let started = std::time::Instant::now();
+        assert!(!queue.push(task(2)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Closing the queue wakes a blocked producer, and a drained + closed queue
+    /// makes `pop` return `None` so workers terminate.
+    #[test]
+    fn close_unblocks_producer_and_drains_workers() {
+        let queue = Arc::new(TaskQueue::with_capacity(1, 2));
+        assert!(queue.push(task(1)));
+        queue.close();
+        assert!(queue.pop().is_some());
+        assert!(queue.pop().is_none());
+        assert!(!queue.push(task(3)));
+    }
+}
 

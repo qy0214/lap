@@ -67,8 +67,13 @@ thumbnail bytes from DB  ->  backpressure when full  ->  decode + detect + embed
 - `N = 0.8 x cores` (2..16), capped by free memory (one worker per 256 MB of
   free RAM, halved below 1 GB); each worker gets `cores / N` intra-op threads,
   which is 1 thread on any machine with 3+ cores.
-- The queue bound is what keeps memory flat: a 100k-photo library enqueues at
-  most 64 thumbnails at a time instead of the whole library.
+- The queue bound is what keeps memory flat on the input side: a 100k-photo
+  library enqueues at most 64 thumbnails at a time instead of the whole library.
+- The producer runs on its **own thread** so the consumer writes results while
+  production continues. Before that, results of already-processed photos piled
+  up in the result channel until the last file was enqueued — bounded input, but
+  unbounded output, which is exactly the growth the queue was meant to prevent
+  (found in the 0.0.2 audit).
 - A worker that panics is reported and the file stays unprocessed for the next
   run; the pool keeps working.
 - Cancellation is checked before every inference, so an interrupted run stops
@@ -334,12 +339,15 @@ a normal Visual Studio installation.
   stays unprocessed for the next run instead of poisoning the pool.
 - **Bounded memory (M2 hardening)**: the queue holds at most 64 thumbnails; a
   300-sample run peaked at 944 MB RSS including the ONNX runtime.
-- **Full test suite**: `cargo test -- --test-threads=1` yields 433 passed, 1
+- **Full test suite**: `cargo test -- --test-threads=1` yields 442 passed, 1
   failed, 9 ignored. The single failure is a pre-existing Windows
   filesystem-semantics test (`t_storage::migration_tests::copy_failure_...`)
   unrelated to these changes. Running the suite in parallel produces extra
   failures caused by tests that mutate process-global database state; that is an
   upstream test-isolation issue, not a regression.
+- **Queue semantics are unit-tested** (`t_face::queue_tests`): a producer blocked
+  on a full queue gives up when the last worker exits, and closing the queue
+  wakes the producer and ends the workers.
 
 ## Build fixes included
 
