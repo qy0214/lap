@@ -1,0 +1,288 @@
+//! Execution-provider selection (M1).
+//!
+//! Inference provider choice is *not* decided by timings alone: a provider can
+//! register and then silently run on CPU (DirectML does exactly that here), or
+//! crash the process on session creation. So every provider is probed in a
+//! **child process** (`Lap.exe ep-probe ...`) and the result is what the parent
+//! trusts:
+//!
+//! * child exit code 0 and `ok: true` → provider really created a session,
+//! * non-zero exit (including 0xC0000005 access violations) → unusable,
+//! * timeout → unusable.
+//!
+//! The decision is cached in `<app data>/ep_decision.json` and surfaced in the
+//! settings UI so the user sees what actually runs.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Inference execution provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EpKind {
+    Cpu,
+    DirectMl,
+    /// NVIDIA CUDA (accelerator pack: CUDA 12.4 runtime + cuDNN 9).
+    Cuda,
+}
+
+impl EpKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "cpu" => Some(Self::Cpu),
+            "directml" | "dml" | "gpu" => Some(Self::DirectMl),
+            "cuda" | "nvidia" => Some(Self::Cuda),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::DirectMl => "directml",
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
+/// One provider probe result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EpProbe {
+    pub ep: EpKind,
+    pub device: Option<i32>,
+    pub adapter: Option<String>,
+    pub latency_ms: Option<f64>,
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
+/// Result of selecting a provider for this run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EpDecision {
+    /// What the user asked for (`auto`, `cpu`, `directml`, `cuda`).
+    pub requested: String,
+    /// What is actually used.
+    pub effective: EpKind,
+    pub device: Option<i32>,
+    pub adapter: Option<String>,
+    /// Every probe that was attempted, for the settings page / bug reports.
+    pub probes: Vec<EpProbe>,
+    /// Unix millis of the decision, so it is not recomputed on every run.
+    pub decided_at: u64,
+}
+
+fn decision_path() -> Option<PathBuf> {
+    crate::t_config::get_app_data_dir()
+        .ok()
+        .map(|dir| dir.join("ep_decision.json"))
+}
+
+pub fn load_cached_decision() -> Option<EpDecision> {
+    let path = decision_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn store_decision(decision: &EpDecision) {
+    let Some(path) = decision_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(decision) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// Run one provider probe in a child process.
+///
+/// The child is the same executable with the hidden `ep-probe` sub-command, so
+/// a crashing provider (DirectML has done that here) cannot take the app down.
+pub fn probe_in_child(ep: EpKind, device: Option<i32>, timeout: Duration) -> EpProbe {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    command
+        .arg("ep-probe")
+        .arg("--ep")
+        .arg(ep.as_str())
+        .arg("--json");
+    if let Some(device) = device {
+        command.arg("--device").arg(device.to_string());
+    }
+    command.stdin(std::process::Stdio::null());
+
+    let started = std::time::Instant::now();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return EpProbe {
+                ep,
+                device,
+                adapter: None,
+                latency_ms: None,
+                ok: false,
+                reason: Some(format!("failed to spawn probe: {error}")),
+            };
+        }
+    };
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                let ok = status.success();
+                return EpProbe {
+                    ep,
+                    device,
+                    adapter: None,
+                    latency_ms: Some(elapsed),
+                    ok,
+                    reason: if ok {
+                        None
+                    } else {
+                        Some(match status.code() {
+                            Some(code) => format!("probe exited with code {code:#x}"),
+                            None => "probe terminated abnormally".to_string(),
+                        })
+                    },
+                };
+            }
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return EpProbe {
+                        ep,
+                        device,
+                        adapter: None,
+                        latency_ms: None,
+                        ok: false,
+                        reason: Some("probe timed out".to_string()),
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return EpProbe {
+                    ep,
+                    device,
+                    adapter: None,
+                    latency_ms: None,
+                    ok: false,
+                    reason: Some(format!("failed to poll probe: {error}")),
+                };
+            }
+        }
+    }
+}
+
+/// Provider attempt order for a requested setting (pure, unit-tested).
+pub fn plan_for(requested: &str) -> Vec<EpKind> {
+    match EpKind::parse(requested) {
+        Some(EpKind::Cpu) => vec![EpKind::Cpu],
+        Some(kind) => vec![kind, EpKind::Cpu],
+        None => vec![EpKind::Cuda, EpKind::DirectMl, EpKind::Cpu],
+    }
+}
+
+/// Decide which provider to use for this machine.
+///
+/// `requested` comes from the settings (`auto` / `cpu` / `directml` / `cuda`).
+/// A forced choice is still probed: if it cannot create a session we fall back
+/// to CPU and record why, instead of crashing during indexing.
+pub fn decide(requested: &str) -> EpDecision {
+    let requested_norm = requested.trim().to_ascii_lowercase();
+    let decided_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let forced = EpKind::parse(&requested_norm);
+    let plan = plan_for(&requested_norm);
+
+    let mut probes = Vec::new();
+    let mut chosen = EpKind::Cpu;
+    let mut device = None;
+    for (index, kind) in plan.iter().copied().enumerate() {
+        if kind == EpKind::Cpu {
+            probes.push(EpProbe {
+                ep: EpKind::Cpu,
+                device: None,
+                adapter: Some("CPU pool".to_string()),
+                latency_ms: None,
+                ok: true,
+                reason: None,
+            });
+            if index == plan.len() - 1 || forced.is_none() {
+                chosen = EpKind::Cpu;
+            }
+            break;
+        }
+        // GPU probes: device 0 first, then 1 (adapter order is not stable).
+        let mut accepted = None;
+        for candidate in [Some(0), Some(1)] {
+            let probe = probe_in_child(kind, candidate, Duration::from_secs(45));
+            let ok = probe.ok;
+            probes.push(probe);
+            if ok {
+                accepted = candidate;
+                break;
+            }
+        }
+        if accepted.is_some() {
+            chosen = kind;
+            device = accepted;
+            break;
+        }
+    }
+
+    EpDecision {
+        requested: requested_norm,
+        effective: chosen,
+        device,
+        adapter: None,
+        probes,
+        decided_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EpKind, plan_for};
+
+    #[test]
+    fn auto_tries_cuda_then_directml_then_cpu() {
+        assert_eq!(
+            plan_for("auto"),
+            vec![EpKind::Cuda, EpKind::DirectMl, EpKind::Cpu]
+        );
+        // Anything unknown means "auto".
+        assert_eq!(
+            plan_for("nonsense"),
+            vec![EpKind::Cuda, EpKind::DirectMl, EpKind::Cpu]
+        );
+    }
+
+    #[test]
+    fn forced_provider_still_falls_back_to_cpu() {
+        assert_eq!(plan_for("cuda"), vec![EpKind::Cuda, EpKind::Cpu]);
+        assert_eq!(plan_for("directml"), vec![EpKind::DirectMl, EpKind::Cpu]);
+        // CPU only.
+        assert_eq!(plan_for("cpu"), vec![EpKind::Cpu]);
+    }
+
+    #[test]
+    fn provider_names_parse_both_ways() {
+        for (text, kind) in [
+            ("cpu", EpKind::Cpu),
+            ("directml", EpKind::DirectMl),
+            ("dml", EpKind::DirectMl),
+            ("gpu", EpKind::DirectMl),
+            ("cuda", EpKind::Cuda),
+            ("nvidia", EpKind::Cuda),
+        ] {
+            assert_eq!(EpKind::parse(text), Some(kind), "parse {text}");
+        }
+        assert_eq!(EpKind::Cuda.as_str(), "cuda");
+        assert_eq!(EpKind::parse("metal"), None);
+    }
+}

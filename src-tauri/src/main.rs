@@ -24,6 +24,7 @@ mod t_config;
 mod t_dedup;
 mod t_drag;
 mod t_embedded_jpeg;
+mod t_ep;
 mod t_face;
 mod t_heif;
 mod t_http;
@@ -93,12 +94,73 @@ fn bench_eprintln(text: &str) {
     }
 }
 
+/// Hidden `ep-probe` sub-command: try one execution provider in a throwaway
+/// process. Prints a JSON line and exits 0 only when a real inference ran.
+fn run_ep_probe_if_requested() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|value| value.as_str()) != Some("ep-probe") {
+        return None;
+    }
+    let mut ep_name = "cpu".to_string();
+    let mut device: i32 = 0;
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--ep" => {
+                index += 1;
+                if let Some(value) = args.get(index) {
+                    ep_name = value.clone();
+                }
+            }
+            "--device" => {
+                index += 1;
+                if let Some(value) = args.get(index) {
+                    device = value.parse().unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let ep = t_ep::EpKind::parse(&ep_name).unwrap_or(t_ep::EpKind::Cpu);
+    let model_dir = t_face::bench::resolve_model_dir(None);
+    let result = match &model_dir {
+        Ok(dir) => t_face::probe_provider(ep, device, dir),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(latency_ms) => {
+            println!(
+                "{{\"ok\":true,\"ep\":\"{}\",\"device\":{},\"latency_ms\":{:.2}}}",
+                ep.as_str(),
+                device,
+                latency_ms
+            );
+            Some(0)
+        }
+        Err(reason) => {
+            println!(
+                "{{\"ok\":false,\"ep\":\"{}\",\"device\":{},\"reason\":{}}}",
+                ep.as_str(),
+                device,
+                serde_json::Value::String(reason)
+            );
+            Some(3)
+        }
+    }
+}
+
 /// The main function is the entry point for the Tauri application.
 #[tokio::main]
 async fn main() {
     std::panic::set_hook(Box::new(|panic_info| {
         eprintln!("Unhandled panic: {}", panic_info);
     }));
+
+    // Provider probe child process (see t_ep::probe_in_child).
+    if let Some(code) = run_ep_probe_if_requested() {
+        std::process::exit(code);
+    }
 
     // Headless benchmark, before any window/database setup so it can be
     // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]

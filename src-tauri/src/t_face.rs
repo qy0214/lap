@@ -680,6 +680,40 @@ fn build_session(
     Ok((session, false))
 }
 
+/// Build a session for a specific provider and run one real inference (M1).
+///
+/// Used by the `ep-probe` child process: success means the provider can really
+/// create a session and execute, which is the only trustworthy signal (a
+/// provider may register and still run on CPU, or crash on creation).
+pub(crate) fn probe_provider(
+    ep: crate::t_ep::EpKind,
+    device: i32,
+    model_dir: &std::path::Path,
+) -> Result<f64, String> {
+    use crate::t_ep::EpKind;
+    let det = model_dir.join(t_common::DETECTION_MODEL);
+    if !det.exists() {
+        return Err(format!("detection model missing: {}", det.display()));
+    }
+    if ep == EpKind::Cuda {
+        // The shipped binary links the CPU/DirectML ONNX Runtime. CUDA needs the
+        // GPU runtime from the accelerator pack (CUDA 12.4 + cuDNN 9).
+        return Err("CUDA provider is not available in this build".to_string());
+    }
+    let gpu = ep != EpKind::Cpu;
+    let (mut session, registered) = build_session(&det, 4, gpu, device)?;
+    if gpu && !registered {
+        return Err("provider registration failed".to_string());
+    }
+    let array = Array::<f32, _>::zeros((1, 3, 640usize, 640usize));
+    let input = Value::from_array(array).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    session
+        .run(inputs!["input.1" => input])
+        .map_err(|e| format!("inference failed: {e}"))?;
+    Ok(start.elapsed().as_secs_f64() * 1000.0)
+}
+
 /// Dummy-inference timing probe over DirectML device ids. DirectML is only
 /// considered usable when some device actually beats the CPU path by a wide
 /// margin on identical input. Two hardware-agnostic pitfalls are covered:

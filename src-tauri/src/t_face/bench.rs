@@ -64,7 +64,7 @@ struct PhaseResult {
 pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--workers N] [--models <dir>] [--out report.json]";
 
 /// Resolve the model directory for a standalone (CLI) run.
-fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = override_dir {
         if dir.join(crate::t_common::DETECTION_MODEL).exists() {
             return Ok(dir.to_path_buf());
