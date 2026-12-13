@@ -240,18 +240,26 @@ impl FaceEngine {
         app: &AppHandle,
         intra_threads: usize,
     ) -> Result<(), String> {
-        if self.detection_model.is_some() {
-            return Ok(());
-        }
-
-        // Resolve paths
         let resource_dir = app
             .path()
             .resolve("models", tauri::path::BaseDirectory::Resource)
             .map_err(|e| format!("Failed to resolve resource path: {}", e))?;
+        self.load_models_from_dir(&resource_dir, intra_threads)
+    }
 
-        let detection_model_path = resource_dir.join(t_common::DETECTION_MODEL);
-        let embedding_model_path = resource_dir.join(t_common::EMBEDDING_MODEL);
+    /// Load models from an explicit directory. The bundled resources use
+    /// `models/`; tests and benchmarks pass a filesystem path directly.
+    pub fn load_models_from_dir(
+        &mut self,
+        model_dir: &std::path::Path,
+        intra_threads: usize,
+    ) -> Result<(), String> {
+        if self.detection_model.is_some() {
+            return Ok(());
+        }
+
+        let detection_model_path = model_dir.join(t_common::DETECTION_MODEL);
+        let embedding_model_path = model_dir.join(t_common::EMBEDDING_MODEL);
 
         // Check if models exist
         if !detection_model_path.exists() {
@@ -1152,4 +1160,234 @@ pub fn run_face_indexing(
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod face_bench {
+    //! Real-sample face-indexing benchmark (serial baseline vs worker pool).
+    //!
+    //! Requires local models (`resources/models`) and a sample image
+    //! directory. Skipped by default; run with:
+    //!
+    //!   FACE_BENCH_DIR=D:/2006 FACE_BENCH_N=300 \
+    //!   cargo test bench_serial_vs_pool -- --ignored --nocapture
+    //!
+    //! Images are pre-decoded once and resized to ~512px JPEG bytes, which
+    //! matches the thumbnails the real indexing pipeline feeds to workers, so
+    //! both phases measure pure detection+embedding compute (no disk IO).
+
+    use super::{
+        FaceEngine, FaceImageSource, FaceTask, FaceTaskOutcome, TaskQueue,
+        face_worker_count, face_worker_intra_threads,
+    };
+    use std::io::Cursor;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    fn collect_samples(dir: &Path, limit: usize) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let ext = entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+                files.push(entry.path().to_path_buf());
+                if files.len() >= limit {
+                    break;
+                }
+            }
+        }
+        files
+    }
+
+    fn prepare_thumb_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+        paths
+            .iter()
+            .filter_map(|p| {
+                let img = image::open(p).ok()?;
+                let small = if img.width() > 512 || img.height() > 512 {
+                    img.resize(512, 512, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                let mut buf = Cursor::new(Vec::new());
+                small.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
+                Some(buf.into_inner())
+            })
+            .collect()
+    }
+
+    fn model_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("models")
+    }
+
+    fn run_serial(samples: &[Vec<u8>], intra: usize) -> (usize, std::time::Duration) {
+        let mut engine = FaceEngine::new();
+        engine
+            .load_models_from_dir(&model_dir(), intra)
+            .expect("failed to load models");
+        let mut faces = 0usize;
+        let start = Instant::now();
+        for bytes in samples {
+            if let Ok((found, _)) = engine.process_image_from_bytes(bytes) {
+                faces += found.len();
+            }
+        }
+        (faces, start.elapsed())
+    }
+
+    fn run_pool(
+        samples: Vec<Vec<u8>>,
+        cancelled: Arc<Mutex<bool>>,
+    ) -> (usize, std::time::Duration, usize) {
+        let worker_count = face_worker_count();
+        let intra = face_worker_intra_threads(worker_count);
+        let queue = Arc::new(TaskQueue::new());
+        let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
+
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let result_tx = result_tx.clone();
+            let cancel = Arc::clone(&cancelled);
+            let dir = model_dir();
+            workers.push(std::thread::spawn(move || {
+                let mut engine = FaceEngine::new();
+                let mut loaded = false;
+                while let Some(task) = queue.pop() {
+                    if *cancel.lock().unwrap() {
+                        break;
+                    }
+                    if !loaded {
+                        if engine.load_models_from_dir(&dir, intra).is_err() {
+                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
+                                "model load failed".to_string(),
+                            ));
+                            break;
+                        }
+                        loaded = true;
+                    }
+                    let bytes = match &task.source {
+                        FaceImageSource::Bytes(bytes) => bytes.clone(),
+                        FaceImageSource::Path(_) => continue,
+                    };
+                    let outcome = std::panic::catch_unwind(
+                        std::panic::AssertUnwindSafe(|| engine.process_image_from_bytes(&bytes)),
+                    );
+                    let result = match outcome {
+                        Ok(result) => result,
+                        Err(_) => {
+                            let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
+                                "worker panicked".to_string(),
+                            ));
+                            break;
+                        }
+                    };
+                    let done = FaceTaskOutcome::Done {
+                        file_id: task.file_id,
+                        original_width: task.original_width,
+                        original_height: task.original_height,
+                        used_thumb: true,
+                        result,
+                    };
+                    if result_tx.send(done).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(result_tx);
+
+        // Producer: enqueue all samples in-memory (no disk IO in the timed path).
+        let start = Instant::now();
+        for (i, bytes) in samples.into_iter().enumerate() {
+            queue.push(FaceTask {
+                file_id: i as i64,
+                original_width: 0,
+                original_height: 0,
+                source: FaceImageSource::Bytes(bytes),
+            });
+        }
+        queue.close();
+
+        let mut faces = 0usize;
+        let mut processed = 0usize;
+        while let Ok(outcome) = result_rx.recv() {
+            if let FaceTaskOutcome::Done { result, .. } = outcome {
+                processed += 1;
+                if let Ok((found, _)) = result {
+                    faces += found.len();
+                }
+            }
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+        (faces, start.elapsed(), processed)
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_serial_vs_pool() {
+        let dir = std::env::var("FACE_BENCH_DIR").unwrap_or_else(|_| "D:/2006".to_string());
+        let n: usize = std::env::var("FACE_BENCH_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+
+        let dir = PathBuf::from(dir);
+        assert!(dir.exists(), "FACE_BENCH_DIR does not exist: {}", dir.display());
+        let samples = collect_samples(&dir, n);
+        assert!(!samples.is_empty(), "no jpg/png samples found in {}", dir.display());
+        let samples = prepare_thumb_bytes(&samples);
+        let count = samples.len();
+        println!("samples: {count} (from {})", dir.display());
+        println!(
+            "cores: {:?}, pool workers: {}, intra/worker: {}",
+            std::thread::available_parallelism().map(|v| v.get()).ok(),
+            face_worker_count(),
+            face_worker_intra_threads(face_worker_count()),
+        );
+
+        // Warm-up: first ONNX inference includes lazy graph init; exclude it
+        // from both phases by processing a few images first.
+        {
+            let mut engine = FaceEngine::new();
+            engine.load_models_from_dir(&model_dir(), 2).expect("load models");
+            for bytes in samples.iter().take(3) {
+                let _ = engine.process_image_from_bytes(bytes);
+            }
+        }
+
+        // Serial baseline: one engine, intra threads like the old default (4).
+        let (serial_faces, serial_t) = run_serial(&samples, 4);
+        println!(
+            "serial : {:>10.2?}  faces={serial_faces}  ({:.1} ms/img)",
+            serial_t,
+            serial_t.as_secs_f64() * 1000.0 / count as f64,
+        );
+
+        // Parallel: the M2 worker-pool concurrency rules.
+        let cancelled = Arc::new(Mutex::new(false));
+        let (pool_faces, pool_t, pool_processed) = run_pool(samples, cancelled);
+        println!(
+            "pool   : {:>10.2?}  faces={pool_faces}  ({:.1} ms/img)  processed={pool_processed}",
+            pool_t,
+            pool_t.as_secs_f64() * 1000.0 / count as f64,
+        );
+
+        let speedup = serial_t.as_secs_f64() / pool_t.as_secs_f64();
+        println!("speedup: {speedup:.2}x");
+        assert_eq!(pool_processed, count, "pool must process every sample");
+    }
 }

@@ -545,6 +545,13 @@ fn build_libde265(
         // to match the GitHub Actions build environment.
         if !use_cmake_default_generator {
             configure.arg("-G").arg("Unix Makefiles");
+        } else {
+            // Single-config generators (NMake) honor CMAKE_BUILD_TYPE at
+            // configure time. Without it the static lib ends up referencing
+            // the Debug CRT, which breaks linking against the Release-CRT
+            // Rust binary (LNK2019 __imp__CrtDbgReport). The multi-config VS
+            // generator ignores this and relies on `--config Release` below.
+            configure.arg("-DCMAKE_BUILD_TYPE=Release");
         }
         configure
             .arg("-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
