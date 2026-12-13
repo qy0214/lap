@@ -14,7 +14,7 @@ Its status, item by item, is in the plan's section 6.
 | Area | Change | Effect |
 |---|---|---|
 | Thumbnails (M1) | Backend permits and frontend scheduler concurrency scale with CPU cores: `clamp(cores - 2, 2, 16)`, further capped by free memory (`free_gb / 2`) | Faster first-pass thumbnail building on multi-core machines; identical behavior on small ones |
-| Face indexing (M2) | The single locked face engine (strictly serial) is replaced by an adaptive worker pool: `clamp(cores / 2, 2, 12)` workers, each with its own ONNX sessions; per-worker intra-op threads keep `workers x threads <= cores` | Face indexing parallelizes across cores; measured **1.99x-2.62x** on 300 real samples (three runs), with **identical detection results** (bbox IoU and embedding cosine both 1.0) |
+| Face indexing (M2) | The single locked face engine (strictly serial) is replaced by an adaptive worker pool: `0.8 x cores` workers (2..16), each with its own ONNX sessions and `cores / workers` intra-op threads (1 in practice) | Face indexing parallelizes across cores; measured **up to 3.86x** on 300 real samples, with **identical detection results** (bbox IoU and embedding cosine both 1.0) |
 | Face indexing (M2 hardening) | The producer queue is **bounded** (64 in-flight thumbnails) and the pool halves itself when free memory drops below 1 GB | Memory stays flat on 100k-photo libraries instead of buffering every thumbnail |
 | Face indexing (M3) | Optional DirectML (GPU) execution on Windows, activated only after an empirical probe wins; a DirectML failure at inference time disables the EP for the rest of the session | GPU-class machines get automatic GPU execution; everyone else is untouched, and a broken driver cannot fail an entire run |
 | Settings, People search | New "Acceleration" option: Auto / CPU only / GPU (if available), plus the effective path and worker count of the last run, and a photos-per-second line in the indexing overlay | Users can force CPU on shared or battery-powered machines and can see what actually ran |
@@ -30,8 +30,9 @@ thumbnail bytes from DB  ->  backpressure when full  ->  decode + detect + embed
                                         results -> consumer: batch DB write (32 images/txn)
 ```
 
-- `N = clamp(cores / 2, 2, 12)`, halved when free RAM is below 1 GB; each worker
-  gets `cores / N` intra-op threads so `N x threads <= cores`.
+- `N = 0.8 x cores` (2..16), capped by free memory (one worker per 256 MB of
+  free RAM, halved below 1 GB); each worker gets `cores / N` intra-op threads,
+  which is 1 thread on any machine with 3+ cores.
 - The queue bound is what keeps memory flat: a 100k-photo library enqueues at
   most 64 thumbnails at a time instead of the whole library.
 - A worker that panics is reported and the file stays unprocessed for the next
@@ -96,6 +97,7 @@ cargo run -- bench --dir D:/photos --n 300 --accel auto --out report.json
 | `--dir, -d` | Directory scanned for samples (jpg/jpeg/png), required |
 | `--n, --limit` | Sample cap, default 300 |
 | `--accel` | `auto` (default), `cpu`, or `gpu` |
+| `--workers, -w` | Worker-count override; sweeps the adaptive rule on this machine |
 | `--models` | Model directory override |
 | `--out, -o` | Write the JSON report to this file (stdout always gets it) |
 
@@ -114,13 +116,17 @@ Report shape (abridged, this machine, 300 samples):
     "detection_batch_dynamic": false,
     "batch_inference_available": false
   },
-  "serial": { "seconds": 7.369, "ms_per_image": 24.6, "faces": 194, "processed": 300 },
-  "pool":   { "seconds": 3.695, "ms_per_image": 12.3, "faces": 194, "processed": 300,
-              "workers": 10, "intra_threads": 2 },
+  "serial": { "seconds": 5.31, "ms_per_image": 17.7, "faces": 194, "processed": 300,
+              "stage": { "per_image_ms": { "decode": 0.42, "detect": 11.9, "embed": 5.4 },
+                         "share_percent": { "decode": 2.4, "detect": 67.0, "embed": 30.6 } } },
+  "pool":   { "seconds": 1.38, "ms_per_image": 4.6, "faces": 194, "processed": 300,
+              "workers": 16, "intra_threads": 1,
+              "stage": { "per_image_ms": { "decode": 1.48, "detect": 41.95, "embed": 19.17 },
+                         "share_percent": { "decode": 2.4, "detect": 67.0, "embed": 30.6 } } },
   "gpu": null,
   "acceleration": { "requested": "auto", "effective": "cpu",
                     "cpu_ms": 32.54, "gpu_ms": 19.5, "device": null },
-  "speedup": { "pool_vs_serial": 1.99, "gpu_vs_serial": null },
+  "speedup": { "pool_vs_serial": 3.86, "gpu_vs_serial": null },
   "equivalence": {
     "pool_vs_serial": {
       "face_count_baseline": 194, "face_count_candidate": 194,
@@ -160,12 +166,49 @@ FACE_BENCH_DIR=/path/to/photos FACE_BENCH_N=300 \
 |---|---|
 | Samples | 300 real photos (thumbnail-sized JPEG bytes) |
 | Machine | Windows, 20 logical cores, ~20 GB free RAM, hybrid iGPU + dGPU |
-| Serial baseline | 5.29 s - 7.48 s (17.6 - 24.9 ms/img) |
-| Worker pool | 2.02 s - 3.70 s (6.7 - 12.3 ms/img) |
-| Speedup | **1.99x / 2.20x / 2.62x** (three consecutive runs, debug build) |
+| Serial baseline | 17.7 ms/img (one engine, 4 intra-op threads) |
+| Worker pool (16 workers, 1 thread each) | 4.6 ms/img |
+| Speedup | **3.86x** (debug build) |
 | Peak RSS | 944 MB (ONNX runtime included) |
 | Equivalence | 194/194 faces, all matched, IoU 1.0, cosine 1.0, `passes: true` |
+| Stage split | decode 2.4%, detect 67.0%, embed 30.6% of processing CPU time |
 | DirectML probe | CPU 32.5 ms vs best DML device 19.5 ms → below the 2x bar → CPU mode |
+
+### Why 16 workers with one thread each
+
+`lap bench --workers N` on 150 samples (same machine, `--accel cpu`) sweeps the
+concurrency split, which is where the earlier 2x came from and where the extra
+headroom was hiding:
+
+| Workers | Intra-op threads | Pool | Speedup |
+|---|---|---|---|
+| 2 | 10 | 29.8 ms/img | 0.59x |
+| 4 | 5 | 13.6 ms/img | 1.28x |
+| 6 | 3 | 8.9 ms/img | 1.93x |
+| 8 | 2 | 6.4 ms/img | 2.70x |
+| 10 | 2 | 7.1 ms/img | 2.49x |
+| 12 | 1 | 5.4 ms/img | 3.28x |
+| 16 | 1 | 5.1 ms/img | 3.42x |
+| 20 | 1 | 5.5 ms/img | 3.19x |
+| 24 | 1 | 5.9 ms/img | 2.95x |
+| 32 | 1 | 6.2 ms/img | 2.83x |
+
+Two takeaways shaped the shipped rule: **more workers with one thread each beats
+fewer workers with many threads** (ONNX CPU inference on a 640x640 input does not
+scale inside a session), and the pool regresses past ~0.8 x cores, which is why
+the rule targets `0.8 x cores` capped at 16 and by free RAM.
+
+### What the stage split says about batching and a decode stage
+
+- Decode is 2.4% of processing time (thumbnails are already 512px JPEG), so a
+  separate decode stage would buy noise, not speed: the producer/worker split
+  with a bounded queue is enough.
+- Detection dominates at 67%, but `det_500m.onnx` has a **fixed batch dimension
+  of 1** (`[1, 3, -1, -1]`), so it cannot be batched without a new model export.
+- Embedding is 30% and its model *is* batch-capable (`[-1, 3, 112, 112]`), but
+  it runs at 112x112: batching it inside a worker would at best shave a few
+  percent of total time on CPU, while GPU is where batching pays off (and GPU
+  does not activate on this machine).
 
 Numbers come from a debug build on a machine that was also running other work;
 release builds are faster on both sides and the ratio is what matters.
@@ -178,12 +221,12 @@ release builds are faster on both sides and the ratio is what matters.
 | P0-2 adaptive frontend scheduler + device profile | Done (`get_device_profile` reports cores, memory, thumbnail budget, face pool, effective EP) |
 | P0-3 scaled JPEG decode for the face fallback path | Done |
 | P0-4 batched face DB writes | Done (one transaction per 32 images) |
-| P1-1 worker pool instead of one locked engine | Done |
-| P1-2 staged pipeline | **Partially**: producer/worker split with a bounded queue, but decode still happens inside workers (one stage instead of two). Decode and inference already overlap across workers, so a third stage was not needed for the measured speedup |
-| P1-3 memory guardrail | Done (below 1 GB free the pool halves; reported in the device profile) |
+| P1-1 worker pool instead of one locked engine | Done (`0.8 x cores`, 2..16, one intra-op thread each) |
+| P1-2 staged pipeline | **Not needed, measured**: decode is 2.4% of processing time, so a third stage would not pay for its complexity; producer/worker split with a bounded queue already overlaps IO and compute |
+| P1-3 memory guardrail | Done (below 1 GB free the pool halves; worker count also capped by free RAM and reported in the device profile) |
 | P1-4 cancel / resume / progress semantics | Done (cancel checked per image, resume queries unchanged, progress throttled to 50 images or 500 ms with throughput) |
 | P2-1 EP loading strategy | Done for DirectML via `ort` providers (no `load-dynamic` split); CUDA/CoreML remain out of scope |
-| P2-2 batched inference | **Not applicable**: the bundled detection model has a fixed batch dimension of 1 (see `models.batch_inference_available` in the report). Documented instead of faked |
+| P2-2 batched inference | **Not applicable for detection**: the bundled detection model has a fixed batch dimension of 1 (`models.batch_inference_available` in the report). Embedding is batch-capable but only 30% of the time at 112x112, so batching it on CPU buys little; the payoff would be on GPU |
 | P2-3 VRAM guardrail | **Partially**: no VRAM query; the probe's real-inference timing plus runtime fallback to CPU covers the failure modes we can detect |
 | P2-4 settings + visibility | Done (acceleration selector, effective path, throughput line) |
 | P3-1 built-in benchmark | Done (`lap bench`, JSON report) |

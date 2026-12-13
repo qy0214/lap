@@ -79,6 +79,7 @@
   - 每个 worker 独立 `Session`（ONNX 会话不跨线程共享，各持一份）；
   - 任务 = `(file_id, 图像字节或路径, 原始宽高)`；结果回传主线程写库。
 - worker 数自适应：`N = max(2, min(logical_cores / 2, 12))`；每 worker `intra_threads = max(1, logical_cores / N)`，保证 `N × intra ≤ logical_cores`。
+  - （2026-12-13 实测修订：并发扫描显示「更多 worker + 每 worker 1 线程」明显更快，故实现改为 `N = clamp(0.8 × 核数, 2, 16)`、按内存封顶，`intra = 核数 / N`；数据见第 6 节。）
   - 例：4 核 → N=2×2；12 核 → N=6×2；24 核 → N=12×2（封顶 12，防内存膨胀）。
 
 **P1-2 阶段化流水线**
@@ -192,17 +193,22 @@
 | P0-2 前端调度并发自适应 + device_profile | ✅ 完成 | `get_device_profile` 返回核数、可用内存、缩略图预算、人脸 worker 数与生效 EP；前端取两者较小值 |
 | P0-3 原图回退降采样解码 | ✅ 完成 | `load_for_face_analysis` → `t_jpeg::decode_rgb8_scaled(640)` |
 | P0-4 人脸写库批量化 | ✅ 完成 | `flush_pending_face_writes`：每 32 张一个事务 |
-| P1-1 worker 池替代单实例锁 | ✅ 完成 | `TaskQueue` + N 个独立 ONNX 会话 worker，`clamp(核数/2, 2, 12)` |
-| P1-2 阶段化流水线 | ⚠️ 部分 | 生产/消费已分离且队列有界，但解码仍在 worker 内（一阶段而非两阶段）；跨 worker 的解码与推理已重叠，实测加速主要来自并行本身 |
-| P1-3 内存预算护栏 | ✅ 完成 | 可用内存 < 1GB 时 worker 数减半（Windows `GlobalMemoryStatusEx` / Linux `/proc/meminfo`） |
+| P1-1 worker 池替代单实例锁 | ✅ 完成 | `TaskQueue` + N 个独立 ONNX 会话 worker；worker 数按 `0.8×核数`（2~16）并经内存封顶，每 worker 1 个 intra-op 线程 |
+| P1-2 阶段化流水线 | ✅ 已用实测否决 | 阶段耗时实测：解码仅占 2.4%，加解码阶段只增加复杂度；生产/消费分离 + 有界队列已让 IO 与计算重叠 |
+| P1-3 内存预算护栏 | ✅ 完成 | worker 数按可用内存封顶（每 256MB 一个），可用内存 < 1GB 时再减半（Windows `GlobalMemoryStatusEx` / Linux `/proc/meminfo`） |
 | P1-4 取消 / 断点 / 进度语义 | ✅ 完成 | 取消每张检查；断点查询不变；进度合并为 50 张或 500ms，并带 `processed_per_sec` |
 | P2-1 EP 加载策略 | ⚠️ 部分 | DirectML 按 provider 注册 + 真实输入计时探测（未采用 load-dynamic 分包）；CUDA / CoreML 未做 |
-| P2-2 batch 推理 | ❌ 不适用 | `det_500m.onnx` 输入形状为 `[1,3,-1,-1]`，batch 维固定为 1，不改模型无法批量；基准报告输出 `batch_inference_available=false` |
+| P2-2 batch 推理 | ❌ 检测不可行 / 嵌入收益低 | 检测模型输入 `[1,3,-1,-1]` batch 固定为 1；嵌入模型支持 batch 但只占 30% 耗时且输入仅 112×112，CPU 上收益很小，GPU 才有意义 |
 | P2-3 显存与降级护栏 | ⚠️ 部分 | 未做显存查询；用真实输入计时探测 + 运行期推理失败后永久回落 CPU 覆盖可检测的故障 |
 | P2-4 设置与可见性 | ✅ 完成 | 设置 →「加速方式：自动 / 仅 CPU / GPU」+ 上次生效路径与 worker 数 + 索引进度显示「张/秒」 |
-| P3-1 内置基准 | ✅ 完成 | `lap bench --dir --n --accel --models --out`，JSON 含耗时、吞吐、峰值内存、EP、模型输入形状、等价性 |
+| P3-1 内置基准 | ✅ 完成 | `lap bench --dir --n --accel --workers --models --out`，JSON 含耗时、阶段耗时、吞吐、峰值内存、EP、模型输入形状、等价性 |
 | P3-2 等价性验收 | ✅ 完成（可测部分） | 300 张样本：人脸数 194=194、全匹配、bbox IoU 1.0、embedding 余弦 1.0；聚类在输入与阈值相同时确定性一致 |
-| P3-3 平台冒烟 | ⚠️ 仅 Windows | 本机（20 核 / 混合显卡笔记本）已跑；macOS / Linux 需在对应平台各跑一次 `lap bench` |
+| P3-3 平台冒烟 | ⚠️ Windows 已测 + CI 补位 | 本机（20 核 / 混合显卡）已跑；新增 `ci-tests.yml` 在 Linux/macOS/Windows 上跑单元测试与前端测试（非阻塞信息性） |
 | 每里程碑独立 PR | ⚠️ 改为单分支 | 全部提交进入同一分支后合并到 `main`，远端只保留 `main` |
 
-实测数据（本机，300 张真实样本，debug 构建，连续三次）：串行 5.29–7.48s，worker 池 2.02–3.70s，加速 **1.99x / 2.20x / 2.62x**；峰值内存 944MB；DirectML 探测 CPU 32.5ms、最佳 DML 设备 19.5ms，未达 2x 阈值，故自动保持 CPU 模式。
+实测数据（本机 20 核，debug 构建）：
+
+- 并发扫描（150 张）：2/4/6/8/10/12/16/20/24/32 workers → 0.59x / 1.28x / 1.93x / 2.70x / 2.49x / 3.28x / 3.42x / 3.19x / 2.95x / 2.83x；结论是「多 worker + 每 worker 1 线程」最优，拐点在 0.8×核数。
+- 默认规则（300 张）：16 workers × 1 线程，串行 17.7ms/张 → 4.6ms/张，**3.86x**，人脸 194=194，IoU 1.0，余弦 1.0，峰值内存 944MB。
+- 阶段占比：解码 2.4% / 检测 67.0% / 嵌入 30.6%。
+- DirectML 探测：CPU 32.5ms、最佳 DML 设备 19.5ms，未达 2x 阈值，自动保持 CPU 模式。
