@@ -42,6 +42,26 @@
 
 ---
 
+## 1.5 M2 结论：DirectML 在本机不可用；CUDA 只差运行库
+
+用**官方** ONNX Runtime（非本项目的 ort 封装）做对照，排除"我们代码写错"的可能：
+
+| 对照组 | 运行时 | 结果 |
+|---|---|---|
+| CPU | onnxruntime 1.24.4 | 正常，CLIP batch8 = 56–60 ms |
+| DirectML（device 0 / 1） | onnxruntime-directml 1.24.4 | 请求 DML 后 `get_providers()` 返回 **`['CPUExecutionProvider']`** → DML 未挂载；换一种调用姿势直接 **0xC0000005 崩溃**（Windows 事件日志指向 `onnxruntime_pybind11_state.pyd`） |
+| CUDA（device 0） | onnxruntime-gpu 1.32.0 | `Error loading onnxruntime_providers_cuda.dll which depends on cublasLt64_13.dll which is missing (Error 126)`；`Failed to create CUDAExecutionProvider. Require cuDNN 9.* and CUDA 13.*` |
+
+**结论**
+
+1. DirectML 在这台机器（Intel Iris Xe + RTX 3060 混合显卡）上是**运行环境级不可用**：官网运行时同样挂不上/崩溃，
+   与本项目的 ort 版本、模型、代码无关。DirectML 路线在本机**判定放弃**（保留为其它机器的兜底）。
+2. CUDA 路线**只缺运行库**（CUDA 13 + cuDNN 9），不是硬件或驱动问题——这直接验证了 M3 的可行性。
+3. 探测判据必须升级：**看"EP 是否真的挂载"而不是看计时**。官方 ORT 会通过 `get_providers()` 直接告诉你；
+   我们的 ort rc.10 不暴露该接口，因此 M1 必须改为"子进程 + 显存增长/日志判据"。
+
+---
+
 ## 2. 目标与验收标准
 
 | 编号 | 目标 | 验收指标（硬门槛） |
