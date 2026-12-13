@@ -745,3 +745,100 @@ mod tests {
         );
     }
 }
+#[cfg(all(test, windows))]
+mod gpu_ep_probe {
+    //! Diagnostic: does the DirectML EP actually execute on a GPU?
+    //!
+    //! Runs a GPU-friendly model (the CLIP vision encoder, 85 MB) on the CPU and
+    //! on DirectML devices with a real batch, and prints the timings. Ignored so
+    //! a plain `cargo test` stays fast:
+    //!
+    //!   cargo test --bin Lap dml_vs_cpu_heavy_model -- --ignored --nocapture
+    use ort::execution_providers::DirectMLExecutionProvider;
+    use ort::session::Session;
+    use ort::value::Value;
+    use std::time::Instant;
+
+    fn model_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("models")
+            .join("vision_model.onnx")
+    }
+
+    fn build(path: &std::path::Path, gpu: Option<i32>) -> Session {
+        let builder = Session::builder().expect("builder");
+        let builder = match gpu {
+            Some(id) => builder
+                .with_execution_providers([DirectMLExecutionProvider::default()
+                    .with_device_id(id)
+                    .build()])
+                .expect("register dml")
+                .with_intra_threads(8)
+                .expect("threads"),
+            None => builder.with_intra_threads(8).expect("threads"),
+        };
+        builder.commit_from_file(path).expect("commit")
+    }
+
+    fn time_runs(session: &mut Session, shape: &[usize], runs: usize) -> Vec<f64> {
+        let name = session.inputs[0].name.clone();
+        let mut times = Vec::new();
+        for _ in 0..runs {
+            let data = vec![0.0f32; shape.iter().product::<usize>()];
+            let input = Value::from_array((shape.to_vec(), data)).expect("input");
+            let start = Instant::now();
+            let outputs = session
+                .run(ort::inputs![name.as_str() => input])
+                .expect("run");
+            let _ = outputs.len();
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        times
+    }
+
+    #[test]
+    #[ignore]
+    fn dml_vs_cpu_heavy_model() {
+        let path = model_path();
+        assert!(path.exists(), "missing {}", path.display());
+
+        let mut cpu = build(&path, None);
+        let shape: Vec<i64> = match &cpu.inputs[0].input_type {
+            ort::value::ValueType::Tensor { shape, .. } => shape.iter().copied().collect(),
+            _ => panic!("input is not a tensor"),
+        };
+        let batch: usize = std::env::var("LAP_GPU_EP_PROBE_BATCH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
+        // The CLIP encoders in this project are exported NHWC: [N, H, W, 3].
+        let mut filled: Vec<usize> = shape
+            .iter()
+            .map(|d| if *d < 0 { 0 } else { *d as usize })
+            .collect();
+        if filled.len() == 4 {
+            filled = vec![batch, 3, 224, 224];
+        } else if let Some(first) = filled.first_mut() {
+            *first = batch;
+        }
+        println!("model {} input {:?} -> {:?}", path.display(), shape, filled);
+
+        let cpu_times = time_runs(&mut cpu, &filled, 3);
+        println!("cpu   : {:?}", cpu_times);
+
+        let devices: Vec<i32> = std::env::var("LAP_GPU_EP_PROBE_DEVICES")
+            .ok()
+            .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+            .unwrap_or_else(|| vec![0, 1]);
+        for device in devices {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut gpu = build(&path, Some(device));
+                time_runs(&mut gpu, &filled, 3)
+            })) {
+                Ok(times) => println!("dml{device} : {:?}", times),
+                Err(_) => println!("dml{device} : session failed"),
+            }
+        }
+    }
+}
