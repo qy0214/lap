@@ -213,3 +213,4 @@
 - 阶段占比：解码 2–10% / 检测 57–67% / 嵌入 30–34%。
 - DirectML 探测：CPU 32.5ms、最佳 DML 设备 19.5ms，未达 2x 阈值，自动保持 CPU 模式。
 - release 构建产物已验证：`Lap.exe bench` 可写出 JSON 报告（Windows GUI 子系统下自动附着父控制台，并额外写 `CONOUT$`；脚本化请用 `--out` 或 `Start-Process -Wait`）。
+- 发布产物已验证：`tauri build --bundles msi` 生成 `Lap_0.4.1_x64_en-US.msi`（218MB），并通过 `scripts/test_windows_msi_runtime.ps1` 的 VC++ 运行时前置检查（14.40.33810.0）。
