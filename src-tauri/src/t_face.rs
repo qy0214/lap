@@ -499,6 +499,129 @@ pub fn get_face_accel_info() -> Option<FaceAccelInfo> {
         .and_then(|guard| guard.clone())
 }
 
+/// One DXGI adapter as seen by the DirectML backend.
+///
+/// DirectML device ids follow DXGI adapter order, so on hybrid laptops id 0 is
+/// usually the integrated GPU. Without names there is no way to tell whether a
+/// probe result came from the iGPU or the discrete card — which is exactly how
+/// "GPU acceleration" can end up running on the wrong device.
+#[cfg(windows)]
+#[derive(Clone, serde::Serialize)]
+pub struct GpuAdapter {
+    pub id: u32,
+    pub name: String,
+    pub dedicated_vram_mb: u64,
+    pub software: bool,
+}
+
+/// Enumerate the DXGI adapters in DirectML device-id order.
+#[cfg(windows)]
+pub(crate) fn list_dxgi_adapters() -> Vec<GpuAdapter> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    };
+
+    let mut adapters = Vec::new();
+    // SAFETY: COM-style calls on locally created objects; every failure path
+    // ends the enumeration instead of dereferencing anything.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return adapters;
+        };
+        let mut id: u32 = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(id) {
+            match adapter.GetDesc1() {
+                Ok(desc) => {
+                    let name = String::from_utf16_lossy(&desc.Description)
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_string();
+                    adapters.push(GpuAdapter {
+                        id,
+                        name,
+                        dedicated_vram_mb: desc.DedicatedVideoMemory as u64 / (1024 * 1024),
+                        // DXGI_ADAPTER_DESC1.Flags is u32; the constant is a newtype over i32.
+                        software: (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0,
+                    });
+                }
+                Err(_) => break,
+            }
+            id += 1;
+            if id > 16 {
+                break;
+            }
+        }
+    }
+    adapters
+}
+
+#[cfg(not(windows))]
+pub(crate) fn list_dxgi_adapters() -> Vec<GpuAdapter> {
+    Vec::new()
+}
+
+/// Adapter description for a DirectML device id (empty when unknown).
+fn adapter_label(id: i32) -> String {
+    list_dxgi_adapters()
+        .into_iter()
+        .find(|adapter| adapter.id == id as u32)
+        .map(|adapter| {
+            if adapter.dedicated_vram_mb > 0 {
+                format!("{} ({} MB)", adapter.name, adapter.dedicated_vram_mb)
+            } else {
+                adapter.name
+            }
+        })
+        .unwrap_or_else(|| "unknown adapter".to_string())
+}
+
+/// Per-device override for the DirectML device id (`LAP_FACE_GPU_DEVICE`), so a
+/// user can pin the discrete GPU when the probe would pick another adapter.
+fn lap_face_gpu_device_override() -> Option<i32> {
+    std::env::var("LAP_FACE_GPU_DEVICE")
+        .ok()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|id| (0..DML_DEVICE_ID_PROBE_MAX).contains(id))
+}
+
+/// Adapters reporting at least this much dedicated VRAM are treated as
+/// discrete. Integrated GPUs report 0 or a small carve-out; software adapters
+/// report none. Used only to *order* the probe — the decision to enable GPU
+/// still requires beating the CPU baseline.
+const DISCRETE_VRAM_THRESHOLD_MB: u64 = 1024;
+
+/// Whether an adapter should be treated as a discrete GPU.
+fn is_discrete_adapter(adapter: &GpuAdapter) -> bool {
+    !adapter.software && adapter.dedicated_vram_mb >= DISCRETE_VRAM_THRESHOLD_MB
+}
+
+/// Order in which DirectML device ids should be probed:
+///
+/// 1. discrete adapters, largest dedicated VRAM first (the dGPU is the one that
+///    can actually accelerate inference),
+/// 2. other hardware adapters (integrated GPUs) by VRAM.
+///
+/// Software adapters (WARP / Basic Render Driver) are dropped entirely, and so
+/// are ids that do not map to a real DXGI adapter: ORT accepts out-of-range
+/// DirectML device ids and silently runs them on the default adapter (usually
+/// the iGPU), which looks like "GPU mode" while the discrete card stays idle.
+fn probe_order(adapters: &[GpuAdapter], max_devices: i32) -> Vec<i32> {
+    let mut ranked: Vec<&GpuAdapter> = adapters.iter().filter(|a| !a.software).collect();
+    ranked.sort_by(|a, b| {
+        let a_discrete = is_discrete_adapter(a);
+        let b_discrete = is_discrete_adapter(b);
+        b_discrete
+            .cmp(&a_discrete)
+            .then(b.dedicated_vram_mb.cmp(&a.dedicated_vram_mb))
+            .then(a.id.cmp(&b.id))
+    });
+    ranked
+        .iter()
+        .map(|adapter| adapter.id as i32)
+        .filter(|id| (0..max_devices).contains(id))
+        .collect()
+}
+
 /// Concurrent DirectML session count for GPU-mode indexing. Each session has
 /// its own D3D12 memory heap, so the default stays low enough for ~2GB cards;
 /// high-VRAM machines can raise it via LAP_FACE_GPU_WORKERS (1..=8).
@@ -632,7 +755,46 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
     };
 
     let mut best: Option<(i32, std::time::Duration)> = None;
-    for device_id in 0..DML_DEVICE_ID_PROBE_MAX {
+    let pinned = lap_face_gpu_device_override();
+    if let Some(id) = pinned {
+        println!(
+            "[face-index] GPU device pinned to {id} ({}) via LAP_FACE_GPU_DEVICE",
+            adapter_label(id)
+        );
+    }
+    let adapters = list_dxgi_adapters();
+    if !adapters.is_empty() {
+        let listed: Vec<String> = adapters
+            .iter()
+            .map(|adapter| {
+                format!(
+                    "#{} {} ({}{}{})",
+                    adapter.id,
+                    adapter.name,
+                    adapter.dedicated_vram_mb,
+                    " MB",
+                    if adapter.software { ", software" } else { "" }
+                )
+            })
+            .collect();
+        println!("[face-index] GPU adapters: {}", listed.join("; "));
+    }
+    for device_id in probe_order(&adapters, DML_DEVICE_ID_PROBE_MAX) {
+        if let Some(pinned) = pinned
+            && device_id != pinned
+        {
+            continue;
+        }
+        // Software adapters (WARP / Basic Render Driver) are never a win.
+        if adapters
+            .iter()
+            .any(|adapter| adapter.id == device_id as u32 && adapter.software)
+        {
+            println!(
+                "[face-index] DML device {device_id} is a software adapter; skipped"
+            );
+            continue;
+        }
         let (mut gpu_session, registered) = match build_session(&det, 1, true, device_id) {
             Ok(v) => v,
             // Device id not present on this machine: skip silently.
@@ -644,13 +806,34 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
         let Some(gpu) = time_runs(&mut gpu_session) else {
             continue;
         };
-        println!("[face-index] DML device {device_id}: {:.1?} (cpu {:.1?})", gpu, cpu);
+        println!(
+            "[face-index] DML device {device_id} [{}]: {:.1?} (cpu {:.1?})",
+            adapter_label(device_id),
+            gpu,
+            cpu
+        );
         if best.is_none_or(|(_, t)| gpu < t) {
             best = Some((device_id, gpu));
         }
     }
 
     let cpu_ms = cpu.as_secs_f64() * 1000.0;
+    // An explicit pin wins outright: the user asked for that adapter.
+    if let (Some(pinned), Some((id, gpu))) = (pinned, best)
+        && pinned == id
+    {
+        println!(
+            "[face-index] DirectML EP active on pinned device {id} [{}, gpu {:.1?} vs cpu {:.1?}]",
+            adapter_label(id),
+            gpu,
+            cpu
+        );
+        return GpuProbe {
+            cpu_ms,
+            device: Some(id),
+            gpu_ms: Some(gpu.as_secs_f64() * 1000.0),
+        };
+    }
     match best {
         Some((id, gpu))
             if !require_2x || gpu.as_secs_f64() * 2.0 < cpu.as_secs_f64() =>
@@ -1827,7 +2010,6 @@ pub mod bench;
 mod queue_tests {
     use super::{FaceImageSource, FaceTask, TaskQueue, WorkerGuard};
     use std::sync::Arc;
-
     fn task(file_id: i64) -> FaceTask {
         FaceTask {
             file_id,
@@ -1872,3 +2054,52 @@ mod queue_tests {
     }
 }
 
+
+#[cfg(all(test, windows))]
+mod gpu_selection_tests {
+    use super::{GpuAdapter, is_discrete_adapter, probe_order};
+
+    fn adapter(id: u32, name: &str, vram_mb: u64, software: bool) -> GpuAdapter {
+        GpuAdapter {
+            id,
+            name: name.to_string(),
+            dedicated_vram_mb: vram_mb,
+            software,
+        }
+    }
+
+    /// A typical hybrid laptop: id 0 is the iGPU, id 1 the discrete card. The
+    /// discrete card must be probed first, otherwise "GPU acceleration" ends up
+    /// running on the integrated GPU (the bug this ranking exists to prevent).
+    #[test]
+    fn discrete_adapter_is_probed_first() {
+        let adapters = [
+            adapter(0, "Intel(R) Iris(R) Xe Graphics", 128, false),
+            adapter(1, "NVIDIA GeForce RTX 3060 Laptop GPU", 6144, false),
+        ];
+        assert!(!is_discrete_adapter(&adapters[0]));
+        assert!(is_discrete_adapter(&adapters[1]));
+        let order = probe_order(&adapters, 5);
+        assert_eq!(order.first().copied(), Some(1));
+        // Only ids backed by a real adapter may be probed: ORT accepts bogus
+        // DirectML device ids and silently runs them on the default adapter,
+        // which is how "GPU mode" can leave the discrete card idle.
+        assert_eq!(order, vec![1, 0]);
+    }
+
+    /// Among several discrete cards the one with more VRAM wins, and software
+    /// adapters are never probed.
+    #[test]
+    fn larger_discrete_wins_and_software_is_dropped() {
+        let adapters = [
+            adapter(0, "Microsoft Basic Render Driver", 0, true),
+            adapter(1, "NVIDIA RTX 3060", 6144, false),
+            adapter(2, "NVIDIA RTX 4090", 24564, false),
+            adapter(3, "Intel UHD", 0, false),
+        ];
+        let order = probe_order(&adapters, 5);
+        assert_eq!(order[0], 2);
+        assert_eq!(order[1], 1);
+        assert!(!order.contains(&0), "software adapter must not be probed");
+    }
+}

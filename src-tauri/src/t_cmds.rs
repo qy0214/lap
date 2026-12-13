@@ -499,6 +499,9 @@ pub fn get_device_profile() -> Result<serde_json::Value, String> {
         "faceWorkers": t_face::face_worker_count(),
         "faceIntraThreads": t_face::face_worker_intra_threads(t_face::face_worker_count()),
         "faceAcceleration": t_face::get_face_accel_info(),
+        // Adapter list in DirectML device-id order, so the UI (and bug reports)
+        // can show which physical GPU a device id maps to.
+        "gpuAdapters": t_face::list_dxgi_adapters(),
     }))
 }
 

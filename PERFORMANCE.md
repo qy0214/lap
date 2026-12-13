@@ -84,20 +84,37 @@ thumbnail bytes from DB  ->  backpressure when full  ->  decode + detect + embed
 
 ## How GPU activation works (M3)
 
-1. When face indexing starts, a probe times dummy detections (the exact
-   `1x3x640x640` input the real pipeline uses, best of 3 runs) on a CPU session
-   and on DirectML device ids `0..5`. Hybrid-GPU laptops often expose the iGPU
-   as device 0, so every id is measured and the fastest one wins.
-2. In **Auto** mode the GPU is enabled **only if some device beats the CPU
-   baseline by 2x**. Session-creation success alone proves nothing: ORT
-   silently falls back to CPU on machines without a usable DX12 device, and an
-   iGPU can be no faster than the CPU.
-3. In GPU mode, indexing runs a small pool of concurrent DML sessions (default
-   2) instead of CPU workers. The winning device id is reused by every worker.
-4. If a GPU session fails at inference time (driver reset, VRAM exhaustion), the
-   worker reloads its models on the CPU, retries the current image, and the EP
-   stays disabled for the rest of the process — one bad image never poisons the
-   run.
+1. The DXGI adapters are enumerated first (`list_dxgi_adapters`), so DirectML
+   device ids can be mapped to real cards. DirectML ids follow DXGI order, which
+   on hybrid laptops means **id 0 is the integrated GPU** — picking "the fastest
+   id" without names is how "GPU acceleration" ends up on the iGPU while the
+   discrete card stays idle.
+2. Probing order: discrete adapters first (largest dedicated VRAM first), then
+   integrated ones. Software adapters (WARP / Basic Render Driver) and ids with
+   no matching adapter are never probed: ORT happily accepts an out-of-range
+   DirectML device id and silently runs it on the default adapter, which looks
+   like GPU mode but is not. `LAP_FACE_GPU_DEVICE=<id>` pins a device.
+3. Each candidate times the exact `1x3x640x640` input the pipeline uses (best of
+   3 runs) against a CPU session. In **Auto** mode GPU wins only when it beats
+   the CPU baseline by 2x; forced GPU mode accepts any device that is not
+   slower.
+4. In GPU mode, indexing runs a small pool of concurrent DML sessions (default
+   2). If a session fails at inference time the worker reloads on CPU and the EP
+   stays disabled for the rest of the process.
+
+Measured on this fork's development laptop (Intel Iris Xe + RTX 3060 Laptop,
+same 640x640 input, best of 3):
+
+| Adapter | DML time | CPU baseline | Verdict |
+|---|---|---|---|
+| RTX 3060 Laptop (5994 MB) | 41.5 ms | 41.4 ms | no gain |
+| Iris Xe (128 MB) | 32.9 ms | 41.4 ms | 1.26x, below the 2x bar |
+| Microsoft Basic Render Driver | — | — | software adapter, skipped |
+
+So the guardrail keeps this machine on the CPU pool, correctly. The reason is
+model shape, not a broken GPU path: a 2.4 MB detector at batch 1 spends its time
+in dispatch and transfer, so a 3060 cannot show its advantage. Batching would be
+the lever, and the bundled detection model is fixed at batch 1 (see P2-2).
 
 ### Environment variables (all optional)
 

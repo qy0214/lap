@@ -598,6 +598,8 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
             "requested": accel.as_str(),
             "effective": if gpu.is_some() { "directml" } else { "cpu" },
             "device": gpu_device,
+            "device_name": gpu_device.map(|id| super::adapter_label(id)),
+            "adapters": super::list_dxgi_adapters(),
             "cpu_ms": gpu_probe.as_ref().map(|p| (p.cpu_ms * 100.0).round() / 100.0),
             "gpu_ms": gpu_probe.as_ref().and_then(|p| p.gpu_ms.map(|ms| (ms * 100.0).round() / 100.0)),
         },
