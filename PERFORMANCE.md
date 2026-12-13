@@ -23,6 +23,18 @@ Its status, item by item, is in the plan's section 6.
   valid.
 - **Upstream is read-only**: the local `upstream` remote (julyx10/lap) has push
   disabled; this fork never pushes to it and never opens PRs against it.
+- **Two update channels** (Settings → About → Update channel):
+  - `Performance experiment` (default): compares the newest release tag of this
+    fork on GitHub with the running version and, when newer, opens that
+    release's page for a manual download (MSI or portable zip). This fork's
+    builds are not signed with the configured updater key, so in-place install
+    is not offered.
+  - `Upstream official release`: the original julyx10/lap signed feed, which can
+    download and install the official build in place.
+  Keeping only the upstream feed would make every check report "new version
+  available" (upstream releases are ahead of `0.0.x`) and let upstream's package
+  replace this experiment build, which is why the experiment channel is the
+  default. `bundle.createUpdaterArtifacts` stays off (no fork signing key).
 - **How upstream changes are taken**: `git fetch upstream` then
   `git rebase upstream/main`, i.e. this fork's commits are replayed on top of the
   current upstream tip. As of `0.0.1` the branch contains upstream

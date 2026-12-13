@@ -444,7 +444,9 @@ const {
   isUpdateActionEnabled,
   checkForUpdates,
   handleUpdateAction,
-} = useAppUpdater(localeMsg);
+} = useAppUpdater(localeMsg, {
+  channel: computed(() => (config.settings.updateChannel || 'experiment') as 'experiment' | 'upstream'),
+});
 
 // buttons
 const buttons = computed(() =>  [

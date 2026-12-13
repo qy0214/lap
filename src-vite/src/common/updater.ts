@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from 'vue';
 import { check, type Update, type DownloadEvent } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { getVersion } from '@tauri-apps/api/app';
 import { openExternalUrl } from '@/common/api';
 import { useToast, type ToastPlacement } from '@/common/toast';
 
@@ -8,6 +9,23 @@ const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 const UPDATE_CHECK_KEY = 'lap_last_update_check';
 const UPDATE_RELEASE_NOTE_KEY = 'lap_update_release_note_version';
 const UPDATE_CHECK_TIMEOUT_MS = 8_000;
+
+/**
+ * Two update channels:
+ *
+ * - `experiment` (default): this fork's own builds. They are not signed for the
+ *   Tauri updater, so the check compares the newest release tag in this fork's
+ *   GitHub repository against the running version and the action opens the
+ *   Releases page for a manual download (MSI or portable zip).
+ * - `upstream`: upstream julyx10/lap's official release feed. Only upstream
+ *   signs artifacts with the configured updater key, so this channel is the one
+ *   that can download and install in place.
+ */
+export type UpdateChannel = 'experiment' | 'upstream';
+
+export const EXPERIMENT_REPO = 'qy0214/lap';
+export const MANUAL_RELEASES_URL = `https://github.com/${EXPERIMENT_REPO}/releases`;
+const EXPERIMENT_RELEASES_API = `https://api.github.com/repos/${EXPERIMENT_REPO}/releases?per_page=20`;
 
 function extractRawErrorMessage(error: unknown) {
   if (typeof error === 'string') return error.trim();
@@ -46,12 +64,53 @@ function getErrorMessage(error: unknown, fallback: string) {
 interface AppUpdaterOptions {
   toastPlacement?: ToastPlacement;
   silent?: boolean; // suppress check-result toasts; the caller surfaces the state inline instead
+  channel?: Ref<UpdateChannel>;
+}
+
+/** Numeric semver comparison: is `candidate` newer than `current`? */
+function isNewerVersion(candidate: string, current: string) {
+  const parse = (value: string) =>
+    value
+      .trim()
+      .replace(/^v/i, '')
+      .split(/[.+-]/)
+      .map(part => Number.parseInt(part, 10) || 0);
+  const left = parse(candidate);
+  const right = parse(current);
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const a = left[index] ?? 0;
+    const b = right[index] ?? 0;
+    if (a > b) return true;
+    if (a < b) return false;
+  }
+  return false;
+}
+
+/** Newest non-draft release of this fork, or null when the repo has none yet. */
+async function fetchLatestExperimentRelease(): Promise<{ version: string } | null> {
+  const response = await fetch(EXPERIMENT_RELEASES_API, {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+  if (!response.ok) {
+    throw new Error(`GitHub releases request failed with HTTP ${response.status}`);
+  }
+  const releases = (await response.json()) as Array<{
+    tag_name?: string;
+    draft?: boolean;
+  }>;
+  const versions = releases
+    .filter(release => !release.draft && release.tag_name)
+    .map(release => release.tag_name as string);
+  if (!versions.length) return null;
+  return versions.reduce((best, version) => (isNewerVersion(version, best) ? version : best));
 }
 
 export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = {}) {
   const toast = useToast();
   const toastPlacement = options.toastPlacement ?? 'bottom-right';
   const silent = options.silent ?? false;
+  const channel = options.channel ?? ref<UpdateChannel>('experiment');
   const updateAvailable = ref(false);
   const isCheckingUpdate = ref(false);
   const isInstallingUpdate = ref(false);
@@ -72,7 +131,7 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   });
   const releaseNoteUrl = computed(() => {
     if (!releaseNoteVersion.value) return '';
-    return `https://github.com/julyx10/lap/releases/tag/v${releaseNoteVersion.value}`;
+    return `${MANUAL_RELEASES_URL}/tag/v${releaseNoteVersion.value}`;
   });
   const downloadProgressLabel = computed(() => {
     if (downloadPercent.value === null) {
@@ -107,6 +166,11 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   });
 
   const updateButtonText = computed(() => {
+    if (channel.value === 'experiment') {
+      if (isCheckingUpdate.value) return localeMsg.value.settings.about.auto_update.checking;
+      if (updateAvailable.value) return localeMsg.value.settings.about.auto_update.manual_download;
+      return localeMsg.value.settings.about.auto_update.check;
+    }
     if (isDownloadingUpdate.value) return downloadProgressLabel.value;
     if (isInstallingUpdate.value) return localeMsg.value.settings.about.auto_update.installing;
     if (isCheckingUpdate.value) return localeMsg.value.settings.about.auto_update.checking;
@@ -116,8 +180,8 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
     return localeMsg.value.settings.about.auto_update.check;
   });
 
-  const isUpdateActionEnabled = computed(() =>
-    updateAvailable.value || isUpdateReadyToRestart.value || isReleaseNoteVisible.value
+  const isUpdateActionEnabled = computed(
+    () => channel.value === 'experiment' || updateAvailable.value || isUpdateReadyToRestart.value || isReleaseNoteVisible.value
   );
 
   function resetDownloadProgress() {
@@ -194,7 +258,7 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
     if (isCheckingUpdate.value || isInstallingUpdate.value) return;
 
     if (!manual) {
-      const lastCheck = localStorage.getItem(UPDATE_CHECK_KEY);
+      const lastCheck = localStorage.getItem(`${UPDATE_CHECK_KEY}_${channel.value}`);
       if (lastCheck && Date.now() - Number(lastCheck) < UPDATE_CHECK_INTERVAL) {
         return;
       }
@@ -206,8 +270,33 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
     resetDownloadProgress();
 
     try {
+      if (channel.value === 'experiment') {
+        // Our builds are not signed for the Tauri updater: compare release tags
+        // and let the user download the MSI / portable zip manually.
+        const currentVersion = await getVersion();
+        const latest = await fetchLatestExperimentRelease();
+        localStorage.setItem(`${UPDATE_CHECK_KEY}_experiment`, String(Date.now()));
+        const newer = latest?.version ?? '';
+        if (!newer || !isNewerVersion(newer, currentVersion)) {
+          if (manual && !silent) {
+            toast.info(localeMsg.value.settings.about.auto_update.latest_version, { placement: toastPlacement });
+          }
+          return;
+        }
+        const displayVersion = newer.replace(/^v/i, '');
+        updateAvailable.value = true;
+        updateVersion.value = displayVersion;
+        if (!silent) {
+          toast.info(
+            localeMsg.value.settings.about.auto_update.new_version_available.replace('{version}', displayVersion),
+            { placement: toastPlacement }
+          );
+        }
+        return;
+      }
+
       const update = await checkWithTimeout();
-      localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now()));
+      localStorage.setItem(`${UPDATE_CHECK_KEY}_upstream`, String(Date.now()));
       if (!update) {
         if (manual && !silent) {
           toast.info(localeMsg.value.settings.about.auto_update.latest_version, { placement: toastPlacement });
@@ -278,6 +367,15 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   }
 
   async function handleUpdateAction() {
+    if (channel.value === 'experiment') {
+      // Manual channel: never installs anything itself, it opens the releases page.
+      if (updateAvailable.value) {
+        await openExternalUrl(`${MANUAL_RELEASES_URL}/tag/v${updateVersion.value}`);
+        return;
+      }
+      await checkForUpdates(true);
+      return;
+    }
     if (isInstallingUpdate.value || isCheckingUpdate.value) return;
     if (updateAvailable.value || isUpdateReadyToRestart.value) {
       await installAvailableUpdate();
@@ -295,6 +393,7 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
   loadReleaseNoteState();
 
   return {
+    channel,
     updateAvailable,
     isCheckingUpdate,
     isInstallingUpdate,

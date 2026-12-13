@@ -92,6 +92,7 @@
       <div class="ui-section-row gap-4">
         <div class="min-w-0 flex-1 flex flex-col gap-0.5 text-sm leading-5">
           <div>{{ updateStatusText }}</div>
+          <div class="text-xs opacity-70">{{ updateChannelHint }}</div>
           <progress
             v-if="isDownloadingUpdate"
             class="progress progress-primary mt-1 h-1.5 w-full"
@@ -108,11 +109,21 @@
           <span v-else>{{ updateButtonText }}</span>
         </button>
       </div>
-      <div class="ui-section-row gap-4">
+      <div v-if="autoUpdateEnabled" class="ui-section-row gap-4">
         <div class="flex flex-col gap-0.5 text-sm leading-5">
           <div>{{ $t('settings.general.auto_check_updates') }}</div>
         </div>
         <input type="checkbox" class="toggle toggle-primary toggle-sm" v-model="config.settings.autoCheckUpdates" />
+      </div>
+      <div class="ui-section-row gap-4">
+        <div class="flex flex-col gap-0.5 text-sm leading-5">
+          <div>{{ $t('settings.about.auto_update.channel_label') }}</div>
+          <div class="text-xs opacity-70">{{ $t('settings.about.auto_update.channel_hint') }}</div>
+        </div>
+        <select v-model="config.settings.updateChannel" class="select select-bordered select-sm w-auto min-w-40 shrink-0">
+          <option value="experiment">{{ $t('settings.about.auto_update.channel_experiment') }}</option>
+          <option value="upstream">{{ $t('settings.about.auto_update.channel_upstream') }}</option>
+        </select>
       </div>
     </div>
   </div>
@@ -156,6 +167,7 @@ const issuesUrl = computed(() => {
 const { locale, messages } = useI18n();
 const localeMsg = computed(() => messages.value[locale.value] as any);
 const {
+  channel: updateChannel,
   isCheckingUpdate,
   isInstallingUpdate,
   isDownloadingUpdate,
@@ -167,7 +179,17 @@ const {
   checkError,
   updateButtonText,
   handleUpdateAction,
-} = useAppUpdater(localeMsg, { toastPlacement: 'center', silent: true });
+} = useAppUpdater(localeMsg, {
+  toastPlacement: 'center',
+  silent: true,
+  channel: computed(() => (config.settings.updateChannel || 'experiment') as 'experiment' | 'upstream'),
+});
+
+// Which mechanism the selected channel uses, spelled out under the status line.
+const updateChannelHint = computed(() => {
+  const au = localeMsg.value.settings.about.auto_update;
+  return updateChannel.value === 'upstream' ? au.channel_hint_upstream : au.channel_hint_experiment;
+});
 
 // Status line for the Updates section: reflects the current update state.
 const updateStatusText = computed(() => {

@@ -164,6 +164,9 @@ export const useConfigStore = defineStore('configStore', {
       statusBarFields: null,
       showStatusBar: true,        // show status bar
       autoCheckUpdates: true,      // automatically check for updates
+      // Update channel: 'experiment' (this fork, manual download) or 'upstream'
+      // (julyx10/lap signed feed, installs in place).
+      updateChannel: 'experiment',
       fileDeleteBehavior: 'trash',
       debugMode: false,           // debug mode
 
@@ -348,6 +351,9 @@ export const useConfigStore = defineStore('configStore', {
     },
     setAutoCheckUpdates(autoCheckUpdates) {
       this.settings.autoCheckUpdates = autoCheckUpdates;
+    },
+    setUpdateChannel(channel) {
+      this.settings.updateChannel = channel;
     },
     setDebugMode(debugMode) {
       this.settings.debugMode = debugMode;
