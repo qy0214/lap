@@ -8,7 +8,7 @@
 - **人脸索引多核并行（M2）**：单线程串行改为 worker 池（核数/2，2~12 个），实测 300 张真实样本 **2.44x~2.65x** 加速，检出人脸数与原实现完全一致；
 - **GPU 自动加速（M3）**：Windows 上按 DirectML 多设备实测探测（必须比 CPU 快一倍才启用），无收益机器自动保持 CPU 模式，零配置。
 
-详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](PERFORMANCE.md)（英文）；改造方案见 [PERF_IMPROVEMENT_PLAN.md](PERF_IMPROVEMENT_PLAN.md)（中文）。
+详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/feat/perf/PERFORMANCE.md)（英文）；改造方案见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/feat/perf/PERF_IMPROVEMENT_PLAN.md)（中文）。
 
 <div align="center">
   <img src="docs/public/icon.png" alt="Lap Logo" width="120" style="border-radius: 20px">
