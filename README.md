@@ -1,5 +1,15 @@
 > ⚠️ **实验性能模式**：本仓库为 julyx10/lap 的性能优化实验 fork，改动可能不稳定，仅供实验测试。
 
+## ⚡ 本 fork 的性能改动
+
+在上游基础上做了三项性能改造，全部参数运行时自适应、硬件无关（无 GPU / 低配机器自动保持原行为）：
+
+- **缩略图并发自适应（M1）**：后台生成与前端调度并发随 CPU 核数伸缩（`clamp(核数-2, 2, 16)`），首建缩略图吞吐提升；
+- **人脸索引多核并行（M2）**：单线程串行改为 worker 池（核数/2，2~12 个），实测 300 张真实样本 **2.44x~2.65x** 加速，检出人脸数与原实现完全一致；
+- **GPU 自动加速（M3）**：Windows 上按 DirectML 多设备实测探测（必须比 CPU 快一倍才启用），无收益机器自动保持 CPU 模式，零配置。
+
+详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](PERFORMANCE.md)（英文）；改造方案见 [PERF_IMPROVEMENT_PLAN.md](PERF_IMPROVEMENT_PLAN.md)（中文）。
+
 <div align="center">
   <img src="docs/public/icon.png" alt="Lap Logo" width="120" style="border-radius: 20px">
   <h1>Lap - Private Local Photo Manager</h1>
