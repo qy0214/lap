@@ -11931,11 +11931,17 @@ function invalidateRawThumbnailPolicy() {
 }
 // Adaptive thumbnail-fetch concurrency: start conservative, then scale with
 // CPU cores once the device profile arrives (auto rule from the perf plan).
+// The backend also caps the permits by free memory, so use the smaller of the
+// two budgets to keep RAM usage predictable on low-memory machines.
 let thumbnailSchedulerConcurrency = 4;
 invoke('get_device_profile')
   .then((profile: any) => {
     const cores = Number(profile?.logicalCores) || 4;
-    thumbnailSchedulerConcurrency = Math.min(16, Math.max(2, cores - 2));
+    const coreBudget = Math.min(16, Math.max(2, cores - 2));
+    const backendBudget = Number(profile?.thumbnailConcurrency);
+    thumbnailSchedulerConcurrency = Number.isFinite(backendBudget) && backendBudget >= 1
+      ? Math.min(coreBudget, backendBudget)
+      : coreBudget;
   })
   .catch(() => {});
 const thumbnailScheduler = createThumbnailScheduler({

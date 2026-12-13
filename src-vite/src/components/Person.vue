@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <div class="sidebar-panel relative overflow-hidden">
     <!-- Face Indexing Progress Overlay -->
     <div v-if="isIndexing" 
@@ -17,6 +17,9 @@
         </span>
         <span v-else-if="indexProgress.faces_found > 0" class="text-xs text-center mt-1">
           {{ $t('face_index.faces_found', { count: indexProgress.faces_found.toLocaleString() }) }}
+        </span>
+        <span v-if="indexingThroughput" class="text-xs text-center mt-1 opacity-70">
+          {{ indexingThroughput }}
         </span>
         <button class="btn btn-primary btn-sm mt-4" @click="clickCancelIndex">
           <IconClose class="w-4 h-4" />
@@ -198,7 +201,7 @@ const props = defineProps({
 const emit = defineEmits(['editDataChanged']);
 
 /// i18n
-const { locale, messages } = useI18n();
+const { locale, messages, t: translate } = useI18n();
 const localeMsg = computed(() => messages.value[locale.value] as any);
 
 // persons
@@ -218,6 +221,31 @@ const clusterProgress = ref({
   phase: '',
   current: 0,
   total: 0
+});
+
+// Indexing throughput (images per second). The backend reports it with each
+// progress event; when it is missing (older event) derive it from the delta
+// between two progress updates.
+const derivedRate = ref(0);
+let lastProgressAt = 0;
+let lastProgressCurrent = 0;
+watch(() => indexProgress.value.current, (current: number) => {
+  const now = Date.now();
+  if (lastProgressAt && current > lastProgressCurrent) {
+    const seconds = (now - lastProgressAt) / 1000;
+    if (seconds >= 0.2) {
+      derivedRate.value = (current - lastProgressCurrent) / seconds;
+    }
+  }
+  lastProgressAt = now;
+  lastProgressCurrent = current;
+});
+const indexingThroughput = computed(() => {
+  if (!isIndexing.value || indexProgress.value.phase !== 'indexing') return '';
+  const reported = Number((indexProgress.value as any).processed_per_sec) || 0;
+  const rate = reported > 0 ? reported : derivedRate.value;
+  if (!rate || !Number.isFinite(rate) || rate <= 0) return '';
+  return translate('face_index.throughput', { rate: rate.toFixed(1) });
 });
 const incompleteCount = ref(0);
 const personContextMenus = ref<Record<number, any>>({});
@@ -521,7 +549,7 @@ async function clickIndexFaces() {
     const thresholds = config.faceClusterThresholds ?? [0.35, 0.45, 0.55, 0.65];
     const clusterEpsilon = thresholds[thresholdIndex] ?? 0.55;
     console.log('clusterEpsilon', clusterEpsilon);
-    await indexFaces(clusterEpsilon);
+    await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto');
     await loadPersons();
     await checkFaceStats();
   } catch (e) {

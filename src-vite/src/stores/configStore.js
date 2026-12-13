@@ -235,6 +235,8 @@ export const useConfigStore = defineStore('configStore', {
         enabled: false, // enable face recognition in image search
         // Cluster threshold index: 0=Very High, 1=High, 2=Medium, 3=Low
         clusterThresholdIndex: 2, // Default: Medium
+        // Face indexing acceleration: auto (probe decides) / cpu / gpu
+        acceleration: 'auto',
       },
       importXmpSidecars: true,
       defaultCreator: '',
@@ -459,16 +461,23 @@ export const useConfigStore = defineStore('configStore', {
     // face recognition settings
     setFaceEnabled(enabled) {
       if (!this.settings.face) {
-        this.settings.face = { enabled, clusterThresholdIndex: 2 };
+        this.settings.face = { enabled, clusterThresholdIndex: 2, acceleration: 'auto' };
       } else {
         this.settings.face.enabled = enabled;
       }
     },
     setFaceClusterThresholdIndex(index) {
       if (!this.settings.face) {
-        this.settings.face = { enabled: true, clusterThresholdIndex: index };
+        this.settings.face = { enabled: true, clusterThresholdIndex: index, acceleration: 'auto' };
       } else {
         this.settings.face.clusterThresholdIndex = index;
+      }
+    },
+    setFaceAcceleration(acceleration) {
+      if (!this.settings.face) {
+        this.settings.face = { enabled: true, clusterThresholdIndex: 2, acceleration };
+      } else {
+        this.settings.face.acceleration = acceleration;
       }
     },
 

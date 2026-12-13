@@ -2144,14 +2144,24 @@ export async function listenIndexFinished(callback) {
 }
 
 // index faces for all images in library
-export async function indexFaces(clusterEpsilon) {
+export async function indexFaces(clusterEpsilon, acceleration) {
   try {
-    const result = await invoke('index_faces', { clusterEpsilon });
+    const result = await invoke('index_faces', { clusterEpsilon, acceleration });
     return result;
   } catch (error) {
     console.error('Failed to index faces:', error);
   }
   return null;
+}
+
+// effective acceleration path of the last face indexing run
+export async function getFaceAccelInfo() {
+  try {
+    return await invoke('get_face_accel_info');
+  } catch (error) {
+    console.error('Failed to read face acceleration info:', error);
+    return null;
+  }
 }
 
 // cancel face indexing

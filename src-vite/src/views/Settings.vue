@@ -516,6 +516,20 @@
                   <option v-for="(option, index) in faceClusterOptions" :key="index" :value="option.value">{{ option.label }}</option>
               </select>
             </div>
+            <div v-if="config.settings.face.enabled" class="ui-section-row">
+              <div class="flex flex-col gap-0.5 ui-section-label">
+                <div class="flex items-center">
+                  <div>{{ $t('settings.face_recognition.acceleration') }}</div>
+                </div>
+                <div class="ui-section-label-desp">{{ $t('settings.face_recognition.acceleration_hint') }}</div>
+                <div v-if="faceAccelSummary" class="ui-section-label-desp">{{ faceAccelSummary }}</div>
+              </div>
+              <select class="select select-bordered select-sm min-w-32" v-model="config.settings.face.acceleration" :disabled="!config.settings.face.enabled">
+                <option value="auto">{{ $t('settings.face_recognition.accel_auto') }}</option>
+                <option value="cpu">{{ $t('settings.face_recognition.accel_cpu') }}</option>
+                <option value="gpu">{{ $t('settings.face_recognition.accel_gpu') }}</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -898,6 +912,7 @@ import {
   changeDbStorageDir,
   resetDbStorageDir,
   isFaceIndexing,
+  getFaceAccelInfo,
   isUsingCustomDbStorage,
   getImageSearchModelStatus,
   setImageSearchModel,
@@ -1437,6 +1452,21 @@ const faceClusterOptions = computed(() => {
   return options.map((label: string, i: number) => ({ label, value: i }));
 });
 
+// Effective acceleration path of the last face indexing run (null until one ran)
+const faceAccelInfo = ref<any>(null);
+const faceAccelSummary = computed(() => {
+  const info = faceAccelInfo.value;
+  if (!info) return '';
+  const workers = info.workers ?? 0;
+  if (info.effective === 'directml') {
+    return t('settings.face_recognition.accel_effective_gpu', {
+      device: info.device ?? 0,
+      workers,
+    });
+  }
+  return t('settings.face_recognition.accel_effective_cpu', { workers });
+});
+
 type ShortcutDisplayItem = {
   actionId: ShortcutActionId;
   labelKey: string;
@@ -1753,6 +1783,7 @@ onMounted(async () => {
     config.settings.grid.hoverInfoTooltip = Boolean(event.payload);
   });
   await syncImageSearchModelStatus();
+  faceAccelInfo.value = await getFaceAccelInfo();
   applyWindowScale(Number(config.settings.scale || 1));
   dbStorageDir.value = (await getDbStorageDir()) || '';
   hasCustomDbStorage.value = await isUsingCustomDbStorage();
