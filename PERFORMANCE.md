@@ -84,8 +84,10 @@ The benchmark runs headless, before any window or database is opened, so it can
 be scripted on a build machine:
 
 ```bash
-# Windows (PowerShell) — models come from resources/models automatically
-.\Lap.exe bench --dir D:\photos --n 300 --out report.json
+# Windows (PowerShell) — models come from resources/models automatically.
+# The release build is GUI-subsystem, so wait for it and/or write a file:
+$p = Start-Process .\Lap.exe -ArgumentList 'bench','--dir','D:\photos','--n','300','--out','report.json' -NoNewWindow -Wait -PassThru
+$p.ExitCode
 
 # from a source checkout
 cd src-tauri
@@ -166,13 +168,18 @@ FACE_BENCH_DIR=/path/to/photos FACE_BENCH_N=300 \
 |---|---|
 | Samples | 300 real photos (thumbnail-sized JPEG bytes) |
 | Machine | Windows, 20 logical cores, ~20 GB free RAM, hybrid iGPU + dGPU |
-| Serial baseline | 17.7 ms/img (one engine, 4 intra-op threads) |
-| Worker pool (16 workers, 1 thread each) | 4.6 ms/img |
-| Speedup | **3.86x** (debug build) |
-| Peak RSS | 944 MB (ONNX runtime included) |
+| Serial baseline | 17.7 ms/img debug, 14.9 ms/img release (one engine, 4 intra-op threads) |
+| Worker pool (16 workers, 1 thread each) | 4.6 ms/img debug, 4.3 ms/img release |
+| Speedup | **3.86x** (debug) / **3.50x** (release build) |
+| Peak RSS | 942-944 MB (ONNX runtime included) |
 | Equivalence | 194/194 faces, all matched, IoU 1.0, cosine 1.0, `passes: true` |
-| Stage split | decode 2.4%, detect 67.0%, embed 30.6% of processing CPU time |
+| Stage split | decode 2-10%, detect 57-67%, embed 30-34% of processing CPU time |
 | DirectML probe | CPU 32.5 ms vs best DML device 19.5 ms → below the 2x bar → CPU mode |
+
+On Windows the release build is a GUI-subsystem binary, so it does not hold the
+console it was started from: `lap bench` attaches to the parent terminal and
+also writes `CONOUT$`, but for scripting prefer `--out report.json`, or wait for
+the process (`Start-Process -Wait` / `cmd /c start /wait`).
 
 ### Why 16 workers with one thread each
 

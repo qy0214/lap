@@ -51,6 +51,48 @@ mod t_startup;
 mod t_utils;
 mod t_video;
 
+/// Attach to the launching terminal so `lap bench` output is visible even
+/// though release builds use the Windows GUI subsystem.
+#[cfg(windows)]
+fn attach_bench_console() {
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // SAFETY: passing the documented pseudo-id, return value ignored.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_bench_console() {}
+
+/// Print a benchmark line to the terminal. On Windows the standard handles of a
+/// GUI-subsystem process are not connected to the console, so the text is also
+/// written to `CONOUT$` directly.
+fn bench_println(text: &str) {
+    println!("{}", text);
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = writeln!(console, "{}", text);
+        }
+    }
+}
+
+fn bench_eprintln(text: &str) {
+    eprintln!("{}", text);
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = writeln!(console, "{}", text);
+        }
+    }
+}
+
 /// The main function is the entry point for the Tauri application.
 #[tokio::main]
 async fn main() {
@@ -61,19 +103,27 @@ async fn main() {
     // Headless benchmark, before any window/database setup so it can be
     // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]
     if let Some(parsed) = t_face::bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        // Release builds use the Windows GUI subsystem (no console), so the
+        // report would silently vanish. Attach to the parent terminal and
+        // print there as well.
+        attach_bench_console();
         let exit_code = match parsed {
             Ok((options, out)) => match t_face::bench::run(&options) {
                 Ok(report) => {
                     let json = t_face::bench::to_json(&report);
-                    println!("{}", json);
+                    bench_println(&json);
                     match out {
                         Some(path) => match std::fs::write(&path, format!("{}\n", json)) {
                             Ok(()) => {
-                                eprintln!("Report written to {}", path.display());
+                                bench_eprintln(&format!("Report written to {}", path.display()));
                                 0
                             }
                             Err(e) => {
-                                eprintln!("Failed to write {}: {}", path.display(), e);
+                                bench_eprintln(&format!(
+                                    "Failed to write {}: {}",
+                                    path.display(),
+                                    e
+                                ));
                                 1
                             }
                         },
@@ -81,12 +131,12 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Benchmark failed: {}", e);
+                    bench_eprintln(&format!("Benchmark failed: {}", e));
                     1
                 }
             },
             Err(message) => {
-                eprintln!("{}", message);
+                bench_eprintln(&message);
                 2
             }
         };
