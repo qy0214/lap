@@ -2,13 +2,15 @@
 
 ## ⚡ 本 fork 的性能改动
 
-在上游基础上做了三项性能改造，全部参数运行时自适应、硬件无关（无 GPU / 低配机器自动保持原行为）：
+在上游基础上做了这些性能改造，全部参数运行时自适应、硬件无关（无 GPU / 低配机器自动保持原行为）：
 
-- **缩略图并发自适应（M1）**：后台生成与前端调度并发随 CPU 核数伸缩（`clamp(核数-2, 2, 16)`），首建缩略图吞吐提升；
-- **人脸索引多核并行（M2）**：单线程串行改为 worker 池（核数/2，2~12 个），实测 300 张真实样本 **2.44x~2.65x** 加速，检出人脸数与原实现完全一致；
-- **GPU 自动加速（M3）**：Windows 上按 DirectML 多设备实测探测（必须比 CPU 快一倍才启用），无收益机器自动保持 CPU 模式，零配置。
+- **缩略图并发自适应（M1）**：后台生成与前端调度并发随 CPU 核数伸缩（`clamp(核数-2, 2, 16)`），并按可用内存封顶，首建缩略图吞吐提升；
+- **人脸索引多核并行（M2）**：单线程串行改为 worker 池（核数/2，2~12 个），实测 300 张真实样本 **1.99x~2.62x** 加速，检出人脸数与原实现完全一致（bbox IoU 与 embedding 余弦均为 1.0）；
+- **内存护栏（M2 加固）**：任务队列有界（最多 64 张缩略图在途），可用内存低于 1GB 时 worker 数减半，10 万张库不再把整库缩略图堆进内存；
+- **GPU 自动加速（M3）**：Windows 上按 DirectML 多设备实测探测（必须比 CPU 快一倍才启用），运行期出错自动永久回落 CPU；设置 → 人物搜索 里可强制「自动 / 仅 CPU / GPU」；
+- **内置基准（P3）**：`Lap.exe bench --dir <照片目录> --n 300 --out report.json` 一次跑出串行与并行对比、峰值内存、生效 EP 与等价性（bbox IoU / embedding 余弦）判定的 JSON 报告。
 
-详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/feat/perf/PERFORMANCE.md)（英文）；改造方案见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/feat/perf/PERF_IMPROVEMENT_PLAN.md)（中文）。
+详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
 
 <div align="center">
   <img src="docs/public/icon.png" alt="Lap Logo" width="120" style="border-radius: 20px">
