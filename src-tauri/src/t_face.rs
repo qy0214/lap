@@ -491,10 +491,10 @@ pub fn get_face_accel_info() -> Option<FaceAccelInfo> {
 /// its own D3D12 memory heap, so the default stays low enough for ~2GB cards;
 /// high-VRAM machines can raise it via LAP_FACE_GPU_WORKERS (1..=8).
 fn face_gpu_worker_count() -> usize {
-    if let Ok(v) = std::env::var("LAP_FACE_GPU_WORKERS") {
-        if let Ok(n) = v.parse::<usize>() {
-            return n.clamp(1, 8);
-        }
+    if let Ok(v) = std::env::var("LAP_FACE_GPU_WORKERS")
+        && let Ok(n) = v.parse::<usize>()
+    {
+        return n.clamp(1, 8);
     }
     2
 }
