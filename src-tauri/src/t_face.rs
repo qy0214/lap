@@ -12,7 +12,11 @@ use ort::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(windows)]
+use ort::execution_providers::DirectMLExecutionProvider;
 
 // cancellation token for face indexing
 #[derive(Clone)]
@@ -222,6 +226,156 @@ fn face_worker_intra_threads(workers: usize) -> usize {
     (cores / workers).max(1)
 }
 
+/// Whether GPU (DirectML) is disabled via env var. Default: enabled on
+/// Windows; any value other than "0"/"false" keeps it on.
+fn lap_face_gpu_disabled() -> bool {
+    std::env::var("LAP_FACE_GPU")
+        .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+        .unwrap_or(false)
+}
+
+/// Concurrent DirectML session count for GPU-mode indexing. Each session has
+/// its own D3D12 memory heap, so the default stays low enough for ~2GB cards;
+/// high-VRAM machines can raise it via LAP_FACE_GPU_WORKERS (1..=8).
+fn face_gpu_worker_count() -> usize {
+    if let Ok(v) = std::env::var("LAP_FACE_GPU_WORKERS") {
+        if let Ok(n) = v.parse::<usize>() {
+            return n.clamp(1, 8);
+        }
+    }
+    2
+}
+
+/// Build an ONNX session. When `gpu` is set on Windows the DirectML EP is
+/// registered first; if that fails the plain CPU session is built instead
+/// (the returned flag reports which path was taken).
+fn build_session(
+    path: &std::path::Path,
+    intra_threads: usize,
+    gpu: bool,
+    device_id: i32,
+) -> Result<(Session, bool), String> {
+    #[cfg(windows)]
+    if gpu {
+        let result = Session::builder()
+            .map_err(|e| e.to_string())?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| e.to_string())?
+            .with_intra_threads(intra_threads)
+            .map_err(|e| e.to_string())?
+            .with_execution_providers([
+                DirectMLExecutionProvider::default()
+                    .with_device_id(device_id)
+                    .build(),
+            ])
+            .map_err(|e| e.to_string())?
+            .commit_from_file(path)
+            .map_err(|e| format!("Failed to load model with DirectML: {}", e));
+        if let Ok(session) = result {
+            return Ok((session, true));
+        }
+        eprintln!(
+            "DirectML session init failed, falling back to CPU: {}",
+            result.unwrap_err()
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = (gpu, device_id);
+    let session = Session::builder()
+        .map_err(|e| e.to_string())?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| e.to_string())?
+        .with_intra_threads(intra_threads)
+        .map_err(|e| e.to_string())?
+        .commit_from_file(path)
+        .map_err(|e| format!("Failed to load model: {}", e))?;
+    Ok((session, false))
+}
+
+/// Dummy-inference timing probe over DirectML device ids. DirectML is only
+/// considered usable when some device actually beats the CPU path by a wide
+/// margin on identical input. Two hardware-agnostic pitfalls are covered:
+///
+/// 1. ORT may silently fall back to CPU when no usable DX12 device exists, so
+///    "session created" is not proof of GPU execution;
+/// 2. hybrid-GPU laptops often expose the iGPU as device 0, which can be no
+///    faster than the CPU, so ids 0..DML_DEVICE_ID_PROBE_MAX are timed and the
+///    fastest qualifying device wins. Returns that device id, or `None` when
+///    the CPU pool should be kept.
+const DML_DEVICE_ID_PROBE_MAX: i32 = 5;
+fn probe_directml(model_dir: &std::path::Path, runs: usize) -> Option<i32> {
+    let det = model_dir.join(t_common::DETECTION_MODEL);
+    if !det.exists() {
+        return None;
+    }
+    let (mut cpu_session, _) = match build_session(&det, 1, false, 0) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+
+    let array = Array::<f32, _>::zeros((1, 3, 640usize, 640usize));
+    let time_runs = |session: &mut Session| -> Option<std::time::Duration> {
+        let mut best: Option<std::time::Duration> = None;
+        for _ in 0..runs {
+            let input = match Value::from_array(array.clone()) {
+                Ok(v) => v,
+                Err(_) => return None,
+            };
+            let start = Instant::now();
+            if session.run(inputs!["input.1" => input]).is_err() {
+                return None;
+            }
+            let elapsed = start.elapsed();
+            best = Some(match best {
+                Some(prev) if prev < elapsed => prev,
+                _ => elapsed,
+            });
+        }
+        best
+    };
+
+    let cpu = match time_runs(&mut cpu_session) {
+        Some(t) => t,
+        None => {
+            eprintln!("[face-index] GPU probe: CPU baseline inference failed; using CPU");
+            return None;
+        }
+    };
+
+    let mut best: Option<(i32, std::time::Duration)> = None;
+    for device_id in 0..DML_DEVICE_ID_PROBE_MAX {
+        let (mut gpu_session, registered) = match build_session(&det, 1, true, device_id) {
+            Ok(v) => v,
+            // Device id not present on this machine: skip silently.
+            Err(_) => continue,
+        };
+        if !registered {
+            continue;
+        }
+        let Some(gpu) = time_runs(&mut gpu_session) else {
+            continue;
+        };
+        println!("[face-index] DML device {device_id}: {:.1?} (cpu {:.1?})", gpu, cpu);
+        if best.is_none_or(|(_, t)| gpu < t) {
+            best = Some((device_id, gpu));
+        }
+    }
+
+    match best {
+        Some((id, gpu)) if gpu.as_secs_f64() * 2.0 < cpu.as_secs_f64() => {
+            println!(
+                "[face-index] DirectML EP active on device {id} (gpu {:.1?} vs cpu {:.1?})",
+                gpu, cpu
+            );
+            Some(id)
+        }
+        _ => {
+            eprintln!("[face-index] no DirectML device meaningfully faster than CPU; using CPU");
+            None
+        }
+    }
+}
+
 pub struct FaceEngine {
     detection_model: Option<Session>, // RetinaFace
     embedding_model: Option<Session>, // MobileFaceNet
@@ -235,24 +389,16 @@ impl FaceEngine {
         }
     }
 
-    pub fn load_models_with_threads(
-        &mut self,
-        app: &AppHandle,
-        intra_threads: usize,
-    ) -> Result<(), String> {
-        let resource_dir = app
-            .path()
-            .resolve("models", tauri::path::BaseDirectory::Resource)
-            .map_err(|e| format!("Failed to resolve resource path: {}", e))?;
-        self.load_models_from_dir(&resource_dir, intra_threads)
-    }
-
-    /// Load models from an explicit directory. The bundled resources use
-    /// `models/`; tests and benchmarks pass a filesystem path directly.
-    pub fn load_models_from_dir(
+    /// Load models with an optional DirectML EP (Windows). Registration
+    /// failure falls back to a plain CPU session so any machine keeps working.
+    /// `device_id` selects the DXGI adapter when `enable_gpu` is set (the
+    /// probe layer decides which id won).
+    pub fn load_models_from_dir_with_gpu(
         &mut self,
         model_dir: &std::path::Path,
         intra_threads: usize,
+        enable_gpu: bool,
+        device_id: i32,
     ) -> Result<(), String> {
         if self.detection_model.is_some() {
             return Ok(());
@@ -276,28 +422,18 @@ impl FaceEngine {
         }
 
         // Load Detection Model (RetinaFace)
-        let detection_model = Session::builder()
-            .map_err(|e| e.to_string())?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| e.to_string())?
-            .with_intra_threads(intra_threads)
-            .map_err(|e| e.to_string())?
-            .commit_from_file(&detection_model_path)
-            .map_err(|e| format!("Failed to load detection model: {}", e))?;
-
+        let (detection_model, _) =
+            build_session(&detection_model_path, intra_threads, enable_gpu, device_id)?;
         self.detection_model = Some(detection_model);
 
         // Load Embedding Model (MobileFaceNet)
-        let embedding_model = Session::builder()
-            .map_err(|e| e.to_string())?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| e.to_string())?
-            .with_intra_threads(intra_threads)
-            .map_err(|e| e.to_string())?
-            .commit_from_file(&embedding_model_path)
-            .map_err(|e| format!("Failed to load embedding model: {}", e))?;
-
+        let (embedding_model, _) =
+            build_session(&embedding_model_path, intra_threads, enable_gpu, device_id)?;
         self.embedding_model = Some(embedding_model);
+
+        // Registration success alone is not proof of GPU use (ORT may
+        // silently fall back to CPU); the dummy-inference probe in
+        // `probe_directml` decides at the indexing layer.
 
         Ok(())
     }
@@ -898,7 +1034,34 @@ pub fn run_face_indexing(
 
         let mut pending_writes: Vec<PendingFaceWrite> = Vec::new();
 
-        let worker_count = face_worker_count();
+        // Probe GPU once per indexing run. Hardware-agnostic: any failure
+        // (no DX12 device, no device meaningfully faster than CPU, env
+        // opt-out) silently keeps the M2 CPU pool behavior. The probe also
+        // picks the winning DXGI adapter id, since device 0 is often the
+        // iGPU on hybrid-GPU laptops.
+        let model_dir = app_handle
+            .path()
+            .resolve("models", tauri::path::BaseDirectory::Resource)
+            .ok();
+        let gpu_device = if lap_face_gpu_disabled() || !cfg!(windows) {
+            None
+        } else {
+            model_dir
+                .as_deref()
+                .and_then(|dir| probe_directml(dir, 3))
+        };
+        if let Some(device) = gpu_device {
+            eprintln!(
+                "[face-index] GPU mode: {} DirectML workers on device {device}",
+                face_gpu_worker_count()
+            );
+        }
+
+        let worker_count = if gpu_device.is_some() {
+            face_gpu_worker_count()
+        } else {
+            face_worker_count()
+        };
         let intra_threads = face_worker_intra_threads(worker_count);
         let queue = Arc::new(TaskQueue::new());
         let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
@@ -907,7 +1070,7 @@ pub fn run_face_indexing(
         for _ in 0..worker_count {
             let queue = Arc::clone(&queue);
             let result_tx = result_tx.clone();
-            let worker_app = app_handle.clone();
+            let worker_model_dir = model_dir.clone();
             let worker_cancel = cancel_token.clone();
             workers.push(std::thread::spawn(move || {
                 let mut engine = FaceEngine::new();
@@ -918,9 +1081,16 @@ pub fn run_face_indexing(
                         break;
                     }
                     if !loaded {
-                        if let Err(e) =
-                            engine.load_models_with_threads(&worker_app, intra_threads)
-                        {
+                        let load_result = match worker_model_dir.as_deref() {
+                            Some(dir) => engine.load_models_from_dir_with_gpu(
+                                dir,
+                                intra_threads,
+                                gpu_device.is_some(),
+                                gpu_device.unwrap_or(0),
+                            ),
+                            None => Err("models resource directory unavailable".to_string()),
+                        };
+                        if let Err(e) = load_result {
                             eprintln!("Face worker failed to load models: {}", e);
                             let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
                             break;
@@ -1178,7 +1348,7 @@ mod face_bench {
 
     use super::{
         FaceEngine, FaceImageSource, FaceTask, FaceTaskOutcome, TaskQueue,
-        face_worker_count, face_worker_intra_threads,
+        face_gpu_worker_count, face_worker_count, face_worker_intra_threads, probe_directml,
     };
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
@@ -1234,7 +1404,7 @@ mod face_bench {
     fn run_serial(samples: &[Vec<u8>], intra: usize) -> (usize, std::time::Duration) {
         let mut engine = FaceEngine::new();
         engine
-            .load_models_from_dir(&model_dir(), intra)
+            .load_models_from_dir_with_gpu(&model_dir(), intra, false, 0)
             .expect("failed to load models");
         let mut faces = 0usize;
         let start = Instant::now();
@@ -1247,10 +1417,15 @@ mod face_bench {
     }
 
     fn run_pool(
-        samples: Vec<Vec<u8>>,
+        samples: &[Vec<u8>],
         cancelled: Arc<Mutex<bool>>,
+        gpu: Option<i32>,
     ) -> (usize, std::time::Duration, usize) {
-        let worker_count = face_worker_count();
+        let worker_count = if gpu.is_some() {
+            face_gpu_worker_count()
+        } else {
+            face_worker_count()
+        };
         let intra = face_worker_intra_threads(worker_count);
         let queue = Arc::new(TaskQueue::new());
         let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
@@ -1269,7 +1444,10 @@ mod face_bench {
                         break;
                     }
                     if !loaded {
-                        if engine.load_models_from_dir(&dir, intra).is_err() {
+                        if engine
+                            .load_models_from_dir_with_gpu(&dir, intra, gpu.is_some(), gpu.unwrap_or(0))
+                            .is_err()
+                        {
                             let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
                                 "model load failed".to_string(),
                             ));
@@ -1310,12 +1488,15 @@ mod face_bench {
 
         // Producer: enqueue all samples in-memory (no disk IO in the timed path).
         let start = Instant::now();
-        for (i, bytes) in samples.into_iter().enumerate() {
+        for (i, bytes) in samples.iter().enumerate() {
             queue.push(FaceTask {
                 file_id: i as i64,
                 original_width: 0,
                 original_height: 0,
-                source: FaceImageSource::Bytes(bytes),
+                // Cloned per task so workers consume owned bytes; the clone
+                // happens before the timed hot loop at the caller, and here
+                // it is part of enqueueing, not inference.
+                source: FaceImageSource::Bytes(bytes.clone()),
             });
         }
         queue.close();
@@ -1363,7 +1544,9 @@ mod face_bench {
         // from both phases by processing a few images first.
         {
             let mut engine = FaceEngine::new();
-            engine.load_models_from_dir(&model_dir(), 2).expect("load models");
+            engine
+                .load_models_from_dir_with_gpu(&model_dir(), 2, false, 0)
+                .expect("load models");
             for bytes in samples.iter().take(3) {
                 let _ = engine.process_image_from_bytes(bytes);
             }
@@ -1377,9 +1560,9 @@ mod face_bench {
             serial_t.as_secs_f64() * 1000.0 / count as f64,
         );
 
-        // Parallel: the M2 worker-pool concurrency rules.
+        // Parallel: the M2 worker-pool concurrency rules (CPU engines).
         let cancelled = Arc::new(Mutex::new(false));
-        let (pool_faces, pool_t, pool_processed) = run_pool(samples, cancelled);
+        let (pool_faces, pool_t, pool_processed) = run_pool(&samples, cancelled, None);
         println!(
             "pool   : {:>10.2?}  faces={pool_faces}  ({:.1} ms/img)  processed={pool_processed}",
             pool_t,
@@ -1389,5 +1572,37 @@ mod face_bench {
         let speedup = serial_t.as_secs_f64() / pool_t.as_secs_f64();
         println!("speedup: {speedup:.2}x");
         assert_eq!(pool_processed, count, "pool must process every sample");
+        if pool_faces != serial_faces {
+            eprintln!("WARN: pool faces {pool_faces} != serial faces {serial_faces}");
+        }
+
+        // GPU: the dummy-inference probe decides (Windows only), so a
+        // GPU-less machine prints the skip line instead of pretending. The
+        // probe also picks the winning adapter id on hybrid-GPU machines.
+        let gpu_device = if cfg!(windows) {
+            probe_directml(&model_dir(), 3)
+        } else {
+            None
+        };
+        if let Some(device) = gpu_device {
+            let gpu_cancelled = Arc::new(Mutex::new(false));
+            let (gpu_faces, gpu_t, gpu_processed) = run_pool(&samples, gpu_cancelled, Some(device));
+            println!(
+                "gpu    : {:>10.2?}  faces={gpu_faces}  ({:.1} ms/img)  processed={gpu_processed}",
+                gpu_t,
+                gpu_t.as_secs_f64() * 1000.0 / count as f64,
+            );
+            println!(
+                "gpu speedup vs serial: {:.2}x  vs cpu-pool: {:.2}x",
+                serial_t.as_secs_f64() / gpu_t.as_secs_f64(),
+                pool_t.as_secs_f64() / gpu_t.as_secs_f64(),
+            );
+            assert_eq!(gpu_processed, count, "gpu pool must process every sample");
+            if gpu_faces != serial_faces {
+                eprintln!("WARN: gpu faces {gpu_faces} != serial faces {serial_faces}");
+            }
+        } else {
+            println!("gpu    : skipped (DirectML not effective on this machine)");
+        }
     }
 }

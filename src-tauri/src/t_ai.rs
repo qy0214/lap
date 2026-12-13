@@ -1075,6 +1075,10 @@ mod download_resume_tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
+            // Drain whatever request bytes the client sent; a partial read is
+            // expected here (request size unknown), so clippy's
+            // unused_io_amount lint is explicitly accepted.
+            #[allow(clippy::unused_io_amount)]
             stream.read(&mut request).await.unwrap();
             stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata").await.unwrap();
         });
