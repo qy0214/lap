@@ -114,7 +114,7 @@ jobs:
         run: |
           $tag = "${{ github.event.inputs.tag || github.ref_name }}"
           if (-not (gh release view $tag -R $env:GH_REPO 2>$null)) {
-            gh release create $tag -R $env:GH_REPO --title "LAP Performance Experiment $tag" --notes "Windows MSI and portable build. See README for details." --prerelease
+            gh release create $tag -R $env:GH_REPO --title "LAP Performance Experiment $tag" --notes "Windows MSI and portable build. See README for details." --latest
           }
           Get-ChildItem dist -File | ForEach-Object {
             gh release upload $tag $_.FullName -R $env:GH_REPO --clobber
