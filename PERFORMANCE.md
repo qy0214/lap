@@ -9,6 +9,23 @@ original behavior.
 The design document (Chinese) is in [PERF_IMPROVEMENT_PLAN.md](PERF_IMPROVEMENT_PLAN.md).
 Its status, item by item, is in the plan's section 6.
 
+## Versioning and upstream sync
+
+- **Name / version**: `LAP Performance Experiment`, version `0.0.x`. The first
+  experiment build is `0.0.1`; iterate `0.0.2`, `0.0.3`, ... for each shipped
+  experiment. The MSI carries the name and version
+  (`LAP Performance Experiment_0.0.1_x64_en-US.msi`); the executable keeps the
+  upstream name `Lap.exe` (`mainBinaryName`) so existing docs and scripts stay
+  valid.
+- **Upstream is read-only**: the local `upstream` remote (julyx10/lap) has push
+  disabled; this fork never pushes to it and never opens PRs against it.
+- **How upstream changes are taken**: `git fetch upstream` then
+  `git rebase upstream/main`, i.e. this fork's commits are replayed on top of the
+  current upstream tip. As of `0.0.1` the branch contains **upstream
+  `main@7e658409` in full** plus 17 local commits (0 commits behind).
+- Machine-specific settings (portable cmake/nasm/ninja, benchmark batches) live
+  in `.tools/`, which is git-ignored.
+
 ## What changed
 
 | Area | Change | Effect |

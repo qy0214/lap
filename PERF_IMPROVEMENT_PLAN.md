@@ -205,6 +205,8 @@
 | P3-2 等价性验收 | ✅ 完成（可测部分） | 300 张样本：人脸数 194=194、全匹配、bbox IoU 1.0、embedding 余弦 1.0；聚类在输入与阈值相同时确定性一致 |
 | P3-3 平台冒烟 | ⚠️ Windows 已测 + CI 补位 | 本机（20 核 / 混合显卡）已跑；新增 `ci-tests.yml` 在 Linux/macOS/Windows 上跑单元测试与前端测试（非阻塞信息性） |
 | 每里程碑独立 PR | ⚠️ 改为单分支 | 全部提交进入同一分支后合并到 `main`，远端只保留 `main` |
+| 上游同步 | ✅ 完成（0.0.1） | 取消快照式 fork：本地 17 个提交已 rebase 到上游 `main@7e658409` 之上，落后 0 个提交；`upstream` remote 设为只读（禁止推送），不向上游提 PR |
+| 版本与产物 | ✅ 完成（0.0.1） | 产品名 `LAP Performance Experiment`、版本 `0.0.x` 迭代；MSI `LAP Performance Experiment_0.0.1_x64_en-US.msi` 已构建并通过 VC++ 运行时前置校验；可执行文件仍为 `Lap.exe`（`mainBinaryName`） |
 
 实测数据（本机 20 核，debug 构建）：
 

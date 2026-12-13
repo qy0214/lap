@@ -1,6 +1,7 @@
 {
-  "productName": "Lap",
-  "version": "0.4.1",
+  "productName": "LAP Performance Experiment",
+  "version": "0.0.1",
+  "mainBinaryName": "Lap",
   "identifier": "com.julyx10.lap",
   "build": {
     "beforeBuildCommand": "pnpm --dir ../src-vite build",
