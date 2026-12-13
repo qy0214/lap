@@ -76,6 +76,53 @@ gpu    : skipped (DirectML not effective on this machine)
 - The GPU line runs automatically only when the probe qualifies a device;
   otherwise the skip line is printed honestly.
 
+## Building from source
+
+Everything needed to rebuild this branch ships with the repository; nothing
+below is machine-specific beyond a standard toolchain.
+
+1. **Prerequisites**: Node.js 20+ with pnpm 9, Rust stable (`stable-msvc` on
+   Windows), CMake and NASM on `PATH` (used by `build.rs` to compile the
+   bundled C++ libraries), and a C++ compiler toolchain (MSVC Build Tools,
+   gcc, or clang).
+2. **Submodules**: clone with `--recursive`, or run `git submodule update
+   --init --recursive` on an existing clone (LibRaw, libjpeg-turbo, libheif,
+   libde265).
+3. **AI models** (required by `build.rs` — the build fails without them):
+   - macOS / Linux: `./scripts/download_models.sh`
+   - Windows: `powershell -File scripts/download_models.ps1`
+   The bash script pins model revisions and verifies SHA-256 checksums.
+4. **FFmpeg sidecars** (required by `build.rs`):
+   - macOS / Linux: `./scripts/download_ffmpeg_sidecar.sh <platform> <arch>`
+     (e.g. `linux x86_64`, `linux aarch64`, `macos aarch64`)
+   - Windows: `powershell -File scripts/download_ffmpeg_sidecar.ps1` (auto
+     -detects x64/arm64, or pass `-Arch x64`)
+5. **Frontend**: `pnpm install && pnpm build` in `src-vite/` (or let
+   `cargo tauri build` / `pnpm tauri dev` drive it).
+6. **Build / verify**:
+   - `cargo check` and `cargo test` in `src-tauri/`
+   - benchmark: the command in the previous section
+   - full app: `cargo tauri build` (or `pnpm tauri build`)
+
+### Windows quirks worth knowing
+
+The build-rs Ninja fallback added in this fork covers machines where Visual
+Studio instances are not registered (empty `vswhere` output): CMake switches
+to the Ninja generator automatically for the bundled C++ libraries. Two
+Git-Bash-specific pitfalls remain:
+
+- Git Bash ships its own GNU `link.exe`, which shadows the MSVC linker when
+  `cargo` is invoked from a plain Git Bash shell. Put the MSVC
+  `VC\Tools\MSVC\<ver>\bin\Hostx64\x64` directory first in `PATH`, or build
+  from a Visual Studio developer prompt / PowerShell.
+- If `rustc` reports `LNK1181: kernel32.lib not found`, the MSVC `INCLUDE`/
+  `LIB` and Windows SDK paths are missing from the environment — build from
+  a Visual Studio developer prompt, or export the same `INCLUDE`/`LIB`/`PATH`
+  values it sets.
+
+These quirks do not affect CI or developers building from PowerShell/cmd with
+a normal Visual Studio installation.
+
 ## Guarantees verified on this fork
 
 - **Detection equivalence**: face counts and embeddings inputs are identical to
