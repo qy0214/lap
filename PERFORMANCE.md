@@ -11,6 +11,10 @@ Its status, item by item, is in the plan's section 6.
 
 ## Versioning and upstream sync
 
+- **Platform scope**: this branch ships **Windows x64 only**, in two shapes —
+  an MSI installer and a portable (no-install) zip
+  (`scripts/make_portable_windows.ps1`). macOS/Linux packaging is not built
+  here; use upstream for those.
 - **Name / version**: `LAP Performance Experiment`, version `0.0.x`. The first
   experiment build is `0.0.1`; iterate `0.0.2`, `0.0.3`, ... for each shipped
   experiment. The MSI carries the name and version
@@ -21,10 +25,11 @@ Its status, item by item, is in the plan's section 6.
   disabled; this fork never pushes to it and never opens PRs against it.
 - **How upstream changes are taken**: `git fetch upstream` then
   `git rebase upstream/main`, i.e. this fork's commits are replayed on top of the
-  current upstream tip. As of `0.0.1` the branch contains **upstream
-  `main@7e658409` in full** plus 17 local commits (0 commits behind).
+  current upstream tip. As of `0.0.1` the branch contains upstream
+  `main@7e658409` in full plus 17 local commits (0 commits behind).
 - Machine-specific settings (portable cmake/nasm/ninja, benchmark batches) live
-  in `.tools/`, which is git-ignored.
+  in `.tools/`, which is git-ignored; packaging output goes to `dist/`
+  (also ignored).
 
 ## What changed
 

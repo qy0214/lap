@@ -82,15 +82,22 @@ fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
         }
     }
     let candidates = [
-        // Development builds: resources live next to the crate manifest.
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("models"),
-        // Installed builds: resources live next to the executable.
+        // Installed / portable builds: models sit next to the executable
+        // (`models\` per bundle.resources, `resources\models\` for dev layouts).
+        // These win over the crate path so a shipped build never picks up a
+        // developer checkout that happens to exist on the same machine.
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("models")))
+            .unwrap_or_default(),
         std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|p| p.join("resources").join("models")))
             .unwrap_or_default(),
+        // Development builds: resources live next to the crate manifest.
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("models"),
     ];
     for candidate in candidates {
         if candidate.join(crate::t_common::DETECTION_MODEL).exists() {

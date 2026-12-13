@@ -1,16 +1,25 @@
-> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.1**（安装包文件名即含该版本）。改动可能不稳定，仅供试验测试。
->
-> 上游代码已全量并入：本分支 = 上游 `main@7e658409`（2026-12-13）+ 本地 17 个性能/工具提交，落后上游 0 个提交。上游仅作只读参考，不推送、不提 PR。
+> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.1**。改动可能不稳定，仅供试验测试。
 
-## ⚡ 本 fork 的性能改动
+## 🪟 只提供 Windows 版本
 
-在上游基础上做了这些性能改造，全部参数运行时自适应、硬件无关（无 GPU / 低配机器自动保持原行为）：
+本分支只做 Windows x64，且只出两种形态，其它平台不构建、不适配（需要 macOS / Linux 请用上游 [julyx10/lap](https://github.com/julyx10/lap)）：
 
-- **缩略图并发自适应（M1）**：后台生成与前端调度并发随 CPU 核数伸缩（`clamp(核数-2, 2, 16)`），并按可用内存封顶，首建缩略图吞吐提升；
-- **人脸索引多核并行（M2）**：单线程串行改为 worker 池（核数的 80%，2~16 个，每 worker 1 个 intra-op 线程），实测 300 张真实样本 **3.86x** 加速，检出人脸数与原实现完全一致（bbox IoU 与 embedding 余弦均为 1.0）；
-- **内存护栏（M2 加固）**：任务队列有界（最多 64 张缩略图在途），可用内存低于 1GB 时 worker 数减半，10 万张库不再把整库缩略图堆进内存；
-- **GPU 自动加速（M3）**：Windows 上按 DirectML 多设备实测探测（必须比 CPU 快一倍才启用），运行期出错自动永久回落 CPU；设置 → 人物搜索 里可强制「自动 / 仅 CPU / GPU」；
-- **内置基准（P3）**：`Lap.exe bench --dir <照片目录> --n 300 --out report.json` 一次跑出串行与并行对比、阶段耗时（解码/检测/嵌入）、峰值内存、生效 EP 与等价性（bbox IoU / embedding 余弦）判定的 JSON 报告；`--workers N` 可扫并发数。
+- **安装包**：`LAP Performance Experiment_0.0.1_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；
+- **免安装绿色包**：`LAP-Performance-Experiment-0.0.1-win-x64-portable.zip` — 解压即用，库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
+
+要求：Windows 10/11 x64 + WebView2 运行时（Win11 自带；老 Win10 装一次 Evergreen 运行时）。
+
+## ✨ 这个试验版做了什么
+
+在上游基础上只改性能与可观测性，参数全部运行时自适应、硬件无关；识别结果与原实现等价。
+
+- **人脸索引并行（核心）**：单实例串行改为自适应 worker 池（核数 80%，2~16 个，每 worker 1 个 intra-op 线程），并实测定标。300 张真实样本：**17.6 → 4.6 ms/张（3.88x，debug）/ 14.9 → 4.3 ms/张（3.50x，release）**，人脸数 194=194，bbox IoU 与 embedding 余弦均为 1.0。
+- **内存护栏**：任务队列有界（64 张缩略图在途、背压生产），worker 数按可用内存封顶（每 256MB 一个），低于 1GB 再减半 —— 大库不再把整库缩略图堆进内存。
+- **GPU 加速可选可退**：Windows 上用 DirectML，启用前先按真实输入计时探测（必须比 CPU 快一倍），运行期推理失败则本进程永久回落 CPU；设置 → 人物搜索 可选「自动 / 仅 CPU / GPU」。
+- **缩略图并发自适应**：后台生成与前端调度都随核数伸缩（`clamp(核数-2, 2, 16)`），并按内存封顶。
+- **可观测**：设置页显示上次生效的加速路径与 worker 数；人物面板索引进度显示「张/秒」。
+- **内置基准**：`Lap.exe bench --dir <照片目录> --n 300 --out report.json`，输出串行/并行对比、阶段耗时（解码/检测/嵌入）、峰值内存、生效 EP、模型输入形状，以及 bbox IoU / embedding 余弦的等价性判定；`--workers N` 可扫并发数。
+- **Windows 构建修复**：libde265 单配置 CRT 错配、无 vswhere 时自动回落 Ninja。
 
 详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
 

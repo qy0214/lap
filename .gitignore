@@ -16,3 +16,6 @@ release-downloads.sh
 
 # Local build tooling (portable cmake/nasm/ninja, env scripts, bench bats)
 .tools/
+
+# Packaging output (MSI + portable zip are build artifacts, see dist/)
+dist/

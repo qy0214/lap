@@ -1,77 +1,34 @@
 name: Release
 
+# Windows-only release: MSI installer + portable (no-install) zip attached to a
+# GitHub release for the pushed tag. macOS/Linux are not built by this branch.
+
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
-      build_target:
-        description: 'Target to build'
+      tag:
+        description: 'Existing tag to publish (e.g. v0.0.1)'
         required: true
-        default: 'all'
-        type: choice
-        options:
-          - all
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
+        type: string
 
 permissions:
   contents: write
 
 env:
-  # Pin the Tauri CLI so bundled-linuxdeploy/GTK-hook changes in a floating
-  # `@tauri-apps/cli@v2` cannot silently break packaging. Bump deliberately.
   TAURI_CLI_VERSION: '2.12.0'
 
 jobs:
-  setup:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - id: set-matrix
-        run: |
-          ALL_TARGETS='[{"platform":"macos-15","target":"aarch64-apple-darwin","arch":"aarch64"},{"platform":"macos-15-intel","target":"x86_64-apple-darwin","arch":"x86_64"},{"platform":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","arch":"x86_64"},{"platform":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","arch":"aarch64"}]'
-          
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ] && [ "${{ github.event.inputs.build_target }}" != "all" ]; then
-            SELECTED_TARGET=$(echo "$ALL_TARGETS" | jq -c "[.[] | select(.target == \"${{ github.event.inputs.build_target }}\")]")
-            if [ "$SELECTED_TARGET" == "[]" ]; then
-              echo "Error: Invalid target ${{ github.event.inputs.build_target }}"
-              exit 1
-            fi
-            MATRIX=$(echo "$SELECTED_TARGET" | jq -c '{include: .}')
-          else
-            MATRIX=$(echo "$ALL_TARGETS" | jq -c '{include: .}')
-          fi
-          
-          echo "Generated matrix: $MATRIX"
-          echo "matrix=$MATRIX" >> $GITHUB_OUTPUT
-  build:
-    needs: setup
-    runs-on: ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
-
+  release-windows:
+    runs-on: windows-2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
           submodules: recursive
-
-      - name: Install system dependencies (macOS)
-        if: contains(matrix.platform, 'macos')
-        run: brew install nasm pkg-config
-
-      - name: Install system dependencies (Linux only)
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjpeg-turbo8-dev \
-            nasm clang pkg-config libglib2.0-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev patchelf zsync
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -83,332 +40,82 @@ jobs:
         with:
           version: 9
 
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
-
-      - name: Cache pnpm dependencies
-        uses: actions/cache@v4
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-pc-windows-msvc
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
+      - name: Setup MSVC build environment
+        uses: ilammy/msvc-dev-cmd@v1
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-cargo-
-
-      - name: Download FFmpeg Sidecars
-        shell: bash
-        run: bash scripts/download_ffmpeg_sidecar.sh ${{ matrix.platform }} ${{ matrix.arch }}
+          arch: x64
+          vsversion: '2022'
 
       - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
         working-directory: src-vite
+        run: pnpm install --frozen-lockfile
 
-      - name: Cache AI Models
-        id: cache-ai-models
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/resources/models
-          key: ${{ runner.os }}-models-${{ hashFiles('scripts/download_models.sh', 'scripts/download_models.ps1') }}
-
-      - name: Download AI Models
-        shell: bash
+      - name: Download AI models
+        shell: pwsh
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: bash scripts/download_models.sh
+        run: .\scripts\download_models.ps1
 
-      - name: Clear cached Linux bundle artifacts
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        shell: bash
-        run: rm -rf src-tauri/target/${{ matrix.target }}/release/bundle
+      - name: Download FFmpeg sidecars
+        shell: pwsh
+        run: .\scripts\download_ffmpeg_sidecar.ps1 -Arch x64
+
+      - name: Remove ranlib from PATH
+        shell: pwsh
+        run: |
+          $paths = $env:PATH -split ';' | Where-Object {
+            $_ -and -not (Test-Path (Join-Path $_ 'ranlib.exe'))
+          }
+          "PATH=$($paths -join ';')" >> $env:GITHUB_ENV
 
       - name: Install pinned Tauri CLI
         run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
 
-      - name: Detect Apple signing secrets
-        id: apple_signing
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "APPLE_CERTIFICATE not configured - building unsigned bundle (fork fallback)"
-          fi
-
-      - name: Build and Sign (macOS ${{ matrix.arch }})
-        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed == 'true'
+      - name: Build MSI
         uses: tauri-apps/tauri-action@v0.5
         env:
+          __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APTABASE_KEY: ${{ secrets.APTABASE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          tauriScript: tauri
-          args: --verbose --target ${{ matrix.target }}
-
-      - name: Build unsigned macOS bundle (no Apple certificate configured)
-        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed != 'true'
-        uses: tauri-apps/tauri-action@v0.5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APTABASE_KEY: ${{ secrets.APTABASE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tauriScript: tauri
-          args: --verbose --target ${{ matrix.target }}
-
-      - name: Build and Sign (Linux ${{ matrix.arch }})
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        uses: tauri-apps/tauri-action@v0.5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APTABASE_KEY: ${{ secrets.APTABASE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: .
           tauriScript: tauri
-          args: --verbose --target ${{ matrix.target }} --bundles deb,appimage
+          args: --verbose --target x86_64-pc-windows-msvc --bundles msi --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
-      - name: Strip bundled Wayland client and add update info
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        shell: bash
+      - name: Verify MSI runtime prerequisite
+        shell: pwsh
         run: |
-          set -euo pipefail
-          VERSION="$(jq -r '.version' src-tauri/tauri.conf.json)"
-          OWNER_REPO="$(echo "${{ github.repository }}" | tr '/' '|')"
-          export VERSION
-          export UPDATE_INFO="gh-releases-zsync|${OWNER_REPO}|latest|{name_star}.zsync"
-          export ZSYNC_URL="https://github.com/${{ github.repository }}/releases/download/v${VERSION}/{name}"
-          bash scripts/remove_appimage_wayland_client.sh \
-            src-tauri/target/${{ matrix.target }}/release/bundle/appimage
+          $msis = @(Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi" -Filter "*.msi" -File)
+          if ($msis.Count -ne 1) { throw "Expected exactly one Windows MSI." }
+          .\scripts\test_windows_msi_runtime.ps1 -MsiPath $msis[0].FullName
 
-      # Notarize and Staple (Sync)
-      - name: Notarize and Staple
-        if: contains(matrix.platform, 'macos') && steps.apple_signing.outputs.signed == 'true'
+      - name: Build portable (no-install) package
+        shell: pwsh
+        run: |
+          $releaseDir = "src-tauri/target/x86_64-pc-windows-msvc/release"
+          .\scripts\make_portable_windows.ps1 -ReleaseDir $releaseDir -OutDir dist
+
+      - name: Collect release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi" -Filter "*.msi" -File |
+            Copy-Item -Destination dist
+
+      - name: Publish release assets
+        shell: pwsh
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          echo "📦 Finding DMG for notarization (${{ matrix.arch }})..."
-          DMG_PATH=$(find src-tauri/target/${{ matrix.target }}/release/bundle/dmg -name "*.dmg" 2>/dev/null | head -n 1)
-          if [ -z "$DMG_PATH" ]; then
-            # Fallback to release folder
-            DMG_PATH=$(find src-tauri/target/release/bundle/dmg -name "*.dmg" 2>/dev/null | head -n 1)
-          fi
-          if [ -z "$DMG_PATH" ]; then
-            echo "❌ Error: Could not find generated DMG file."
-            exit 1
-          fi
-          echo "Found: $DMG_PATH"
-
-          echo "⏳ Submitting to Apple for notarization (waiting)..."
-          xcrun notarytool submit "$DMG_PATH" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
-
-          echo "✅ Notarization accepted. Proceeding to staple..."
-          xcrun stapler staple "$DMG_PATH"
-          echo "✅ Stapling complete."
-
-          echo "🔏 Re-signing stapled DMG..."
-           
-          # Compatible with versions that expect TAURI_KEY_PASSWORD
-          export TAURI_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD}"
-           
-          npx -y @tauri-apps/cli signer sign "$DMG_PATH"
-           
-          echo "✅ Re-signing complete."
-
-      # Specific for Linux: upload .deb as artifact
-      - name: Upload Build Artifact (Linux)
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-${{ matrix.arch }}
-          path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
-            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.sig
-            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
-            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage.zsync
-          if-no-files-found: error
-
-      # Rename .app.tar.gz to include architecture so they don't overwrite each other
-      - name: Rename macOS App Bundles
-        if: contains(matrix.platform, 'macos')
-        run: |
-          echo "Renaming macOS .app.tar.gz bundles to include architecture..."
-          for file in $(find src-tauri/target -name "*.app.tar.gz"); do
-            dir=$(dirname "$file")
-            base=$(basename "$file" .app.tar.gz)
-            if [[ "$base" == *"_${{ matrix.arch }}" ]]; then
-              echo "Skipping $file (already contains architecture suffix)"
-              continue
-            fi
-            mv "$file" "$dir/${base}_${{ matrix.arch }}.app.tar.gz"
-          done
-          for file in $(find src-tauri/target -name "*.app.tar.gz.sig"); do
-            dir=$(dirname "$file")
-            base=$(basename "$file" .app.tar.gz.sig)
-            if [[ "$base" == *"_${{ matrix.arch }}" ]]; then
-              echo "Skipping $file (already contains architecture suffix)"
-              continue
-            fi
-            mv "$file" "$dir/${base}_${{ matrix.arch }}.app.tar.gz.sig"
-          done
-
-      # Upload artifacts for the release job (macOS only)
-      - name: Upload Build Artifact (macOS)
-        if: contains(matrix.platform, 'macos')
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.arch }}
-          path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
-            src-tauri/target/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
-          if-no-files-found: error
-
-  # Create release after all builds complete
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
-    
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Prepare release files
-        run: |
-          mkdir -p release-files
-          find artifacts -name "*.dmg" -exec cp {} release-files/ \;
-          find artifacts -name "*.deb" -exec cp {} release-files/ \;
-          find artifacts -name "*.AppImage" -exec cp {} release-files/ \;
-          find artifacts -name "*.AppImage.zsync" -exec cp {} release-files/ \;
-          find artifacts -name "*.app.tar.gz" -exec cp {} release-files/ \;
-          find artifacts -name "*.sig" -exec cp {} release-files/ \; 2>/dev/null || true
-          ls -la release-files/
-
-      - name: Generate latest.json
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          echo "Processing version: $VERSION"
-          
-          # Find files for each architecture
-          AARCH64_DMG=$(find release-files \( -name "*aarch64*.dmg" -o -name "*arm64*.dmg" \) | head -n 1)
-          X86_64_DMG=$(find release-files \( -name "*x86_64*.dmg" -o -name "*x64*.dmg" \) | head -n 1)
-          LINUX_X86_64_DEB=$(find release-files \( -name "*amd64*.deb" -o -name "*x86_64*.deb" \) | head -n 1)
-          LINUX_AARCH64_DEB=$(find release-files \( -name "*arm64*.deb" -o -name "*aarch64*.deb" \) | head -n 1)
-          AARCH64_APP=$(find release-files \( -name "*aarch64*.app.tar.gz" -o -name "*arm64*.app.tar.gz" \) | head -n 1)
-          X86_64_APP=$(find release-files \( -name "*x86_64*.app.tar.gz" -o -name "*x64*.app.tar.gz" \) | head -n 1)
-          
-          echo "Found artifacts:"
-          echo "  AARCH64_DMG: $AARCH64_DMG"
-          echo "  X86_64_DMG: $X86_64_DMG"
-          echo "  LINUX_X86_64_DEB: $LINUX_X86_64_DEB"
-          echo "  LINUX_AARCH64_DEB: $LINUX_AARCH64_DEB"
-          echo "  AARCH64_APP: $AARCH64_APP"
-          echo "  X86_64_APP: $X86_64_APP"
-          
-          LINUX_X86_64_DEB_NAME=$(basename "$LINUX_X86_64_DEB" 2>/dev/null || echo "")
-          LINUX_AARCH64_DEB_NAME=$(basename "$LINUX_AARCH64_DEB" 2>/dev/null || echo "")
-          AARCH64_APP_NAME=$(basename "$AARCH64_APP" 2>/dev/null || echo "")
-          X86_64_APP_NAME=$(basename "$X86_64_APP" 2>/dev/null || echo "")
-          
-          # Get signatures from .sig files (generated by tauri signer)
-          LINUX_X86_64_SIG=""
-          LINUX_AARCH64_SIG=""
-          AARCH64_APP_SIG=""
-          X86_64_APP_SIG=""
-          
-          [ -f "${LINUX_X86_64_DEB}.sig" ] && LINUX_X86_64_SIG=$(cat "${LINUX_X86_64_DEB}.sig")
-          [ -f "${LINUX_AARCH64_DEB}.sig" ] && LINUX_AARCH64_SIG=$(cat "${LINUX_AARCH64_DEB}.sig")
-          [ -f "${AARCH64_APP}.sig" ] && AARCH64_APP_SIG=$(cat "${AARCH64_APP}.sig")
-          [ -f "${X86_64_APP}.sig" ] && X86_64_APP_SIG=$(cat "${X86_64_APP}.sig")
-          
-          echo "Signatures found: "
-          echo "  LINUX_X86_64: ${#LINUX_X86_64_SIG} chars"
-          echo "  LINUX_AARCH64: ${#LINUX_AARCH64_SIG} chars"
-          echo "  AARCH64_APP: ${#AARCH64_APP_SIG} chars"
-          echo "  X86_64_APP: ${#X86_64_APP_SIG} chars"
-          
-          # Create latest.json
-          cat > release-files/latest.json <<EOF
-          {
-            "version": "${VERSION}",
-            "notes": "See the release notes on GitHub for details.",
-            "pub_date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "platforms": {
-              "darwin-aarch64": {
-                "signature": "${AARCH64_APP_SIG}",
-                "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/${AARCH64_APP_NAME}"
-              },
-              "darwin-x86_64": {
-                "signature": "${X86_64_APP_SIG}",
-                "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/${X86_64_APP_NAME}"
-              },
-              "linux-x86_64": {
-                "signature": "${LINUX_X86_64_SIG}",
-                "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/${LINUX_X86_64_DEB_NAME}"
-              },
-              "linux-aarch64": {
-                "signature": "${LINUX_AARCH64_SIG}",
-                "url": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/${LINUX_AARCH64_DEB_NAME}"
-              }
-            }
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          if (-not (gh release view $tag -R $env:GH_REPO 2>$null)) {
+            gh release create $tag -R $env:GH_REPO --title "LAP Performance Experiment $tag" --notes "Windows MSI and portable build. See README for details." --prerelease
           }
-          EOF
-          
-          echo "Generated latest.json:"
-          cat release-files/latest.json
-
-      - name: Remove sig files before release
-        run: |
-          find release-files -name "*.sig" -delete 2>/dev/null || true
-          echo "Final release files:"
-          ls -la release-files/
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-files/*
-          draft: true
-          prerelease: false
-          generate_release_notes: true
+          Get-ChildItem dist -File | ForEach-Object {
+            gh release upload $tag $_.FullName -R $env:GH_REPO --clobber
+          }
