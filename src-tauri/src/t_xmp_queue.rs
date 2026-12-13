@@ -24,7 +24,7 @@ const WORKERS: usize = 2;
 /// through `CloudScanAction::ReadPending` instead of the data vanishing.
 const MAX_QUEUE: usize = 8192;
 
-pub(crate) type EmbeddedText = Option<[Option<String>; 5]>;
+pub(crate) type EmbeddedText = Option<[Option<String>; 10]>;
 
 struct XmpJob {
     library_id: String,

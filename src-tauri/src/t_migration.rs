@@ -219,6 +219,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Only refresh the FTS index when a searchable column changes",
             sql: "",
         },
+        Migration {
+            version: 31,
+            description: "Stored IPTC Core location metadata",
+            sql: "",
+        },
     ]
 }
 
@@ -328,56 +333,86 @@ fn migrate_sort_indexes(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// FTS5 trigram index over the columns the quick search looks at.
-///
-/// The search used to OR seven `LIKE '%term%'` predicates, which cannot use an
-/// index, so every keystroke scanned the whole catalog. A trigram FTS5 table
-/// answers substring queries from an index instead. It uses external content, so
-/// the text stays in `afiles` and only trigrams are stored in the index.
-fn migrate_search_index(conn: &Connection) -> Result<(), String> {
-    let columns = [
-        "name",
-        "comments",
-        "e_title",
-        "e_headline",
-        "e_artist",
-        "e_copyright",
-        "e_software",
-    ];
-    for column in columns {
-        if !table_has_column(conn, "afiles", column)? {
-            return Ok(());
-        }
-    }
-    conn.execute_batch(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS afiles_fts USING fts5(
-             name, comments, e_title, e_headline, e_artist, e_copyright, e_software,
-             content='afiles', content_rowid='id', tokenize='trigram'
-         );
-         INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild');",
-    )
-    .map_err(|e| format!("Migration 29 failed building the search index: {e}"))?;
+/// Columns the quick search looks at, in search-index order.
+const SEARCH_INDEX_COLUMNS: [&str; 12] = [
+    "name",
+    "comments",
+    "e_title",
+    "e_headline",
+    "e_artist",
+    "e_copyright",
+    "e_software",
+    "e_sublocation",
+    "e_city",
+    "e_state",
+    "e_country",
+    "e_country_code",
+];
 
-    let names = "rowid, name, comments, e_title, e_headline, e_artist, e_copyright, e_software";
-    let new_values = "new.id, new.name, new.comments, new.e_title, new.e_headline, new.e_artist, new.e_copyright, new.e_software";
-    let old_values = "old.id, old.name, old.comments, old.e_title, old.e_headline, old.e_artist, old.e_copyright, old.e_software";
+fn search_index_values(alias: &str) -> String {
+    let columns = SEARCH_INDEX_COLUMNS
+        .iter()
+        .map(|column| format!("{alias}.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{alias}.id, {columns}")
+}
+
+fn has_search_index(conn: &Connection) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'afiles_fts')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// (Re)create the trigram index and its triggers over [`SEARCH_INDEX_COLUMNS`].
+fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
+    let columns = SEARCH_INDEX_COLUMNS.join(", ");
+    let names = format!("rowid, {columns}");
+    let new_values = search_index_values("new");
+    let old_values = search_index_values("old");
     conn.execute_batch(&format!(
-        "CREATE TRIGGER IF NOT EXISTS afiles_fts_ai AFTER INSERT ON afiles BEGIN
+        "DROP TRIGGER IF EXISTS afiles_fts_ai;
+         DROP TRIGGER IF EXISTS afiles_fts_ad;
+         DROP TRIGGER IF EXISTS afiles_fts_au;
+         DROP TABLE IF EXISTS afiles_fts;
+         CREATE VIRTUAL TABLE afiles_fts USING fts5(
+             {columns}, content='afiles', content_rowid='id', tokenize='trigram'
+         );
+         INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild');
+         CREATE TRIGGER afiles_fts_ai AFTER INSERT ON afiles BEGIN
              INSERT INTO afiles_fts({names}) VALUES ({new_values});
          END;
-         CREATE TRIGGER IF NOT EXISTS afiles_fts_ad AFTER DELETE ON afiles BEGIN
+         CREATE TRIGGER afiles_fts_ad AFTER DELETE ON afiles BEGIN
              INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
          END;
-         DROP TRIGGER IF EXISTS afiles_fts_au;
-         CREATE TRIGGER IF NOT EXISTS afiles_fts_au
-         AFTER UPDATE OF name, comments, e_title, e_headline, e_artist, e_copyright, e_software ON afiles BEGIN
+         CREATE TRIGGER afiles_fts_au
+         AFTER UPDATE OF {columns} ON afiles BEGIN
              INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
              INSERT INTO afiles_fts({names}) VALUES ({new_values});
          END;"
     ))
-    .map_err(|e| format!("Migration 29 failed creating the search triggers: {e}"))?;
+    .map_err(|e| e.to_string())?;
     crate::t_sqlite::invalidate_search_index_cache();
     Ok(())
+}
+
+/// FTS5 trigram index over the columns the quick search looks at.
+///
+/// The search used to OR `LIKE '%term%'` predicates, which cannot use an index,
+/// so every keystroke scanned the whole catalog. A trigram FTS5 table answers
+/// substring queries from an index instead. It uses external content, so the
+/// text stays in `afiles` and only trigrams are stored in the index.
+fn migrate_search_index(conn: &Connection) -> Result<(), String> {
+    for column in SEARCH_INDEX_COLUMNS {
+        if !table_has_column(conn, "afiles", column)? {
+            return Ok(());
+        }
+    }
+    rebuild_search_index(conn)
+        .map_err(|e| format!("Migration 29 failed building the search index: {e}"))
 }
 
 /// Replace the FTS update trigger with one scoped to the searchable columns.
@@ -385,23 +420,17 @@ fn migrate_search_index(conn: &Connection) -> Result<(), String> {
 /// The original trigger fired on every `UPDATE afiles`, so a scan touching
 /// `last_scan_time` (or a thumbnail flag) re-indexed the row's text for nothing.
 fn scope_fts_update_trigger(conn: &Connection) -> Result<(), String> {
-    let has_fts: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'afiles_fts')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if !has_fts {
+    if !has_search_index(conn)? {
         return Ok(());
     }
-    let names = "rowid, name, comments, e_title, e_headline, e_artist, e_copyright, e_software";
-    let new_values = "new.id, new.name, new.comments, new.e_title, new.e_headline, new.e_artist, new.e_copyright, new.e_software";
-    let old_values = "old.id, old.name, old.comments, old.e_title, old.e_headline, old.e_artist, old.e_copyright, old.e_software";
+    let columns = SEARCH_INDEX_COLUMNS.join(", ");
+    let names = format!("rowid, {columns}");
+    let new_values = search_index_values("new");
+    let old_values = search_index_values("old");
     conn.execute_batch(&format!(
         "DROP TRIGGER IF EXISTS afiles_fts_au;
          CREATE TRIGGER afiles_fts_au
-         AFTER UPDATE OF name, comments, e_title, e_headline, e_artist, e_copyright, e_software ON afiles BEGIN
+         AFTER UPDATE OF {columns} ON afiles BEGIN
              INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
              INSERT INTO afiles_fts({names}) VALUES ({new_values});
          END;"
@@ -753,6 +782,25 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 migrate_search_index(conn)?;
             } else if migration.version == 30 {
                 scope_fts_update_trigger(conn)?;
+            } else if migration.version == 31 {
+                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                let mut added_location_column = false;
+                for column in ["e_sublocation", "e_city", "e_state", "e_country", "e_country_code"] {
+                    if !table_has_column(&tx, "afiles", column)? {
+                        tx.execute(&format!("ALTER TABLE afiles ADD COLUMN {column} TEXT"), []).map_err(|e| e.to_string())?;
+                        added_location_column = true;
+                    }
+                }
+                if added_location_column && table_has_column(&tx, "afiles", "metadata_pending")? {
+                    tx.execute("UPDATE afiles SET metadata_pending=1 WHERE metadata_pending=0", []).map_err(|e| e.to_string())?;
+                }
+                // The search index was built before these columns existed, so it
+                // has to be widened to cover them.
+                if added_location_column && has_search_index(&tx)? {
+                    rebuild_search_index(&tx)?;
+                }
+                tx.pragma_update(None, "user_version", migration.version).map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -895,11 +943,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
     }
 
     #[test]
@@ -940,6 +988,7 @@ mod album_filter_migration_tests {
             INSERT INTO afiles VALUES(1,1,0),(2,3,0),(3,2,0),(4,2,1);
             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER); 
             PRAGMA user_version=19;").unwrap();
+        simulate_existing_iptc_columns(&conn);
         check_and_migrate(&conn).unwrap();
         let pending: Vec<i64> = conn.prepare("SELECT metadata_pending FROM afiles ORDER BY id").unwrap()
             .query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
@@ -963,7 +1012,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
     }
 
     #[test]
@@ -972,6 +1021,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("CREATE TABLE folder_scan_state(folder_id INTEGER,scanner TEXT,version INTEGER,updated_at INTEGER);").unwrap();
         conn.execute_batch("CREATE TABLE atags(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);").unwrap();
         conn.execute_batch("CREATE TABLE afiles(id INTEGER PRIMARY KEY, file_type INTEGER); INSERT INTO afiles(id) VALUES(1); CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER); PRAGMA user_version=18;").unwrap();
+        simulate_existing_iptc_columns(&conn);
         check_and_migrate(&conn).unwrap();
         let state: (i64, i64) = conn.query_row("SELECT cloud_only, metadata_pending FROM afiles", [],
             |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
@@ -979,7 +1029,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
     }
 
     #[test]
@@ -987,6 +1037,7 @@ mod album_filter_migration_tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE folder_scan_state(folder_id INTEGER,scanner TEXT,version INTEGER,updated_at INTEGER);").unwrap();
         conn.execute_batch("CREATE TABLE atags(id INTEGER PRIMARY KEY); CREATE TABLE afiles(id INTEGER PRIMARY KEY,metadata_pending INTEGER DEFAULT 0); INSERT INTO afiles(id) VALUES(1); CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER); PRAGMA user_version=21;").unwrap();
+        simulate_existing_iptc_columns(&conn);
         check_and_migrate(&conn).unwrap();
         let values: (Option<String>,Option<String>,i32) = conn.query_row(
             "SELECT e_title,e_headline,metadata_pending FROM afiles", [],
@@ -995,7 +1046,33 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 31);
+    }
+
+    #[test]
+    fn iptc_location_migration_schedules_metadata_backfill() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE afiles(id INTEGER PRIMARY KEY,metadata_pending INTEGER DEFAULT 0); INSERT INTO afiles(id) VALUES(1); PRAGMA user_version=27;").unwrap();
+        check_and_migrate(&conn).unwrap();
+        let pending_location_rows: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM afiles WHERE e_sublocation IS NULL AND e_city IS NULL
+                AND e_state IS NULL AND e_country IS NULL AND e_country_code IS NULL
+                AND metadata_pending = 1",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(pending_location_rows, 1);
+        conn.execute_batch("UPDATE afiles SET e_city='Kyoto', e_country_code='JP', metadata_pending=0; PRAGMA user_version=27;").unwrap();
+        check_and_migrate(&conn).unwrap();
+        assert_eq!(conn.query_row("SELECT e_city, e_country_code FROM afiles", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("Kyoto".into(), "JP".into()));
+        assert_eq!(conn.query_row("SELECT metadata_pending FROM afiles", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 31);
+    }
+
+    fn simulate_existing_iptc_columns(conn: &Connection) {
+        // Isolate earlier migrations from the v31 metadata backfill.
+        for column in crate::metadata::schema::IPTC_LOCATION_COLUMNS {
+            conn.execute(&format!("ALTER TABLE afiles ADD COLUMN {column} TEXT"), []).unwrap();
+        }
     }
 }
 

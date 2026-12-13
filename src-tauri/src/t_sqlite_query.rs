@@ -69,7 +69,12 @@ impl AFile {
                 a.cloud_only,
                 a.metadata_pending,
                 COALESCE(lpv.size, 0),
-                lpv.name AS live_photo_video_name
+                lpv.name AS live_photo_video_name,
+                a.e_sublocation,
+                a.e_city,
+                a.e_state,
+                a.e_country,
+                a.e_country_code
             FROM afiles a
             LEFT JOIN afolders b ON a.folder_id = b.id
             LEFT JOIN albums c ON b.album_id = c.id
@@ -231,11 +236,16 @@ impl AFile {
                 "a.e_artist",
                 "a.e_copyright",
                 "a.e_software",
+                "a.e_sublocation",
+                "a.e_city",
+                "a.e_state",
+                "a.e_country",
+                "a.e_country_code",
             ];
             // The trigram FTS index answers substring queries from an index. The
-            // seven LIKE predicates stay as the fallback for catalogs that have
-            // not been migrated yet and for 1-2 character queries, which a
-            // trigram index cannot match.
+            // LIKE predicates stay as the fallback for catalogs that have not
+            // been migrated yet and for 1-2 character queries, which a trigram
+            // index cannot match.
             if params.search_file_name.chars().count() >= 3 && Self::search_index_available() {
                 conditions.push(
                     "a.id IN (SELECT rowid FROM afiles_fts WHERE afiles_fts MATCH ?)".to_string(),
