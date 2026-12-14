@@ -99,12 +99,17 @@ jobs:
           pnpm run test:image-viewer-ui
           pnpm run test:tags
 
+      # Production code only (test modules are stripped): the number is small and
+      # tracked so a new unwrap/expect in a hot path shows up in the diff.
+      - name: Production unwrap baseline
+        run: python scripts/count_unwraps.py --check
+
       # Single-threaded on purpose: several tests mutate process-global database
       # state, so a parallel run reports test-isolation artifacts rather than
-      # product regressions.
+      # product regressions. The Windows-specific failures this step used to
+      # tolerate were fixed, so it now gates.
       - name: Rust tests
         working-directory: src-tauri
-        continue-on-error: true
         run: cargo test --bin Lap -- --test-threads=1
 
       - name: Summary
