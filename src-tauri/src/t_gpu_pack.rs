@@ -239,7 +239,21 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Download one archive (resumable) and verify its SHA-256.
+/// How many bytes to skip when resuming: a partial file is reused only when it
+/// is smaller than the expected size, otherwise the download restarts.
+fn resume_offset(partial_len: u64, expected: u64) -> u64 {
+    if expected > 0 && partial_len >= expected {
+        0
+    } else {
+        partial_len
+    }
+}
+
+/// Download one archive with HTTP Range resume, then verify its SHA-256.
+///
+/// Interrupted downloads keep a `<name>.part` file next to the cache; the next
+/// attempt continues from its length instead of starting over (the pack is over
+/// 1 GB). A server that ignores `Range` (HTTP 200) restarts cleanly.
 pub fn download_component<F: FnMut(u64, u64)>(
     component: &PackComponent,
     cache_dir: &Path,
@@ -252,6 +266,7 @@ pub fn download_component<F: FnMut(u64, u64)>(
         .next()
         .ok_or_else(|| "bad component url".to_string())?;
     let target = cache_dir.join(file_name);
+    let partial = cache_dir.join(format!("{file_name}.part"));
 
     if target.exists() {
         if let Ok(hash) = sha256_file(&target) {
@@ -263,36 +278,96 @@ pub fn download_component<F: FnMut(u64, u64)>(
         let _ = std::fs::remove_file(&target);
     }
 
-    let response = ureq::get(&component.url)
-        .call()
-        .map_err(|e| format!("GET {} failed: {e}", component.url))?;
-    let mut reader = response.into_reader();
-    let mut file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
-    let mut buffer = vec![0u8; 1 << 20];
-    let mut written = 0u64;
-    loop {
-        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
+    const MAX_ATTEMPTS: usize = 4;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let partial_len = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        let offset = resume_offset(partial_len, component.size);
+        if offset == 0 && partial_len > 0 {
+            let _ = std::fs::remove_file(&partial);
         }
-        file.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
-        written += read as u64;
-        progress(written.min(component.size), component.size);
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    drop(file);
 
-    let hash = sha256_file(&target)?;
-    if !hash.eq_ignore_ascii_case(&component.sha256) {
-        let _ = std::fs::remove_file(&target);
-        return Err(format!(
-            "checksum mismatch for {}: expected {}, got {}",
-            component.name, component.sha256, hash
-        ));
+        let mut request = ureq::get(&component.url);
+        if offset > 0 {
+            request = request.set("Range", &format!("bytes={offset}-"));
+        }
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt == MAX_ATTEMPTS {
+                    return Err(format!("GET {} failed after {attempt} attempts: {error}", component.url));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500 * attempt as u64));
+                continue;
+            }
+        };
+
+        let resuming = response.status() == 206;
+        let start_at = if resuming { offset } else { 0 };
+        let mut file = if resuming {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&partial)
+                .map_err(|e| e.to_string())?
+        } else {
+            std::fs::File::create(&partial).map_err(|e| e.to_string())?
+        };
+
+        let mut reader = response.into_reader();
+        let mut buffer = vec![0u8; 1 << 20];
+        let mut written = start_at;
+        let mut failed = None;
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if let Err(error) = file.write_all(&buffer[..read]) {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    written += read as u64;
+                    progress(written.min(component.size.max(written)), component.size.max(written));
+                }
+                Err(error) => {
+                    failed = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        drop(file);
+
+        if let Some(error) = failed {
+            if attempt == MAX_ATTEMPTS {
+                return Err(format!("download {} interrupted: {error}", component.name));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500 * attempt as u64));
+            continue;
+        }
+
+        let partial_len = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        if component.size > 0 && partial_len < component.size {
+            if attempt == MAX_ATTEMPTS {
+                return Err(format!(
+                    "{} incomplete: {partial_len}/{} bytes",
+                    component.name, component.size
+                ));
+            }
+            continue;
+        }
+
+        let hash = sha256_file(&partial)?;
+        if !hash.eq_ignore_ascii_case(&component.sha256) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(format!(
+                "checksum mismatch for {}: expected {}, got {}",
+                component.name, component.sha256, hash
+            ));
+        }
+        std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+        progress(component.size, component.size);
+        return Ok(target);
     }
-    Ok(target)
+    Err(format!("could not download {}", component.name))
 }
-
 /// Extract every `.dll` from a zip archive into `dest` (flat), skipping folders
 /// we do not need (headers, static libs, samples).
 fn extract_dlls(archive: &Path, dest: &Path) -> Result<usize, String> {
@@ -438,5 +513,23 @@ mod live_tests {
         }
         assert!(plan.components.len() >= 3, "expected nvidia components");
         assert!(plan.total_bytes > 100 * 1024 * 1024);
+    }
+}
+#[cfg(test)]
+mod resume_tests {
+    use super::resume_offset;
+
+    #[test]
+    fn partial_files_are_reused_only_when_incomplete() {
+        // Fresh download.
+        assert_eq!(resume_offset(0, 1000), 0);
+        // Interrupted download: continue from where it stopped.
+        assert_eq!(resume_offset(400, 1000), 400);
+        // A "partial" as large as the target restarts instead of appending.
+        assert_eq!(resume_offset(1000, 1000), 0);
+        // Larger than expected (corrupt) also restarts.
+        assert_eq!(resume_offset(1200, 1000), 0);
+        // Unknown size: trust the file length.
+        assert_eq!(resume_offset(400, 0), 400);
     }
 }
