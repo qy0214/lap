@@ -60,3 +60,27 @@ for entry in "${MODELS[@]}"; do
 done
 
 echo "All downloads complete!"
+
+# ONNX Runtime is loaded dynamically at startup (ort/load-dynamic), so the CPU
+# runtime ships next to the app instead of being linked. Windows-only app: the
+# DLL is only needed for Windows builds.
+ORT_DIR="$ROOT_DIR/src-tauri/resources/ort"
+ORT_DLL="$ORT_DIR/onnxruntime.dll"
+if [ ! -f "$ORT_DLL" ]; then
+  if [ "$(uname -s)" = "MINGW64_NT-10.0" ] || [ "$(uname -s)" = "MSYS_NT-10.0" ] || [ "${OS:-}" = "Windows_NT" ]; then
+    mkdir -p "$ORT_DIR"
+    ORT_WHEEL_URL="https://files.pythonhosted.org/packages/36/b4/3f1c71ce1d3d21078a6a74c5483bfa2b07e41a8d2b8fb1e9993e6a26d8d3/onnxruntime-1.22.0-cp312-cp312-win_amd64.whl"
+    ORT_WHEEL_SHA="c0d534a43d1264d1273c2d4f00a5a588fa98d21117a3345b7104fa0bbcaadb9a"
+    WHEEL="$(mktemp --suffix=.zip)"
+    echo "⬇ Downloading the ONNX Runtime CPU library..."
+    curl -fL -o "$WHEEL" "$ORT_WHEEL_URL"
+    verify_file "$WHEEL" "$ORT_WHEEL_SHA"
+    unzip -p "$WHEEL" onnxruntime/capi/onnxruntime.dll > "$ORT_DLL"
+    rm -f "$WHEEL"
+    echo "✓ onnxruntime.dll done."
+  else
+    echo "# onnxruntime.dll is only needed for Windows builds; skipping."
+  fi
+else
+  echo "✓ onnxruntime.dll present, skipping download."
+fi

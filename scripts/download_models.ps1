@@ -53,3 +53,29 @@ foreach ($model in $Models) {
 }
 
 Write-Host "All downloads complete!"
+
+# ONNX Runtime is loaded dynamically at startup, so the CPU runtime has to ship
+# next to the app instead of being linked. It comes from the official PyPI wheel
+# (the same 1.22 ABI the optional accelerator pack uses).
+$OrtDir = Join-Path $RootDir "src-tauri\resources\ort"
+$OrtDll = Join-Path $OrtDir "onnxruntime.dll"
+if (-not (Test-Path -LiteralPath $OrtDll)) {
+    New-Item -ItemType Directory -Path $OrtDir -Force | Out-Null
+    $OrtWheelUrl = "https://files.pythonhosted.org/packages/36/b4/3f1c71ce1d3d21078a6a74c5483bfa2b07e41a8d2b8fb1e9993e6a26d8d3/onnxruntime-1.22.0-cp312-cp312-win_amd64.whl"
+    $OrtWheelSha = "c0d534a43d1264d1273c2d4f00a5a588fa98d21117a3345b7104fa0bbcaadb9a"
+    $Wheel = Join-Path $env:TEMP ("ort-wheel-" + [guid]::NewGuid().ToString("N") + ".zip")
+    $ExpandDir = Join-Path $env:TEMP ("ort-wheel-" + [guid]::NewGuid().ToString("N"))
+    try {
+        Write-Host "Downloading the ONNX Runtime CPU library..."
+        Invoke-WebRequest -Uri $OrtWheelUrl -OutFile $Wheel -UseBasicParsing
+        Test-ModelIntegrity -Path $Wheel -ExpectedSha256 $OrtWheelSha
+        Expand-Archive -LiteralPath $Wheel -DestinationPath $ExpandDir -Force
+        Copy-Item -LiteralPath (Join-Path $ExpandDir "onnxruntime\capi\onnxruntime.dll") -Destination $OrtDll -Force
+        Write-Host "# onnxruntime.dll done."
+    } finally {
+        if (Test-Path -LiteralPath $Wheel) { Remove-Item -LiteralPath $Wheel -Force }
+        if (Test-Path -LiteralPath $ExpandDir) { Remove-Item -LiteralPath $ExpandDir -Recurse -Force }
+    }
+} else {
+    Write-Host "# onnxruntime.dll present, skipping download."
+}
