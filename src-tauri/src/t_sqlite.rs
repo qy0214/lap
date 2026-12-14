@@ -8289,6 +8289,24 @@ impl AFile {
 
         let mut deleted = 0usize;
         if !dry_run && !stale.is_empty() {
+            // Safety rails: a walk that silently finds nothing (permissions, a
+            // stale mount, an album rooted at a parent that moved) would mark the
+            // whole catalog stale and delete it. Refuse that shape outright.
+            if existing.is_empty() {
+                return Err(format!(
+                    "refusing to prune: the folder walk found no files under {}",
+                    album.path
+                ));
+            }
+            if stale.len() > 1000 && stale.len() * 2 > rows.len() {
+                return Err(format!(
+                    "refusing to prune: {} of {} catalog rows would be deleted ({} files found on disk). \
+                     Run a normal scan first to confirm the album path is right.",
+                    stale.len(),
+                    rows.len(),
+                    existing.len()
+                ));
+            }
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
             for chunk in stale.chunks(500) {
                 for id in chunk {
@@ -8309,6 +8327,91 @@ impl AFile {
             dry_run,
             error: None,
         })
+    }
+
+    /// Move inline thumbnail bytes out of `athumbs` into the sharded store.
+    ///
+    /// Older builds stored every thumbnail as a BLOB inside the catalog, which is
+    /// why a 146k-photo library carried a 1.7 GB `default.db`. Moving the pixels
+    /// out (and then running VACUUM) returns that space and keeps every list
+    /// query fast. Safe to run repeatedly: rows already migrated are skipped.
+    pub fn migrate_thumbs_to_store() -> Result<MigrateThumbsReport, String> {
+        let library_id = crate::t_config::current_library_id()?;
+        let conn = open_conn()?;
+        let mut moved = 0usize;
+        let mut failed = 0usize;
+        let mut bytes = 0u64;
+        loop {
+            let batch: Vec<(i64, Option<String>, Option<i64>, Vec<u8>)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT file_id, thumb_key, thumb_size, thumb_data
+                         FROM athumbs WHERE thumb_data IS NOT NULL LIMIT 500",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                rows
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            for (file_id, key, size, data) in &batch {
+                match key {
+                    Some(key) => {
+                        if crate::t_thumb_store::put(
+                            &library_id,
+                            key,
+                            size.unwrap_or(0).max(0) as u32,
+                            data,
+                        )
+                        .is_ok()
+                        {
+                            bytes += data.len() as u64;
+                            moved += 1;
+                        } else {
+                            failed += 1;
+                            // Leave the bytes in place so a later run retries.
+                            continue;
+                        }
+                    }
+                    // No cache key means the store cannot address it; drop it.
+                    None => failed += 1,
+                }
+                tx.execute(
+                    "UPDATE athumbs SET thumb_data = NULL WHERE file_id = ?1",
+                    params![file_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        Ok(MigrateThumbsReport {
+            moved,
+            failed,
+            bytes_moved: bytes,
+        })
+    }
+
+    /// `VACUUM` the catalog so space freed by the thumbnail migration is actually
+    /// returned to the filesystem.
+    pub fn vacuum_catalog() -> Result<(), String> {
+        let conn = open_conn()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Update embedding for a file
@@ -9071,6 +9174,18 @@ impl AThumb {
     /// insert a thumbnail into db
     fn insert(&self) -> Result<usize, String> {
         let conn = open_conn()?;
+        // The pixels go to the sharded store outside the catalog. Keeping the
+        // catalog metadata-only is what lets list queries stay fast, and it also
+        // means dropping the cache never changes catalog state — so clearing the
+        // cache can no longer trigger a rescan.
+        let mut stored_blob: Option<&[u8]> = self.thumb_data.as_deref();
+        if let (Some(key), Some(data)) = (self.thumb_key.as_deref(), self.thumb_data.as_deref()) {
+            let library_id = Self::get_current_library_id();
+            let tier = self.thumb_size.unwrap_or(0).max(0) as u32;
+            if crate::t_thumb_store::put(&library_id, key, tier, data).is_ok() {
+                stored_blob = None;
+            }
+        }
         let result = conn
             .execute(
                 "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at) 
@@ -9078,7 +9193,7 @@ impl AThumb {
                 params![
                     self.file_id,
                     self.error_code,
-                    self.thumb_data,
+                    stored_blob,
                     self.thumb_key,
                     self.thumb_mtime,
                     self.thumb_size,
@@ -9300,7 +9415,17 @@ impl AThumb {
             .optional()
             .map_err(|e| e.to_string())?;
         result
-            .map(|thumb| Self::hydrate_output_bytes_for_library(thumb, library_id))
+            .map(|mut thumb| {
+                // Pixels live in the sharded store now; only rows written by an
+                // older build still carry them inline in `athumbs.thumb_data`.
+                if thumb.thumb_data.is_none() && thumb.error_code == 0 {
+                    if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
+                        thumb.thumb_data =
+                            crate::t_thumb_store::get(&library_id.to_string(), &key, size.max(0) as u32);
+                    }
+                }
+                Self::hydrate_output_bytes_for_library(thumb, library_id)
+            })
             .transpose()
     }
 
@@ -9346,10 +9471,16 @@ impl AThumb {
 
         let mut thumbs = HashMap::with_capacity(file_ids.len());
         for row in rows {
-            let thumb = Self::hydrate_output_bytes_for_library(
-                row.map_err(|e| e.to_string())?,
-                library_id,
-            )?;
+            let mut thumb = row.map_err(|e| e.to_string())?;
+            // Same split as the single-row path: pixels come from the sharded
+            // store when the catalog row no longer carries them inline.
+            if thumb.thumb_data.is_none() && thumb.error_code == 0 {
+                if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
+                    thumb.thumb_data =
+                        crate::t_thumb_store::get(library_id, &key, size.max(0) as u32);
+                }
+            }
+            let thumb = Self::hydrate_output_bytes_for_library(thumb, library_id)?;
             thumbs.insert(thumb.file_id, thumb);
         }
         Ok(thumbs)
@@ -14125,4 +14256,12 @@ pub struct PruneReport {
     pub deleted: usize,
     pub dry_run: bool,
     pub error: Option<String>,
+}
+
+/// Result of [AFile::migrate_thumbs_to_store].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MigrateThumbsReport {
+    pub moved: usize,
+    pub failed: usize,
+    pub bytes_moved: u64,
 }

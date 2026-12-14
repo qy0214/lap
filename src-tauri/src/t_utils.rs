@@ -661,7 +661,21 @@ pub fn is_hidden(entry: &walkdir::DirEntry) -> bool {
 /// `Hidden | System` attributes — is still traversed. Hidden filtering applies
 /// only below the root.
 pub fn is_visible_or_root(entry: &walkdir::DirEntry) -> bool {
-    entry.depth() == 0 || !is_hidden(entry)
+    entry.depth() == 0
+        || (!is_hidden(entry) && !is_own_cache_directory(entry.path()))
+}
+
+/// The app's own thumbnail cache, wherever it lives.
+///
+/// It must never be scanned as content: the cache is full of `.jpg` files, so
+/// indexing it makes the catalog grow with its own thumbnails, and every
+/// generated thumbnail then looks like a new photo — the scan never converges.
+/// The default cache lives in the app data directory, but a user-chosen cache
+/// directory can point inside a library, so filter by name as well.
+pub fn is_own_cache_directory(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "lap-thumbnail-cache")
 }
 
 /// Hidden-file check for `std::fs::DirEntry` (used by fs::read_dir callers).
