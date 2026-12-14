@@ -508,9 +508,15 @@ pub fn get_device_profile() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub async fn get_thumbnail_cache_size() -> Result<u64, String> {
-    tauri::async_runtime::spawn_blocking(t_config::get_thumbnail_cache_size)
-        .await
-        .map_err(|error| format!("Failed to join thumbnail cache size task: {error}"))?
+    tauri::async_runtime::spawn_blocking(|| {
+        let catalog = t_config::get_thumbnail_cache_size()?;
+        // Report the sharded thumbnail store as well: after the split it holds
+        // most of the bytes, so leaving it out would understate the cache.
+        let library_id = t_config::current_library_id().unwrap_or_default();
+        Ok(catalog + crate::t_thumb_store::used_bytes(&library_id))
+    })
+    .await
+    .map_err(|error| format!("Failed to join thumbnail cache size task: {error}"))?
 }
 
 /// get library statistics

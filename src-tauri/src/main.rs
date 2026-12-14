@@ -438,6 +438,32 @@ async fn main() {
 
             metadata::xmp::writeback::start(_app.handle().clone());
 
+            // Catalog slimming runs in the background so the window opens at once:
+            // move any inline thumbnail bytes into the sharded store, then hand the
+            // freed pages back to the filesystem. Without this the catalog keeps
+            // carrying pixels that no longer belong there.
+            std::thread::spawn(|| {
+                match t_sqlite::AFile::migrate_thumbs_to_store() {
+                    Ok(report) if report.moved > 0 => {
+                        println!(
+                            "Moved {} thumbnails ({:.1} MB) out of the catalog",
+                            report.moved,
+                            report.bytes_moved as f64 / (1024.0 * 1024.0)
+                        );
+                        if let Err(error) = t_sqlite::AFile::vacuum_catalog() {
+                            eprintln!("Catalog VACUUM failed: {error}");
+                        } else {
+                            println!("Catalog VACUUM finished");
+                        }
+                    }
+                    Ok(report) if report.failed > 0 => {
+                        eprintln!("{} thumbnails could not be moved out of the catalog", report.failed);
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Thumbnail store migration failed: {error}"),
+                }
+            });
+
             // Cleanup video cache
             t_video::init_video_cache(&_app.handle());
 
