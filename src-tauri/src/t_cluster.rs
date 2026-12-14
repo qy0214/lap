@@ -14,6 +14,7 @@ pub struct ClusterProgress {
 /// Calculate cosine distance between two PRE-PARSED embeddings
 /// Distance = 1.0 - Cosine Similarity
 /// NOTE: Assumes input vectors are already normalized!
+#[allow(dead_code)]
 fn cosine_distance(emb1: &[f32], emb2: &[f32]) -> f32 {
     // Dot product of normalized vectors = cosine similarity
     let dot_product: f32 = emb1.iter().zip(emb2.iter()).map(|(x, y)| x * y).sum();
@@ -107,72 +108,59 @@ where
         embedding_bytes.take();
     }
 
-    // Guardrail: the K-NN graph below is O(N^2). With 200k faces that is ~4e10
-    // 512-dim comparisons times 20 iterations - it can never finish, and from the
-    // user's side the app simply looks frozen. Above this limit we refuse with a
-    // clear error instead of silently burning hours of CPU.
-    const MAX_CLUSTER_FACES: usize = 60_000;
-    if n > MAX_CLUSTER_FACES {
-        return Err(format!(
-            "too many faces to cluster at once ({n} faces, limit {MAX_CLUSTER_FACES}); \
-             cluster in smaller batches"
-        ));
-    }
-
-    // 4. Build K-NN Graph with early Top-K pruning
     //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
     let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-    let total_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
-    let mut pairs_done: usize = 0;
-    let mut last_pct = 0;
+    // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
+    // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
+    // same cosine metric rebuilds the graph in O(N log N), so libraries with
+    // hundreds of thousands of faces cluster in minutes instead of never.
+    {
+        use hnsw_rs::prelude::{DistCosine, Hnsw};
+        const SEARCH_EF: usize = 256;
+        let hnsw = Hnsw::<f32, DistCosine>::new(
+            K_NEIGHBORS.max(16),
+            n.max(1),
+            16,
+            200,
+            DistCosine {},
+        );
+        let indexed: Vec<(&Vec<f32>, usize)> = parsed_embeddings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, embedding)| embedding.as_ref().map(|value| (value, index)))
+            .collect();
+        hnsw.parallel_insert(&indexed);
 
-    for i in 0..n {
-        // Check for cancellation
-        if is_cancelled_fn() {
-            return Ok(0);
-        }
-
-        if let Some(emb_i) = &parsed_embeddings[i] {
-            for j in (i + 1)..n {
-                if let Some(emb_j) = &parsed_embeddings[j] {
-                    // Faces in the same file cannot be edges (prevents merging distinct people in same photo)
-                    if slim_faces[i].1 == slim_faces[j].1 {
-                        pairs_done += 1;
-                        continue;
-                    }
-
-                    let dist = cosine_distance(emb_i, emb_j);
-
-                    if dist < threshold {
-                        let weight = 1.0 - dist;
-                        // Square weight to punish weak links further
-                        let adjusted_weight = weight * weight;
-
-                        insert_top_k(&mut candidate_lists[i], (j, adjusted_weight), K_NEIGHBORS);
-                        insert_top_k(&mut candidate_lists[j], (i, adjusted_weight), K_NEIGHBORS);
-                    }
-                }
-                pairs_done += 1;
+        for (i, embedding) in parsed_embeddings.iter().enumerate() {
+            if i % 256 == 0 && is_cancelled_fn() {
+                return Ok(0);
             }
-        } else {
-            pairs_done += n.saturating_sub(i + 1);
-        }
-
-        // Report progress every 5%
-        let current_pct = if total_pairs > 0 {
-            pairs_done * 100 / total_pairs
-        } else {
-            100
-        };
-        if current_pct >= last_pct + 5 || pairs_done == total_pairs {
-            progress_fn(ClusterProgress {
-                phase: "graph".to_string(),
-                current: current_pct,
-                total: 100,
-            });
-            last_pct = current_pct;
+            let Some(emb_i) = embedding else { continue };
+            for neighbour in hnsw.search(emb_i, K_NEIGHBORS * 2, SEARCH_EF) {
+                let j = neighbour.d_id;
+                if j == i || j >= n {
+                    continue;
+                }
+                // Faces in the same file cannot be edges (prevents merging
+                // distinct people in the same photo).
+                if slim_faces[i].1 == slim_faces[j].1 {
+                    continue;
+                }
+                let dist = neighbour.distance as f32;
+                if dist < threshold {
+                    let weight = 1.0 - dist;
+                    let adjusted_weight = weight * weight;
+                    insert_top_k(&mut candidate_lists[i], (j, adjusted_weight), K_NEIGHBORS);
+                    insert_top_k(&mut candidate_lists[j], (i, adjusted_weight), K_NEIGHBORS);
+                }
+            }
         }
     }
+    progress_fn(ClusterProgress {
+        phase: "graph".to_string(),
+        current: 100,
+        total: 100,
+    });
 
     // 5. Build final graph from pruned candidate lists (edges already Top-K)
     let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
