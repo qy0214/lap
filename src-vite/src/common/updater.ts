@@ -1,4 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue';
+import { isNewerVersion, newestReleaseTag } from './updateVersion';
 import { check, type Update, type DownloadEvent } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
@@ -68,24 +69,6 @@ interface AppUpdaterOptions {
 }
 
 /** Numeric semver comparison: is `candidate` newer than `current`? */
-function isNewerVersion(candidate: string, current: string) {
-  const parse = (value: string) =>
-    value
-      .trim()
-      .replace(/^v/i, '')
-      .split(/[.+-]/)
-      .map(part => Number.parseInt(part, 10) || 0);
-  const left = parse(candidate);
-  const right = parse(current);
-  const length = Math.max(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    const a = left[index] ?? 0;
-    const b = right[index] ?? 0;
-    if (a > b) return true;
-    if (a < b) return false;
-  }
-  return false;
-}
 
 /** Newest non-draft release of this fork, or null when the repo has none yet. */
 async function fetchLatestExperimentRelease(): Promise<{ version: string } | null> {
@@ -99,11 +82,8 @@ async function fetchLatestExperimentRelease(): Promise<{ version: string } | nul
     tag_name?: string;
     draft?: boolean;
   }>;
-  const versions = releases
-    .filter(release => !release.draft && release.tag_name)
-    .map(release => release.tag_name as string);
-  if (!versions.length) return null;
-  return versions.reduce((best, version) => (isNewerVersion(version, best) ? version : best));
+  const version = newestReleaseTag(releases);
+  return version ? { version } : null;
 }
 
 export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = {}) {
