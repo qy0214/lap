@@ -34,6 +34,50 @@ const CUDNN_REDIST_BASES: [&str; 2] = [
     "https://developer.download.nvidia.cn/compute/cudnn/redist/",
 ];
 
+/// ONNX Runtime GPU wheel on PyPI (published by Microsoft). The wheel is a zip
+/// with the CUDA/DirectML onnxruntime DLLs plus `onnxruntime_providers_cuda.dll`,
+/// which is what the CUDA execution provider needs at runtime.
+///
+/// Pinned to the ONNX Runtime minor version that `ort` wraps (1.22 for
+/// ort 2.0.0-rc.10); a mismatch is rejected by onnxruntime at load time.
+const ORT_GPU_PYPI_JSON: &str =
+    "https://pypi.org/pypi/onnxruntime-gpu/1.22.0/json";
+const ORT_GPU_MIRROR_JSON: &str =
+    "https://pypi.tuna.tsinghua.edu.cn/pypi/onnxruntime-gpu/json";
+
+/// Resolve the Windows x64 ONNX Runtime GPU wheel (url + sha256) from PyPI.
+fn ort_gpu_wheel() -> Option<PackComponent> {
+    for endpoint in [ORT_GPU_PYPI_JSON, ORT_GPU_MIRROR_JSON] {
+        let Ok(body) = http_get(endpoint) else { continue };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            continue;
+        };
+        let files = json.get("urls").and_then(|v| v.as_array())?;
+        let wheel = files.iter().find(|file| {
+            let name = file
+                .get("filename")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            name.contains("win_amd64") && name.ends_with(".whl")
+        })?;
+        let url = wheel.get("url")?.as_str()?.to_string();
+        // PyPI exposes the hash as "sha256:<hex>".
+        let digest = wheel
+            .get("digests")
+            .and_then(|d| d.get("sha256"))
+            .and_then(|v| v.as_str())?
+            .to_string();
+        return Some(PackComponent {
+            name: "onnxruntime-gpu".to_string(),
+            version: "1.22.0".to_string(),
+            url,
+            sha256: digest,
+            size: wheel.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+        });
+    }
+    None
+}
+
 /// One downloadable archive from an official NVIDIA manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackComponent {
@@ -153,6 +197,11 @@ pub fn plan() -> Result<PackPlan, String> {
             url: format!("{base}{}", component.url),
             ..component
         });
+    }
+
+    // ONNX Runtime GPU build: the CUDA provider library lives here.
+    if let Some(ort_wheel) = ort_gpu_wheel() {
+        components.push(ort_wheel);
     }
 
     let total_bytes = components.iter().map(|c| c.size).sum();
@@ -387,7 +436,7 @@ mod live_tests {
                 &component.sha256[..16]
             );
         }
-        assert_eq!(plan.components.len(), 3);
+        assert!(plan.components.len() >= 3, "expected nvidia components");
         assert!(plan.total_bytes > 100 * 1024 * 1024);
     }
 }
