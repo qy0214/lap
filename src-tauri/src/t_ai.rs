@@ -496,7 +496,31 @@ impl AiEngine {
             .collect())
     }
 
+    /// Stack per-image `[1, C, H, W]` tensors into one `[B, C, H, W]` batch.
+    ///
+    /// The first axis of each prepared entry has to be dropped explicitly: handing
+    /// ndarray a `[1, C, H, W]` array for a `[C, H, W]` slot view panics with
+    /// "could not broadcast", and under `panic = "abort"` that killed the app on
+    /// every image encode.
+    fn stack_vision_batch(
+        prepared: &[Option<Array4<f32>>],
+        runnable: &[usize],
+        shape: &[usize],
+    ) -> Option<Array4<f32>> {
+        let first = prepared.get(*runnable.first()?)?.as_ref()?;
+        if first.shape() != shape {
+            return None;
+        }
+        let mut batch = Array4::<f32>::zeros((runnable.len(), shape[1], shape[2], shape[3]));
+        for (slot, &index) in runnable.iter().enumerate() {
+            let single = prepared.get(index)?.as_ref()?.index_axis(ndarray::Axis(0), 0);
+            batch.index_axis_mut(ndarray::Axis(0), slot).assign(&single);
+        }
+        Some(batch)
+    }
+
     /// Encode many images in a single vision-model run.
+
     ///
     /// Failed items are reported per entry (`Err`) so one corrupt thumbnail
     /// cannot poison the rest of the batch.
@@ -529,12 +553,9 @@ impl AiEngine {
             return results;
         }
         let shape = prepared[runnable[0]].as_ref().unwrap().shape().to_vec();
-        let mut batch = Array4::<f32>::zeros((runnable.len(), shape[1], shape[2], shape[3]));
-        for (slot, &index) in runnable.iter().enumerate() {
-            batch
-                .index_axis_mut(ndarray::Axis(0), slot)
-                .assign(prepared[index].as_ref().unwrap());
-        }
+        let Some(batch) = Self::stack_vision_batch(&prepared, &runnable, &shape) else {
+            return results;
+        };
         match self.run_vision_model_batch(batch) {
             Ok(embeddings) => {
                 for (slot, &index) in runnable.iter().enumerate() {
@@ -1182,5 +1203,32 @@ mod download_resume_tests {
         );
         assert!(!path.exists());
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod vision_batch_tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn stacking_drops_the_per_image_batch_axis() {
+        let a = array![[[[1.0f32, 2.0]]]];
+        let b = array![[[[3.0f32, 4.0]]]];
+        let prepared = vec![Some(a), Some(b)];
+        let shape = prepared[0].as_ref().unwrap().shape().to_vec();
+        let batch = AiEngine::stack_vision_batch(&prepared, &[0, 1], &shape).unwrap();
+        assert_eq!(batch.shape(), &[2, 1, 1, 2]);
+        assert_eq!(batch[[0, 0, 0, 0]], 1.0);
+        assert_eq!(batch[[1, 0, 0, 1]], 4.0);
+    }
+
+    #[test]
+    fn a_missing_entry_is_skipped_rather_than_stacked() {
+        let a = array![[[[1.0f32]]]];
+        let prepared = vec![None, Some(a)];
+        let shape = prepared[1].as_ref().unwrap().shape().to_vec();
+        let batch = AiEngine::stack_vision_batch(&prepared, &[1], &shape).unwrap();
+        assert_eq!(batch.shape(), &[1, 1, 1, 1]);
     }
 }
