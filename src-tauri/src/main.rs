@@ -25,6 +25,7 @@ mod t_ai;
 mod t_ai_batch;
 mod t_embed_queue;
 mod t_scan_timing;
+mod t_xmp_queue;
 mod t_ai_png;
 mod t_batch_rename;
 mod t_cluster;

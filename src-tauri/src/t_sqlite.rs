@@ -4856,23 +4856,22 @@ impl AFile {
         );
         let new_file = match new_file_id {
             Some(file_id) => {
+                // XMP sidecar import (~5 ms/file measured by this probe) is
+                // pure metadata catch-up; it moves to the background queue so
+                // the catalog write path stays on the hot loop. The probe now
+                // measures the enqueue itself, which should stay near zero.
                 let xmp_start = Instant::now();
-                let xmp_result = Self::import_scanned_xmp(
-                    file_id, file_path, crate::metadata::xmp::XmpImportMode::InitialScan,
-                    Some(new_file_struct.e_software.as_deref()),
-                    embedded_text.as_ref(),
-                )?;
+                crate::t_xmp_queue::enqueue(
+                    &t_config::current_library_id().unwrap_or_else(|_| "default".to_string()),
+                    file_id,
+                    file_path.to_string(),
+                    Some(new_file_struct.e_software.clone()),
+                    embedded_text,
+                );
                 crate::t_scan_timing::add_catalog_phase(
                     crate::t_scan_timing::CatalogPhase::Xmp,
                     xmp_start.elapsed().as_micros() as u64,
                 );
-                if xmp_result {
-                    // Sidecar data changed the row; the refresh path still
-                    // re-reads the full record.
-                    if let Some(refreshed) = Self::fetch(folder_id, file_path)? {
-                        return Ok((refreshed, 1));
-                    }
-                }
                 new_file_struct.id = Some(file_id);
                 Some(new_file_struct)
             }
@@ -4996,7 +4995,7 @@ impl AFile {
         Ok(())
     }
 
-    fn import_scanned_xmp(
+    pub(crate) fn import_scanned_xmp(
         file_id: i64,
         file_path: &str,
         mode: crate::metadata::xmp::XmpImportMode,
