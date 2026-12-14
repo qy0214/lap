@@ -1,11 +1,11 @@
-> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.1**。改动可能不稳定，仅供试验测试。
+> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.4**。改动可能不稳定，仅供试验测试。
 
 ## 🪟 只提供 Windows 版本
 
 本分支只做 Windows x64，且只出两种形态，其它平台不构建、不适配（需要 macOS / Linux 请用上游 [julyx10/lap](https://github.com/julyx10/lap)）：
 
-- **安装包**：`LAP Performance Experiment_0.0.1_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；
-- **免安装绿色包**：`LAP-Performance-Experiment-0.0.1-win-x64-portable.zip` — 解压即用，库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
+- **安装包**：`LAP Performance Experiment_0.0.4_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；
+- **免安装绿色包**：`LAP-Performance-Experiment-0.0.4-win-x64-portable.zip` — 解压即用，库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
 
 要求：Windows 10/11 x64 + WebView2 运行时（Win11 自带；老 Win10 装一次 Evergreen 运行时）。
 
