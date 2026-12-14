@@ -128,6 +128,23 @@ fn checkpoint_db(path: &Path) -> Result<(), String> {
         .try_exists()
         .map_err(|e| format!("Failed to inspect database '{}': {}", path.display(), e))?
     {
+        // "Missing" and "unreachable" are different: a path below a regular file
+        // reports NotFound on Windows, but silently treating it as absent would
+        // hide a real metadata error from the caller.
+        let mut ancestor = path.parent();
+        while let Some(candidate) = ancestor {
+            if candidate.exists() {
+                if !candidate.is_dir() {
+                    return Err(format!(
+                        "Failed to inspect database '{}': {} is not a directory",
+                        path.display(),
+                        candidate.display()
+                    ));
+                }
+                break;
+            }
+            ancestor = candidate.parent();
+        }
         return Ok(());
     }
 
@@ -631,13 +648,19 @@ mod migration_tests {
         let target_dir = TestDir::new();
         let source = source_dir.0.join("default.db");
         let writer = rusqlite::Connection::open(&source).unwrap();
+        // `PRAGMA journal_mode` and a bare `SELECT` both produce rows, which
+        // execute_batch/pragma_update reject; issue them through query_row.
+        let _: String = writer
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
         writer
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; CREATE TABLE test(value); INSERT INTO test VALUES (1);",
-            )
+            .execute_batch("CREATE TABLE test(value); INSERT INTO test VALUES (1);")
             .unwrap();
         let reader = rusqlite::Connection::open(&source).unwrap();
-        reader.execute_batch("BEGIN; SELECT * FROM test;").unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT COUNT(*) FROM test", [], |row| row.get(0))
+            .unwrap();
         writer.execute("INSERT INTO test VALUES (2)", []).unwrap();
         assert!(checkpoint_db(&source).is_err());
         reader.execute_batch("ROLLBACK").unwrap();

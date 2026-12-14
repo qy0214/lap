@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 codegen-units = 1
 lto = true
 opt-level = "z"
-panic = "abort"
+panic = "unwind"
 strip = true
 
 [profile.dev.package."*"]
