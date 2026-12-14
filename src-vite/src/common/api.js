@@ -1304,6 +1304,15 @@ export async function getFileThumb(fileId, filePath, fileType, orientation, thum
   return null;
 }
 
+export async function purgeThumbnailCache() {
+  try {
+    return await invoke('purge_thumbnail_cache');
+  } catch (error) {
+    console.error('Failed to purge thumbnail cache:', error);
+    throw error;
+  }
+}
+
 export async function pruneMissingFiles(dryRun = true) {
   try {
     return await invoke('prune_missing_files', { dryRun });

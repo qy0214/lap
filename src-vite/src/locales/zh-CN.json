@@ -1929,7 +1929,11 @@
       "prune_apply": "删除 {count} 条",
       "prune_found": "发现 {count} 条失效记录（{failed} 个相册无法访问）",
       "prune_done": "已删除 {count} 条失效记录",
-      "prune_confirm": "将永久删除 {count} 条目录记录（对应文件已不在磁盘上）。继续？"
+      "prune_confirm": "将永久删除 {count} 条目录记录（对应文件已不在磁盘上）。继续？",
+      "cache_title": "清空缩略图缓存",
+      "cache_clear": "清空缩略图缓存",
+      "cache_confirm": "将删除已缓存的缩略图（可自动重建），目录与照片本身不受影响。继续？",
+      "cache_done": "已清除 {count} 条缓存记录，释放 {size} MB"
     }
   }
 }

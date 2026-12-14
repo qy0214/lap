@@ -5247,6 +5247,15 @@ pub async fn prune_missing_files(
     .map_err(|e| e.to_string())?
 }
 
+/// Drop every cached thumbnail of the current library. Only cache files are
+/// removed and catalog rows stay, so a later scan regenerates them on demand.
+#[tauri::command]
+pub async fn purge_thumbnail_cache() -> Result<t_sqlite::PurgeThumbsReport, String> {
+    tauri::async_runtime::spawn_blocking(AFile::purge_thumbnail_cache)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// generate embedding for a file
 #[tauri::command]
 pub async fn generate_embedding(

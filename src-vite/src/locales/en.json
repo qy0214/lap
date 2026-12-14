@@ -1932,7 +1932,11 @@
       "prune_apply": "Remove {count}",
       "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
       "prune_done": "Removed {count} stale records",
-      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?"
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

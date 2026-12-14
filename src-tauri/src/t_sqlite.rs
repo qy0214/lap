@@ -8404,6 +8404,27 @@ impl AFile {
         })
     }
 
+    /// Drop every cached thumbnail of the current library and forget its keys.
+    ///
+    /// Pixels live in the sharded store, so this only deletes files: catalog rows
+    /// stay (a thumbnail is regenerated on demand), which is exactly why clearing
+    /// the cache can no longer provoke a rescan.
+    pub fn purge_thumbnail_cache() -> Result<PurgeThumbsReport, String> {
+        let library_id = crate::t_config::current_library_id()?;
+        let freed = crate::t_thumb_store::clear(&library_id)?;
+        let conn = open_conn()?;
+        let cleared = conn
+            .execute(
+                "UPDATE athumbs SET thumb_data = NULL, thumb_key = NULL WHERE thumb_key IS NOT NULL",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(PurgeThumbsReport {
+            cleared_rows: cleared,
+            freed_bytes: freed,
+        })
+    }
+
     /// `VACUUM` the catalog so space freed by the thumbnail migration is actually
     /// returned to the filesystem.
     pub fn vacuum_catalog() -> Result<(), String> {
@@ -14264,4 +14285,11 @@ pub struct MigrateThumbsReport {
     pub moved: usize,
     pub failed: usize,
     pub bytes_moved: u64,
+}
+
+/// Result of [`AFile::purge_thumbnail_cache`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PurgeThumbsReport {
+    pub cleared_rows: usize,
+    pub freed_bytes: u64,
 }

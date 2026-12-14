@@ -1929,7 +1929,11 @@
       "prune_apply": "刪除 {count} 筆",
       "prune_found": "發現 {count} 筆失效記錄（{failed} 個相簿無法存取）",
       "prune_done": "已刪除 {count} 筆失效記錄",
-      "prune_confirm": "將永久刪除 {count} 筆目錄記錄（對應檔案已不在磁碟上）。繼續？"
+      "prune_confirm": "將永久刪除 {count} 筆目錄記錄（對應檔案已不在磁碟上）。繼續？",
+      "cache_title": "清空縮圖快取",
+      "cache_clear": "清空縮圖快取",
+      "cache_confirm": "將刪除已快取的縮圖（可自動重建），目錄與照片本身不受影響。繼續？",
+      "cache_done": "已清除 {count} 筆快取記錄，釋放 {size} MB"
     }
   }
 }

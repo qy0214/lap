@@ -823,6 +823,9 @@
                 >
                   {{ $t('settings.maintenance.prune_apply', { count: prunePending }) }}
                 </button>
+                <button class="btn btn-sm" :disabled="pruneBusy" @click="clearThumbnails">
+                  {{ $t('settings.maintenance.cache_clear') }}
+                </button>
               </div>
             </div>
             <div v-if="pruneMessage" class="text-xs text-base-content/70 mb-2">{{ pruneMessage }}</div>
@@ -967,6 +970,7 @@ import {
   cancelMultilingualImageSearchModelDownload,
   listenImageSearchModelDownloadProgress,
   pruneMissingFiles,
+  purgeThumbnailCache,
 } from '@/common/api';
 import { formatFileSize, isLinux, isMac, SCALE_VALUES, stripTrailingEllipsis } from '@/common/utils';
 import { useAppearance } from '@/composables/useAppearance';
@@ -1165,6 +1169,26 @@ async function runPrune(dryRun: boolean) {
     pruneMessage.value = dryRun
       ? t('settings.maintenance.prune_found', { count: missing, failed: pruneDryRunFailed.value })
       : t('settings.maintenance.prune_done', { count: deleted });
+  } catch (error) {
+    pruneMessage.value = String(error);
+  } finally {
+    pruneBusy.value = false;
+  }
+}
+
+async function clearThumbnails() {
+  const confirmed = await ask(t('settings.maintenance.cache_confirm'), {
+    title: t('settings.maintenance.cache_title'),
+    kind: 'warning',
+  });
+  if (!confirmed) return;
+  pruneBusy.value = true;
+  try {
+    const report = await purgeThumbnailCache();
+    pruneMessage.value = t('settings.maintenance.cache_done', {
+      count: report.cleared_rows,
+      size: Math.round((report.freed_bytes || 0) / (1024 * 1024)),
+    });
   } catch (error) {
     pruneMessage.value = String(error);
   } finally {
