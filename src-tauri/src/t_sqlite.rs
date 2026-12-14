@@ -14350,3 +14350,51 @@ pub struct PurgeThumbsReport {
     pub cleared_rows: usize,
     pub freed_bytes: u64,
 }
+
+#[cfg(test)]
+mod search_param_tests {
+    use super::*;
+
+    /// Audit item M2: user-supplied search text must travel as a bound
+    /// parameter, never as part of the SQL text.
+    #[test]
+    fn search_text_is_bound_not_interpolated() {
+        let params: QueryParams = serde_json::from_value(serde_json::json!({
+            "searchFileName": "x'; DROP TABLE afiles;--",
+            "searchFileType": 0,
+            "sortType": 0,
+            "sortOrder": 0,
+            "searchAllSubfolders": "1",
+            "searchFolder": "",
+            "startDate": 0,
+            "endDate": 0,
+            "calendarSort": 0,
+            "make": "",
+            "model": "",
+            "lensMake": "",
+            "lensModel": "",
+            "locationAdmin1": "",
+            "locationName": "",
+            "isFavorite": false,
+            "rating": 0,
+            "cullingFlag": 0,
+            "tagId": 0
+        }))
+        .expect("QueryParams from json");
+        let (_joins, conditions, bound) = AFile::build_search_query_parts(&params);
+        assert!(
+            !conditions.contains("DROP TABLE"),
+            "search text leaked into SQL: {conditions}"
+        );
+        assert!(
+            conditions.contains("LIKE ?") || conditions.contains("MATCH ?"),
+            "expected a bound placeholder, got: {conditions}"
+        );
+        // Every search predicate contributes one placeholder, so the bound value
+        // list must not be empty either.
+        assert!(
+            !bound.is_empty(),
+            "search text must be passed as a bound value"
+        );
+    }
+}

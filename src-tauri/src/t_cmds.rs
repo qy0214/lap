@@ -3530,6 +3530,16 @@ pub(crate) fn delete_file_group_with(
     let mut deleted_file_ids = Vec::with_capacity(component_files.len() + 1);
     let mut delete_errors = Vec::new();
 
+    // Audit item M1: refuse obviously dangerous targets before anything is
+    // unlinked. This is a guard, not a sandbox -- moving files to any folder the
+    // user picked stays allowed.
+    crate::t_utils::validate_destructive_target(file_path)?;
+    for component in &component_files {
+        if let Some(path) = component.file_path.as_deref() {
+            crate::t_utils::validate_destructive_target(path)?;
+        }
+    }
+
     if let Err(error) = delete(file_path) {
         if permanently {
             return Err(error);

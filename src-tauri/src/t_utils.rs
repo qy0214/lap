@@ -672,6 +672,54 @@ pub fn is_visible_or_root(entry: &walkdir::DirEntry) -> bool {
 /// generated thumbnail then looks like a new photo — the scan never converges.
 /// The default cache lives in the app data directory, but a user-chosen cache
 /// directory can point inside a library, so filter by name as well.
+/// Last-line guard before a destructive file operation (audit item M1).
+///
+/// The app deliberately lets the user move files anywhere they choose, so this
+/// is not a sandbox. It refuses the shapes that only appear when a caller passed
+/// something it should never have: an empty or relative path, an embedded NUL,
+/// a filesystem root, or a Windows system directory. Legitimate user paths under
+/// any drive or profile keep working.
+pub fn validate_destructive_target(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("refusing an empty path".to_string());
+    }
+    if path.contains('\0') {
+        return Err("refusing a path with an embedded NUL".to_string());
+    }
+    let candidate = std::path::Path::new(path);
+    if !candidate.is_absolute() {
+        return Err(format!("refusing a relative path: {path}"));
+    }
+    // \?\C:\  -> components: Prefix, RootDir, Normal(..)
+    if candidate.parent().is_none() || candidate.components().count() <= 1 {
+        return Err(format!("refusing the filesystem root: {path}"));
+    }
+
+    #[cfg(windows)]
+    {
+        let normalized = path.replace('/', "\\").to_ascii_lowercase();
+        let trimmed = normalized.trim_end_matches('\\');
+        // A drive root such as "c:" or "c:\".
+        if trimmed.len() <= 2 && trimmed.ends_with(':') {
+            return Err(format!("refusing a drive root: {path}"));
+        }
+        const PROTECTED: [&str; 5] = [
+            "c:\\windows",
+            "c:\\program files",
+            "c:\\program files (x86)",
+            "c:\\programdata",
+            "c:\\$recycle.bin",
+        ];
+        for root in PROTECTED {
+            if trimmed == root || trimmed.starts_with(&format!("{root}\\")) {
+                return Err(format!("refusing a system directory: {path}"));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn is_own_cache_directory(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -6173,5 +6221,35 @@ mod relink_comparison_tests {
         .unwrap();
         assert_eq!(result.missing, 100_002);
         assert_eq!(result.added, 2);
+    }
+}
+
+#[cfg(test)]
+mod path_guard_tests {
+    use super::validate_destructive_target;
+
+    #[test]
+    fn rejects_empty_relative_and_root_paths() {
+        assert!(validate_destructive_target("").is_err());
+        assert!(validate_destructive_target("relative/a.jpg").is_err());
+        #[cfg(windows)]
+        {
+            assert!(validate_destructive_target("C:\\").is_err());
+            assert!(validate_destructive_target("C:\\Windows\\System32").is_err());
+            assert!(validate_destructive_target("C:\\Program Files\\Lap").is_err());
+        }
+    }
+
+    #[test]
+    fn accepts_ordinary_user_paths() {
+        #[cfg(windows)]
+        {
+            assert!(validate_destructive_target("D:\\photos\\2024\\a.jpg").is_ok());
+            assert!(validate_destructive_target("C:\\Users\\Admin\\Pictures\\a.jpg").is_ok());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(validate_destructive_target("/home/user/photos/a.jpg").is_ok());
+        }
     }
 }
