@@ -30,7 +30,6 @@ use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
@@ -8864,45 +8863,6 @@ impl AThumb {
         Ok(None)
     }
 
-    fn write_thumb_cache_bytes(
-        library_id: &str,
-        album_id: i64,
-        thumb_key: &str,
-        data: &[u8],
-    ) -> Result<PathBuf, String> {
-        let _cache_access = crate::t_cache_storage::access()?;
-        let extension = Self::cache_extension(data).ok_or("Invalid thumbnail data")?;
-        let path = Self::get_thumb_cache_path_for_key(library_id, album_id, thumb_key, extension)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let temp_path = path.with_extension(format!(
-            "{}.{}.tmp",
-            process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::write(&temp_path, data).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let published = {
-            use std::os::windows::ffi::OsStrExt;
-            use windows::{core::PCWSTR, Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH}};
-            let from: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }
-                .map_err(|e| e.to_string())
-        };
-        #[cfg(not(windows))]
-        let published = fs::rename(&temp_path, &path).map_err(|e| e.to_string());
-        if let Err(error) = published { let _ = fs::remove_file(&temp_path); return Err(error); }
-        for other in Self::CACHE_EXTENSIONS.into_iter().filter(|other| *other != extension) {
-            let _ = fs::remove_file(path.with_extension(other));
-        }
-        Ok(path)
-    }
-
     fn delete_thumb_cache_for_key(
         library_id: &str,
         album_id: i64,
@@ -9607,7 +9567,7 @@ impl AThumb {
             return Self::fetch_for_library(file_id, library_id);
         }
         let source_version = Self::failure_version(file_id, file_path, thumbnail_size, orientation, prefer_embedded_raw_thumbnail);
-        let mut athumb = match Self::new_for_library(
+        let athumb = match Self::new_for_library(
             file_id,
             file_path,
             file_type,
@@ -9648,13 +9608,11 @@ impl AThumb {
             if let Ok(mut failures) = REFRESH_FAILURES.get_or_init(|| Mutex::new(HashMap::new())).lock() {
                 failures.remove(&refresh_failure_key("thumbnail", file_id));
             }
-            if let (Some(data), Some(key)) = (athumb.thumb_data.as_ref(), athumb.thumb_key.as_ref())
-            {
-                let album_id = Self::get_file_album_id(file_id)?
-                    .ok_or_else(|| format!("Album not found for thumbnail file: {}", file_id))?;
-                Self::write_thumb_cache_bytes(library_id, album_id, key, data)?;
-                athumb.thumb_data = None;
-            }
+            // Pixels now go straight to the sharded store via insert()
+            // (thumbstore::put with an inline-BLOB fallback), so the legacy
+            // per-file disk cache is no longer written. Existing files stay
+            // readable through the hydrate fallback and migrate naturally as
+            // thumbnails regenerate.
         }
 
         athumb.insert()?;

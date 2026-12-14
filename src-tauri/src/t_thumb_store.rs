@@ -39,6 +39,13 @@ pub const SHARDS: usize = 32;
 pub const DEFAULT_SHARD_BUDGET: i64 = 96 * 1024 * 1024;
 
 fn store_root() -> Result<PathBuf, String> {
+    // The sharded store is the primary pixel storage, so it follows the
+    // user's thumbnail-cache location setting (Settings → Storage) instead
+    // of being pinned next to the app data. Falls back to the app cache dir
+    // when the configured location is unreachable.
+    if let Ok(custom) = crate::t_cache_storage::root() {
+        return Ok(custom.join("thumbstore"));
+    }
     t_config_cache_dir().map(|dir| dir.join("thumbstore"))
 }
 
