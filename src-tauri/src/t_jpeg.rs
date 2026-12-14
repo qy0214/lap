@@ -159,4 +159,26 @@ mod robustness_tests {
         let _ = encode_rgb8(&RgbImage::new(0, 0), 80);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A real (valid) JPEG cut at several offsets: the decoder may legally return
+    /// a partial image or an error, but it must never panic or abort.
+    #[test]
+    fn truncated_valid_jpeg_is_handled() {
+        let dir = std::env::temp_dir().join(format!("lap-jpeg-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Build a valid 64x64 JPEG through our own encoder first.
+        let mut img = RgbImage::new(64, 64);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x * 4) as u8, (y * 4) as u8, ((x + y) * 2) as u8]);
+        }
+        let valid = encode_rgb8(&img, 85).expect("encode a valid jpeg");
+        assert!(valid.len() > 100, "encoded jpeg too small: {}", valid.len());
+        for (index, fraction) in [0.25f32, 0.5, 0.75, 0.95].iter().enumerate() {
+            let cut = ((valid.len() as f32) * fraction) as usize;
+            let path = dir.join(format!("trunc-{index}.jpg"));
+            std::fs::write(&path, &valid[..cut]).unwrap();
+            let _ = decode_rgb8_scaled(path.to_str().unwrap(), 512, 512);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
