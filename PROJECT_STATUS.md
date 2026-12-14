@@ -1,0 +1,138 @@
+# 项目进度与工作记忆（LAP Performance Experiment 分支）
+
+> 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
+> 最近更新：2026-12-15 00:15（HEAD `64d881d8`，版本号 0.0.4，**未推送、未发布 0.0.4 包**；今晚新增入库写库点查询化）
+
+## 1. 分支定位
+
+- 仓库：`C:\Users\Admin\Desktop\lap-dev`，remote `origin = https://github.com/qy0214/lap.git`（fork），分支 `main`。
+- 上游：`julyx10/lap`（只读，不要往上游推任何东西）。
+- Windows-only 实验分支；**不签名**；不打包则已，一旦打包只出 MSI + 免安装绿色包。
+- 更新入口两条通道：**性能实验版（手动下载 + 打开发布页）** 与 **上游正式版（自动更新）**。
+- 版本号迭代原则（用户明确要求）：**问题没全部解决前不迭代、不推送、不发布**。
+
+## 2. 当前状态（一句话）
+
+性能与稳定性修复、两轮审计的 Critical/High 全部落地并实测；12-14 晚完成了入库慢的根因归因（catalog 写库路径），已落地探针、嵌入线程降级、点查询化三刀中的前两刀；还剩长期项（`t_sqlite.rs` 拆分、生产 `unwrap` 清理、FFI 真实语料、XMP 延后）。
+
+## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
+
+**实测现象**：真库导入 catalog 写库仅 12.6~17.8 张/秒，缩略图与写库 1:1 同步（缩略图流水线空转等上游），是导入速度的唯瓶颈。
+
+**归因链（全部实测）**：
+1. **CLIP 嵌入抢占 CPU**：`ai_intra_threads()` 原默认 `cores/2`（20 线程机 = 8 线程），后台补索引吃掉 ~8 核 → 降为 `cores/4`（`LAP_AI_THREADS` 可调 1..=32）→ 写库 12.6 → **17.8 张/秒（+41%）**，CPU 17.7 → 8.5 核（`4d7cff31`）；
+2. **catalog 写库每张 2 次全量重查询**：`fetch`（存在性判断）和 `readback`（插入后回读）各自都是 50+ 列 SELECT + 4 个 LEFT JOIN ——而 fetch 只为了判断存在，readback 只为了拿行 id；
+3. 复合索引已存在（迁移 9 的 `idx_afiles_folder_name_nocase (folder_id, name COLLATE NOCASE)`），问题不在索引在查询重量；
+4. thumbstore（缩略图缓存）是 `blake3` 分片哈希库（32 片），与目录库无关——写库路径不碰它。
+
+**已落地的刀**（`df1bae30`，470/0 验证）：
+- 存在性检查改点查询（`(folder_id, name)` 索引），只有记录真的存在（重扫路径需要读字段）才走全量 fetch —— 新文件（首次导入热路径）完全跳过；
+- readback 消除：用同一索引的点查询拿行 id，struct 自带全部存储列；output-only 列（album_visible/has_thumbnail/has_embedding）与新鲜行的读出值一致；XMP 侧车真正变更时仍全量重读。
+- **探针体系**（`a3ec72b8`）：`t_scan_timing.rs` 记录 catalog 子步骤（fetch/fs_meta/construct_insert/xmp/readback）原子累加，日志 `%LOCALAPPDATA%\com.julyx10.lap\scan-timing.log`（本地时间戳）。
+
+**待验**：重建 0.0.4 后重测导入，预期 catalog 从 17.8 → 30+ 张/秒（省 ~4ms/张重查询 + 嵌入已降核）。
+
+**下一刀（③，中风险，明天）**：XMP 侧车导入（~5ms/张）复用嵌入队列模式延后到后台。
+
+## 3. 已落地并验证的修复
+
+| 主题 | 提交 | 验证数据 |
+|---|---|---|
+| 深翻页改延迟连接（内层只取 id + 去连接） | `4e35ccee` | 真库 406k 行：`OFFSET 300000` 3274 ms → **15.4 ms**；`OFFSET 405000` 4324 → 19.2 ms；行序一致 |
+| 排序复合索引迁移（(sort_key,id) × 8） | `4e35ccee` | 名字排序 `OFFSET 300000` 401 → **37 ms** |
+| 扫描/导入不再整段持有相册锁 | `623ae2f6` | 锁只包"判定"，解码/模型加载在锁外 |
+| 并发上限（同步任务准入许可） | `f1bce132` | 线程数 584 → **83**（采样） |
+| 崩溃日志（panic hook → crash.log + backtrace） | `f1bce132` | 抓到一次真实 panic（ndarray 广播），修复见下 |
+| 图像搜索批处理广播 panic 修复 | `bdc77e23` | 添加图片库必崩 → 修复；2 个单元测试锁住 |
+| 目录库瘦身：缩略图移出目录库到分片库 | `5e6248a4` `f24d2ffc` | 目录库 1.74 GB（95% 空页）→ 启动迁移 + VACUUM |
+| 缩略图分片库连接池 + busy_timeout | `33fdad84` | 并发写不再 SQLITE_BUSY；不再每写入开连接/全表聚合 |
+| 缓存键改内容指纹（size+mtime） | `5ca596fa` | 重建库/移动后仍命中；删除图片同步清缓存 |
+| 清空缩略图缓存不碰目录库 | `5e6248a4` `1002f1aa` | 设置 → 关于 → 维护里有按钮 |
+| 扫描器硬排除 `lap-thumbnail-cache` | `5e6248a4` | 堵死"缓存被当照片扫描"的循环 |
+| 失效行清理（含 50% 硬护栏） | `6f88bb2b` `991f6437` | 设置 → 关于 → 清理失效记录（先检查再确认） |
+| 文件夹 id 缓存（每扫描一次而非每文件） | `443be5f0` | 15 万次 → 几十次查询 |
+| `count_folder` 5 秒 TTL 缓存 | `fdb26d7a` | 对话框打开从 1.5 s → 命中缓存 |
+| 更新通道状态随切换重置 + 去重按钮 | `de97694d` `0a8349ec` | 切到实验通道不再显示上游 0.4.1；两个重复按钮消失 |
+| FTS5 trigram 搜索索引（迁移 29） | `878dfeb4` | ≥3 字符走 `MATCH`；迁移 30 把 UPDATE 触发器收敛到 7 个可搜列 |
+| 3 个既有失败测试修掉 | `bf92fe11` | 全量 468+ 测试 **0 失败** |
+| release `panic=unwind` | `bf92fe11` | 命令/线程 panic 不再让进程消失（体积 53.4 → 74.1 MB） |
+| 启动迁移/维护拿独占写锁 | `d528b20d` | 最多等 10 s，忙则本次跳过并打日志 |
+| 路径安全校验 | `bf66fa67` `56a59d3f` | 删除/重命名/移动（源 + 目标）都过 `validate_destructive_target` |
+| SQL 参数化测试 | `bf66fa67` | 恶意搜索串进 SQL 只留 `?` 占位符 |
+| 更新逻辑前端测试 | `b466063a` | `updateVersion.ts` + 3 个 `node --test` 用例 |
+| FFI 畸形输入回归 | `c416da91` `e83a7359` `c679b9de` | jpeg / heif / libraw 各一组；含真实 JPEG 截断 25/50/75/95% |
+| 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 177 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
+| **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
+| `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
+
+## 4. 关键实测数字（可复现）
+
+测量脚本都在 `.verify/`（该目录被 gitignore，但脚本可复建）：
+
+| 测量 | 脚本 | 关键结果 |
+|---|---|---|
+| 深翻页 vs 键集 | `.verify/db_timing2.py` | OFFSET 300k = 1841 ms；键集 = 1.5 ms |
+| 延迟连接改写 | `.verify/db_deferred_probe.py` | 3274 ms → 15.4 ms（405k 行） |
+| 全库遍历下限 | `.verify/scan_floor.py` | 3,108 目录 / 146,055 文件 / 201.7 GB：**1.5 秒** |
+| 缩略图与坐标 | `.verify/import_cost.py` | 缩略图 14.6 ms/张；DB 写入 52.8 万行/秒 |
+| 缩略图档位体积 | `.verify/tier_sizes.py` | 512 档：JPEG 26.4 KB / WebP 15.4 KB；320 档 12.4 KB |
+| 原图直显成本 | `.verify/display_originals_cost.py` | 一屏 40 格：原图 1858 ms / 1.1 GB；缓存命中 19 ms |
+| 人脸准确率 | `.verify/compare_eval.py` | 见 `FACE_ACCURACY.md` |
+| 扫描吞吐采样 | `.verify/scan_progress.py` | 采样时 26.7 张/秒、9.8 核、78% 已有 embeds（定位到 CLIP） |
+
+## 5. 已知待办（按优先级）
+
+1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
+2. **XMP 延后（刀③）**：`import_scanned_xmp`（~5ms/张）复用 `t_embed_queue` 模式移到后台。
+3. **M6 继续拆 `t_sqlite.rs`**（当前 588 KB）：下一步把 `prune_missing_files*` / `migrate_thumbs_to_store` / `purge_thumbnail_cache` / `vacuum_catalog` 这组维护函数搬到独立模块。
+4. **N6 清理**：基线 177 处生产 `unwrap/expect`，逐步清理（`t_utils` 31、`embedded` 22、`t_face` 19、`t_sqlite` 18 最多）。
+5. **M3 更真实语料**：heif / libraw 需要真实 HEIC / RAW 样本（本机暂无）。
+6. **CUDA 真机验收**：需装 1.1 GB 加速包；已知 GPU 探测在本机从未超过 20% 提速门槛。
+
+## 6. 构建 / 测试 / 打包（本机命令）
+
+```powershell
+# 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
+. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
+cargo check --all-targets
+cargo test -- --test-threads=1            # 470 通过 / 0 失败 / 11 ignored
+cargo clippy --all-targets                # 140 条告警（基线）
+python ..\scripts\count_unwraps.py --check # 177 <= 177
+
+# 前端（pnpm 本机不可用，直接调用 vite）
+cd C:\Users\Admin\Desktop\lap-dev\src-vite
+& 'C:\Program Files\nodejs\node.exe' .\node_modules\vite\bin\vite.js build
+& 'C:\Program Files\nodejs\node.exe' --test tests/updateChannel.test.ts
+
+# 本地测试程序（不打包）
+cargo build --release
+powershell -File .\scripts\make_portable_windows.ps1 -Version 0.0.4 -SkipZip
+# → dist\LAP Performance Experiment 0.0.4 (portable)\Lap.exe
+
+# 正式打包（发布时）
+node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles msi
+# 注意：tauri.conf.json 的 beforeBuildCommand 是 pnpm，本机无 pnpm；
+# 先手动 vite build，再临时把 beforeBuildCommand 清空跑 msi，跑完还原。
+```
+
+## 7. 踩过的坑（重要）
+
+- **“0.0.4”目录里的 exe 可能是 0.0.3 代码**：版本号在编译时固化进 exe；目录名是打包时人工标的。改动版本号（Cargo.toml）之后**必须重新构建**，并且用 PowerShell 验证 exe 的 `VersionInfo.FileVersion`，不能信目录名/文件名。
+- **两层存储分清楚**：thumbstore（缩略图像素）是 blake3 分片哈希文件库（32 片，点查询）；目录库 afiles 是 SQLite 关系表（50 列宽表 + 4 JOIN 的 fetch 很重，存在性判断应走 `(folder_id, name)` 点查询）。
+- **`tauri.conf.json` 不能用 PowerShell `Set-Content` 写**：会加 UTF-8 BOM，Tauri 报 `expected value at line 1 column 1`，而报错发生在 `build.rs` 最后的 `tauri_build::build()`，日志尾部全是 libheif 的 cmake 输出 → 曾误判成 CMake 问题。改 JSON 用 edit 工具或 Python `json.dump`。
+- **`io.open(p,'w').write(io.open(p).read())` 会把文件清空**：`open(...,'w')` 先截断。改文件必须先读入变量再写（本会话曾因此清空 `t_sqlite.rs` 与 `t_migration.rs`，靠 `git checkout` 救回）。
+- **Windows 下 `PATH` 里没有 `pnpm`**：`tauri build` 的 `beforeBuildCommand` 会失败，需按上面第 6 节绕。
+- **`cargo` 的 cwd**：`.tools\pcargo.ps1` 会 `Set-Location src-tauri`，之后 `git add src-tauri/...` 会找不到路径 → 用 `git -C <仓库>` 或绝对路径。
+- **release 是 `panic=unwind`**（原 `abort`）：二进制 53.4 → 74.1 MB，换来"不再静默闪退"。
+- **缩略图缓存目录**：默认在 `%LOCALAPPDATA%\com.julyx10.lap\thumbstore\<library-id>\thumb-XX.db`（32 分片，每片 96 MB 预算 LRU）。**绝不能放进图库目录**，否则会被扫描器当照片。
+- **目录库**：`%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`。缩略图已不住在里面；启动时会自动迁移 + VACUUM。
+- **真库**：`D:\hegre-archives`（3,108 目录 / 146,055 文件 / 201.7 GB）；库里有 26 万陈旧行的历史问题可通过"设置 → 关于 → 清理失效记录"处理。
+- **调试子命令**：`Lap.exe ep-probe --ep cpu|cuda`、`Lap.exe bench --dir <photos> --n 300`、`Lap.exe face-eval --dir <root> --folders 40 --per-folder 5`、`Lap.exe prune-missing --album 1 [--apply]`。
+
+## 8. 相关文档
+
+- `AUDIT_REPORT.md` — 第一轮全面审计（code-review / tech-debt / testing-strategy / deploy-checklist）
+- `AUDIT_REPORT_2.md` — 第二轮复审（含对自己新代码的反向审计 N1–N7）
+- `FACE_ACCURACY.md` — 人脸准确率实测（5 点对齐 + det_10g 的收益，R50 被否决）
+- `PERFORMANCE_SCAN_FIX.md` — 卡顿修复的实测与改动清单
+- `PERFORMANCE.md` / `PERF_IMPROVEMENT_PLAN.md` / `GPU_ACCELERATION_PLAN.md` — 上游/早期性能文档
