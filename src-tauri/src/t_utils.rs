@@ -4915,6 +4915,43 @@ fn should_use_heavy_lane(
     pixel_count >= 40_000_000 || width >= 8000 || height >= 8000
 }
 
+/// Folder id per (album, parent path) seen during a scan.
+///
+/// `index_single_file` runs once per file, and every call used to hit the catalog
+/// to resolve the same handful of parent folders (one lookup/insert per file).
+/// A scan of 150k files therefore issued 150k folder round-trips that always
+/// returned the same few dozen ids.
+static FOLDER_ID_CACHE: Lazy<Mutex<std::collections::HashMap<(i64, String), i64>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn cached_folder_id(album_id: i64, parent_path: &str) -> Option<i64> {
+    let key = (album_id, parent_path.to_string());
+    if let Some(id) = FOLDER_ID_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).copied())
+    {
+        return Some(id);
+    }
+    let folder = crate::t_sqlite::AFolder::add_to_db(album_id, parent_path).ok()?;
+    let id = folder.id?;
+    if let Ok(mut cache) = FOLDER_ID_CACHE.lock() {
+        // Bounded: a library can legitimately have thousands of folders.
+        if cache.len() > 8192 {
+            cache.clear();
+        }
+        cache.insert(key, id);
+    }
+    Some(id)
+}
+
+/// Forget a cached folder id (used when the row it pointed at disappeared).
+fn forget_folder_id(album_id: i64, parent_path: &str) {
+    if let Ok(mut cache) = FOLDER_ID_CACHE.lock() {
+        cache.remove(&(album_id, parent_path.to_string()));
+    }
+}
+
 fn index_single_file(
     album_path: &str,
     album_id: i64,
@@ -4932,11 +4969,23 @@ fn index_single_file(
             .to_string_lossy()
             .to_string();
 
-        if let Ok(folder) = crate::t_sqlite::AFolder::add_to_db(album_id, &parent_path) {
-            if let Some(folder_id) = folder.id {
-                if let Ok((file, _)) =
-                    crate::t_sqlite::AFile::add_to_db(folder_id, path_str, ftype, last_scan_time)
-                {
+        if let Some(folder_id) = cached_folder_id(album_id, &parent_path) {
+                let added = crate::t_sqlite::AFile::add_to_db(folder_id, path_str, ftype, last_scan_time);
+                // A stale cached folder id (folder deleted between scans) shows up
+                // as a foreign-key failure; drop the cache entry and retry once.
+                let added = match added {
+                    Err(_) => {
+                        forget_folder_id(album_id, &parent_path);
+                        match cached_folder_id(album_id, &parent_path) {
+                            Some(fresh_id) => {
+                                crate::t_sqlite::AFile::add_to_db(fresh_id, path_str, ftype, last_scan_time)
+                            }
+                            None => Err("folder unavailable".to_string()),
+                        }
+                    }
+                    ok => ok,
+                };
+                if let Ok((file, _)) = added {
                     if dimensions_excluded(ftype, file.width.unwrap_or(0), file.height.unwrap_or(0), small_image_filter) {
                         return Some(FileIndexOutcome { excluded: true, task: None,
                             processed_immediately: false, search_ready_immediately: false });
@@ -4998,7 +5047,6 @@ fn index_single_file(
             } else {
                 eprintln!("Indexed folder has no id, skipping file: {}", parent_path);
             }
-        }
         None
     }));
 
