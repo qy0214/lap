@@ -107,6 +107,18 @@ where
         embedding_bytes.take();
     }
 
+    // Guardrail: the K-NN graph below is O(N^2). With 200k faces that is ~4e10
+    // 512-dim comparisons times 20 iterations - it can never finish, and from the
+    // user's side the app simply looks frozen. Above this limit we refuse with a
+    // clear error instead of silently burning hours of CPU.
+    const MAX_CLUSTER_FACES: usize = 60_000;
+    if n > MAX_CLUSTER_FACES {
+        return Err(format!(
+            "too many faces to cluster at once ({n} faces, limit {MAX_CLUSTER_FACES}); \
+             cluster in smaller batches"
+        ));
+    }
+
     // 4. Build K-NN Graph with early Top-K pruning
     //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
     let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
