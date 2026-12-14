@@ -5226,6 +5226,22 @@ pub async fn cancel_multilingual_image_search_model_download(
     t_ai::cancel_multilingual_text_model_download(app_handle).await
 }
 
+/// Report or drop catalog rows whose file no longer exists on disk.
+///
+/// `dry_run` (default) only reports; the UI shows the numbers and lets the user
+/// decide, because removing rows is irreversible.
+#[tauri::command]
+pub async fn prune_missing_files(
+    album_id: i64,
+    dry_run: Option<bool>,
+) -> Result<t_sqlite::PruneReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        AFile::prune_missing_files(album_id, dry_run.unwrap_or(true))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// generate embedding for a file
 #[tauri::command]
 pub async fn generate_embedding(

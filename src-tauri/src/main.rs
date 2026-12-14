@@ -169,6 +169,47 @@ async fn main() {
         std::process::exit(code);
     }
 
+    // Catalog maintenance: report or drop rows whose file is gone.
+    //   lap prune-missing --album 1 [--apply]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(|a| a.as_str()) == Some("prune-missing") {
+            attach_bench_console();
+            let mut album_id: i64 = 1;
+            let mut apply = false;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--album" => {
+                        index += 1;
+                        album_id = args
+                            .get(index)
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(1);
+                    }
+                    "--apply" => apply = true,
+                    other => {
+                        bench_eprintln(&format!(
+                            "unknown argument {other}\nUsage: lap prune-missing --album <id> [--apply]"
+                        ));
+                        std::process::exit(2);
+                    }
+                }
+                index += 1;
+            }
+            match t_sqlite::AFile::prune_missing_files(album_id, !apply) {
+                Ok(report) => {
+                    bench_println(&serde_json::to_string_pretty(&report).unwrap_or_default());
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    bench_eprintln(&format!("prune failed: {error}"));
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
     // Identity-separability evaluation on a labelled library:
     //   lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--out report.json]
     if let Some(parsed) = t_face::eval::parse_cli(&std::env::args().collect::<Vec<_>>()) {
@@ -626,6 +667,7 @@ async fn main() {
             t_cmds::download_multilingual_image_search_model,
             t_cmds::cancel_multilingual_image_search_model_download,
             t_cmds::generate_embedding,
+            t_cmds::prune_missing_files,
             t_cmds::search_similar_images,
             // person (face recognition)
             t_cmds::index_faces,

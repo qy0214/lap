@@ -8212,6 +8212,81 @@ impl AFile {
         Ok("Embedding generated and saved".to_string())
     }
 
+    /// Drop catalog rows whose file no longer exists on disk.
+    /// A library that has been moved/renamed outside the app accumulates rows
+    /// that no longer have a file (the live catalog held 406,208 rows for
+    /// 146,055 files), which inflates the database and slows every scan and
+    /// list query. `dry_run` only reports what would be removed.
+    pub fn prune_missing_files(album_id: i64, dry_run: bool) -> Result<PruneReport, String> {
+        let album = Album::get_album_by_id(album_id).map_err(|e| e.to_string())?;
+        if !std::path::Path::new(&album.path).is_dir() {
+            return Err(format!(
+                "album root is not accessible, refusing to prune: {}",
+                album.path
+            ));
+        }
+
+        let conn = open_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.id, a.name, f.path
+                 FROM afiles a JOIN afolders f ON a.folder_id = f.id
+                 WHERE f.album_id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map(params![album_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+
+        let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for entry in walkdir::WalkDir::new(&album.path)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if entry.file_type().is_file() {
+                existing.insert(entry.path().to_string_lossy().to_lowercase());
+            }
+        }
+
+        let mut stale: Vec<i64> = Vec::new();
+        for (id, name, folder_path) in &rows {
+            let full = std::path::Path::new(folder_path)
+                .join(name)
+                .to_string_lossy()
+                .to_lowercase();
+            if !existing.contains(&full) {
+                stale.push(*id);
+            }
+        }
+
+        let mut deleted = 0usize;
+        if !dry_run && !stale.is_empty() {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            for chunk in stale.chunks(500) {
+                for id in chunk {
+                    tx.execute("DELETE FROM afiles WHERE id = ?1", params![id])
+                        .map_err(|e| format!("failed deleting file row {id}: {e}"))?;
+                    deleted += 1;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+
+        Ok(PruneReport {
+            album_id,
+            catalog_rows: rows.len(),
+            disk_files: existing.len(),
+            missing: stale.len(),
+            deleted,
+            dry_run,
+        })
+    }
+
     /// Update embedding for a file
     pub fn update_embedding(file_id: i64, embedding: Vec<f32>) -> Result<usize, String> {
         // Convert Vec<f32> to Vec<u8>
@@ -14014,4 +14089,15 @@ mod directory_scan_tests {
             assert_eq!(conn.query_row("SELECT updated_at FROM folder_scan_state WHERE folder_id=?1 AND scanner=?2", params![id, FolderScanState::DIRECTORY_CONTENTS], |row| row.get::<_,i64>(0)).unwrap(), updated);
         }
     }
+}
+
+/// Result of [`AFile::prune_missing_files`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PruneReport {
+    pub album_id: i64,
+    pub catalog_rows: usize,
+    pub disk_files: usize,
+    pub missing: usize,
+    pub deleted: usize,
+    pub dry_run: bool,
 }
