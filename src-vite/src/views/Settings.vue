@@ -809,6 +809,23 @@
         </div>
         <!-- About Tab -->
         <div v-else-if="config.settings.tabIndex === SETTINGS_TAB.ABOUT" class="py-2">
+            <div class="ui-section-row min-h-9 gap-4 py-1 mb-2">
+              <div class="min-w-0 ui-section-label">{{ $t('settings.maintenance.prune_title') }}</div>
+              <div class="shrink-0 flex items-center gap-2">
+                <button class="btn btn-sm" :disabled="pruneBusy" @click="runPrune(true)">
+                  {{ $t('settings.maintenance.prune_check') }}
+                </button>
+                <button
+                  v-if="prunePending > 0"
+                  class="btn btn-sm btn-warning"
+                  :disabled="pruneBusy"
+                  @click="applyPrune"
+                >
+                  {{ $t('settings.maintenance.prune_apply', { count: prunePending }) }}
+                </button>
+              </div>
+            </div>
+            <div v-if="pruneMessage" class="text-xs text-base-content/70 mb-2">{{ pruneMessage }}</div>
             <SettingsAbout />
         </div>
 
@@ -949,6 +966,7 @@ import {
   downloadMultilingualImageSearchModel,
   cancelMultilingualImageSearchModelDownload,
   listenImageSearchModelDownloadProgress,
+  pruneMissingFiles,
 } from '@/common/api';
 import { formatFileSize, isLinux, isMac, SCALE_VALUES, stripTrailingEllipsis } from '@/common/utils';
 import { useAppearance } from '@/composables/useAppearance';
@@ -1127,6 +1145,41 @@ const pendingDbStorageDir = ref('');
 const showResetDbStorageDialog = ref(false);
 const showBackupDialog = ref(false);
 const showStatusBarFieldsDialog = ref(false);
+
+// Maintenance: report catalog rows whose file is gone, then remove them when the
+// user confirms. A library that was reorganised outside the app can carry a huge
+// number of dead rows, which slows every scan and list query.
+const pruneBusy = ref(false);
+const prunePending = ref(0);
+const pruneMessage = ref('');
+const pruneDryRunFailed = ref(0);
+
+async function runPrune(dryRun: boolean) {
+  pruneBusy.value = true;
+  try {
+    const reports = await pruneMissingFiles(dryRun);
+    const missing = reports.reduce((sum, r) => sum + (r.missing || 0), 0);
+    const deleted = reports.reduce((sum, r) => sum + (r.deleted || 0), 0);
+    pruneDryRunFailed.value = reports.filter((r) => r.error).length;
+    prunePending.value = dryRun ? missing : 0;
+    pruneMessage.value = dryRun
+      ? t('settings.maintenance.prune_found', { count: missing, failed: pruneDryRunFailed.value })
+      : t('settings.maintenance.prune_done', { count: deleted });
+  } catch (error) {
+    pruneMessage.value = String(error);
+  } finally {
+    pruneBusy.value = false;
+  }
+}
+
+async function applyPrune() {
+  const confirmed = await ask(t('settings.maintenance.prune_confirm', { count: prunePending.value }), {
+    title: t('settings.maintenance.prune_title'),
+    kind: 'warning',
+  });
+  if (!confirmed) return;
+  await runPrune(false);
+}
 const showRestoreDialog = ref(false);
 const isDownloadingMultilingualModel = ref(false);
 const isCancelingMultilingualModelDownload = ref(false);

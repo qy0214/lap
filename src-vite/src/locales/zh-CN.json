@@ -1868,7 +1868,8 @@
       "cuda_pack_downloading": "正在从 NVIDIA 下载约 {size} MB...",
       "cuda_pack_installed": "已安装：CUDA {cuda} / cuDNN {cudnn}（{size} MB）",
       "cuda_pack_done": "CUDA 加速包安装完成",
-      "cuda_pack_failed": "CUDA 加速包安装失败",      "accel_effective_cpu": "上次运行：CPU，{workers} 个工作线程",
+      "cuda_pack_failed": "CUDA 加速包安装失败",
+      "accel_effective_cpu": "上次运行：CPU，{workers} 个工作线程",
       "accel_effective_gpu": "上次运行：DirectML 设备 {device}，{workers} 个工作线程",
       "cluster_threshold_options": [
         "极高 (严格)",
@@ -1921,6 +1922,14 @@
         "failed_check": "检查更新失败",
         "failed_install": "安装更新失败"
       }
+    },
+    "maintenance": {
+      "prune_title": "清理失效记录",
+      "prune_check": "检查",
+      "prune_apply": "删除 {count} 条",
+      "prune_found": "发现 {count} 条失效记录（{failed} 个相册无法访问）",
+      "prune_done": "已删除 {count} 条失效记录",
+      "prune_confirm": "将永久删除 {count} 条目录记录（对应文件已不在磁盘上）。继续？"
     }
   }
 }

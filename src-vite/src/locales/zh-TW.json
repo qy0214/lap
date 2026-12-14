@@ -1868,7 +1868,8 @@
       "cuda_pack_downloading": "正在從 NVIDIA 下載約 {size} MB...",
       "cuda_pack_installed": "已安裝：CUDA {cuda} / cuDNN {cudnn}（{size} MB）",
       "cuda_pack_done": "CUDA 加速包安裝完成",
-      "cuda_pack_failed": "CUDA 加速包安裝失敗",      "accel_effective_cpu": "上次執行：CPU，{workers} 個工作執行緒",
+      "cuda_pack_failed": "CUDA 加速包安裝失敗",
+      "accel_effective_cpu": "上次執行：CPU，{workers} 個工作執行緒",
       "accel_effective_gpu": "上次執行：DirectML 裝置 {device}，{workers} 個工作執行緒",
       "cluster_threshold_options": [
         "非常高（嚴格）",
@@ -1921,6 +1922,14 @@
         "failed_check": "無法檢查更新",
         "failed_install": "無法安裝更新"
       }
+    },
+    "maintenance": {
+      "prune_title": "清理失效記錄",
+      "prune_check": "檢查",
+      "prune_apply": "刪除 {count} 筆",
+      "prune_found": "發現 {count} 筆失效記錄（{failed} 個相簿無法存取）",
+      "prune_done": "已刪除 {count} 筆失效記錄",
+      "prune_confirm": "將永久刪除 {count} 筆目錄記錄（對應檔案已不在磁碟上）。繼續？"
     }
   }
 }

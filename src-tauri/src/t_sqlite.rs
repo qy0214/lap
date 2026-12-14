@@ -8212,6 +8212,29 @@ impl AFile {
         Ok("Embedding generated and saved".to_string())
     }
 
+    /// Prune every album in the current library, reporting per-album counts.
+    pub fn prune_missing_files_all(dry_run: bool) -> Result<Vec<PruneReport>, String> {
+        let albums = Album::get_all_albums()?;
+        let mut reports = Vec::with_capacity(albums.len());
+        for album in albums {
+            let Some(album_id) = album.id else { continue };
+            match Self::prune_missing_files(album_id, dry_run) {
+                Ok(report) => reports.push(report),
+                // An album on a disconnected drive must not stop the others.
+                Err(error) => reports.push(PruneReport {
+                    album_id,
+                    catalog_rows: 0,
+                    disk_files: 0,
+                    missing: 0,
+                    deleted: 0,
+                    dry_run,
+                    error: Some(error),
+                }),
+            }
+        }
+        Ok(reports)
+    }
+
     /// Drop catalog rows whose file no longer exists on disk.
     /// A library that has been moved/renamed outside the app accumulates rows
     /// that no longer have a file (the live catalog held 406,208 rows for
@@ -8284,6 +8307,7 @@ impl AFile {
             missing: stale.len(),
             deleted,
             dry_run,
+            error: None,
         })
     }
 
@@ -14100,4 +14124,5 @@ pub struct PruneReport {
     pub missing: usize,
     pub deleted: usize,
     pub dry_run: bool,
+    pub error: Option<String>,
 }

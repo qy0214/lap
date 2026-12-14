@@ -5232,11 +5232,10 @@ pub async fn cancel_multilingual_image_search_model_download(
 /// decide, because removing rows is irreversible.
 #[tauri::command]
 pub async fn prune_missing_files(
-    album_id: i64,
     dry_run: Option<bool>,
-) -> Result<t_sqlite::PruneReport, String> {
+) -> Result<Vec<t_sqlite::PruneReport>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        AFile::prune_missing_files(album_id, dry_run.unwrap_or(true))
+        AFile::prune_missing_files_all(dry_run.unwrap_or(true))
     })
     .await
     .map_err(|e| e.to_string())?

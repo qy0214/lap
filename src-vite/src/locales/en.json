@@ -1871,7 +1871,8 @@
       "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
       "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
       "cuda_pack_done": "CUDA accelerator pack installed",
-      "cuda_pack_failed": "Could not install the CUDA accelerator pack",      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
       "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
       "cluster_threshold_options": [
         "Very High (Strict)",
@@ -1924,6 +1925,14 @@
         "failed_check": "Failed to check for updates",
         "failed_install": "Failed to install update"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?"
     }
   }
 }
