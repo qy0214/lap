@@ -13,7 +13,7 @@
 
 ## 2. 当前状态（一句话）
 
-性能与稳定性修复、两轮审计的 Critical/High 全部落地并实测；入库慢的根因归因已完成，**三刀全部落地**（探针体系、嵌入线程降级、点查询化、XMP 延后——实测 12.6 → 28.5 张/秒，2.26x）；还剩长期项（`t_sqlite.rs` 拆分、生产 `unwrap` 清理、FFI 真实语料）。
+性能与稳定性修复、两轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；还剩长期项（`t_sqlite.rs` 拆分、生产 `unwrap` 清理、FFI 真实语料）。
 
 ## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
 
@@ -118,6 +118,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 ## 7. 踩过的坑（重要）
 
 - **“0.0.4”目录里的 exe 可能是 0.0.3 代码**：版本号在编译时固化进 exe；目录名是打包时人工标的。改动版本号（Cargo.toml）之后**必须重新构建**，并且用 PowerShell 验证 exe 的 `VersionInfo.FileVersion`，不能信目录名/文件名。
+- **缩略图三层存储（12-15 定稿）**：读取链 athumbs 内联 BLOB（老版本）→ thumbstore 分片库（32 个 SQLite，blake3 分片）→ 磁盘 jpg（hash 命名碎片）。**曾误判主从关系**：实际上生成路径只写磁盘 jpg（物化后置 None，绕过了 insert 的 store 写入），thumbstore 长期为空——磁盘 jpg 就是主存储。`f77ee4b9` 已把写入切到 thumbstore（store_root 跟随 thumbnail_cache_dir 设置），读取链不变（旧 jpg 渐进迁移，无需搬家）；磁盘层的写路径已删，读/删/清保留为 legacy 兼容。
 - **两层存储分清楚**：thumbstore（缩略图像素）是 blake3 分片哈希文件库（32 片，点查询）；目录库 afiles 是 SQLite 关系表（50 列宽表 + 4 JOIN 的 fetch 很重，存在性判断应走 `(folder_id, name)` 点查询）。
 - **`tauri.conf.json` 不能用 PowerShell `Set-Content` 写**：会加 UTF-8 BOM，Tauri 报 `expected value at line 1 column 1`，而报错发生在 `build.rs` 最后的 `tauri_build::build()`，日志尾部全是 libheif 的 cmake 输出 → 曾误判成 CMake 问题。改 JSON 用 edit 工具或 Python `json.dump`。
 - **`io.open(p,'w').write(io.open(p).read())` 会把文件清空**：`open(...,'w')` 先截断。改文件必须先读入变量再写（本会话曾因此清空 `t_sqlite.rs` 与 `t_migration.rs`，靠 `git checkout` 救回）。
