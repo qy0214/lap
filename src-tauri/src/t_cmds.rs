@@ -2113,6 +2113,8 @@ pub async fn batch_rename_files(
 /// rename a file
 #[tauri::command]
 pub fn rename_file(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
+    // Audit item N4: destructive targets go through the same guard.
+    t_utils::validate_destructive_target(file_path)?;
     let sidecar_rename_plan = build_apple_sidecar_rename_plan(file_id, file_path, new_name)?;
     if !preflight_rename_plan(file_path, new_name, &sidecar_rename_plan) {
         return Ok(None);
@@ -2187,6 +2189,8 @@ pub fn move_file(
     batch_id: Option<u64>,
     group_raw_pairs: bool,
 ) -> Result<String, String> {
+    t_utils::validate_destructive_target(file_path)?;
+    t_utils::validate_destructive_target(new_folder_path)?;
     crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
         move_file_with_cache(file_id, file_path, new_folder_id, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
     })
@@ -2333,6 +2337,8 @@ pub fn move_file_outside_library(
     batch_id: Option<u64>,
     group_raw_pairs: bool,
 ) -> Result<String, String> {
+    t_utils::validate_destructive_target(file_path)?;
+    t_utils::validate_destructive_target(new_folder_path)?;
     crate::metadata::xmp::writeback::flush_path(Path::new(file_path), group_raw_pairs)?;
     crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
         move_file_outside_library_with_cache(file_id, file_path, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
