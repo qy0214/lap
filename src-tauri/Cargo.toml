@@ -71,8 +71,10 @@ rand = "0.8"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = [
     "std",
     "ndarray",
-    "download-binaries",
-    "copy-dylibs",
+    "load-dynamic",
+    # CUDA provider binding. Harmless without the accelerator pack: the provider
+    # simply fails to register against the bundled CPU runtime.
+    "cuda",
 ] }
 ndarray = "0.16"
 tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
@@ -104,7 +106,7 @@ windows = { version = "0.61.3", default-features = false, features = ["Win32_Fou
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]
-# Loads onnxruntime at runtime instead of linking it, so the optional CUDA pack
-# can provide a GPU build. Off by default: the shipping build keeps the static
-# CPU/DirectML runtime until the switch has its own verified pass.
+# ONNX Runtime is loaded at runtime (`ort/load-dynamic`) so the optional
+# accelerator pack can supply a CUDA-capable build. Kept as a named feature for
+# callers that used to opt in; it is now always on.
 gpu-load-dynamic = ["ort/load-dynamic"]

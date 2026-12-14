@@ -63,6 +63,7 @@
     ],
     "resources": {
       "resources/models/*": "models",
+      "resources/ort/*": "ort",
       "resources/ffmpeg/*": "ffmpeg",
       "../THIRD_PARTY_NOTICES.txt": "licenses/THIRD_PARTY_NOTICES.txt"
     }

@@ -202,6 +202,7 @@ impl AiEngine {
     }
 
     fn load_session(path: &Path, model_name: &str) -> Result<Session, String> {
+        crate::t_ort::ensure()?;
         Session::builder()
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)

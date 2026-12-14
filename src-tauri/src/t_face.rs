@@ -832,6 +832,9 @@ fn build_session(
     gpu: bool,
     device_id: i32,
 ) -> Result<(Session, bool), String> {
+    // ORT is loaded dynamically; make sure the library is mapped before any
+    // session (or execution provider) is created.
+    crate::t_ort::ensure()?;
     #[cfg(windows)]
     if gpu {
         let result = Session::builder()
@@ -869,6 +872,40 @@ fn build_session(
     Ok((session, false))
 }
 
+/// Build a session that prefers the CUDA execution provider.
+///
+/// Only works when the accelerator pack installed a CUDA-capable
+/// `onnxruntime.dll` (the bundled runtime has no CUDA provider); the caller gets
+/// a descriptive error instead of a silent CPU fallback so the probe can decide
+/// on real numbers.
+fn build_session_cuda(
+    path: &std::path::Path,
+    intra_threads: usize,
+    device_id: i32,
+) -> Result<Session, String> {
+    let lib = crate::t_ort::ensure()?;
+    if !lib.from_pack {
+        return Err(format!(
+            "CUDA provider needs the accelerator pack; the loaded runtime is the bundled CPU build ({})",
+            lib.path.display()
+        ));
+    }
+    Session::builder()
+        .map_err(|e| e.to_string())?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| e.to_string())?
+        .with_intra_threads(intra_threads)
+        .map_err(|e| e.to_string())?
+        .with_execution_providers([
+            ort::execution_providers::CUDAExecutionProvider::default()
+                .with_device_id(device_id)
+                .build(),
+        ])
+        .map_err(|e| e.to_string())?
+        .commit_from_file(path)
+        .map_err(|e| format!("Failed to load model with CUDA: {e}"))
+}
+
 /// Build a session for a specific provider and run one real inference (M1).
 ///
 /// Used by the `ep-probe` child process: success means the provider can really
@@ -884,14 +921,16 @@ pub(crate) fn probe_provider(
     if !det.exists() {
         return Err(format!("detection model missing: {}", det.display()));
     }
-    if ep == EpKind::Cuda {
-        // The shipped binary links the CPU/DirectML ONNX Runtime. CUDA needs the
-        // GPU runtime from the accelerator pack (CUDA 12.4 + cuDNN 9).
-        return Err("CUDA provider is not available in this build".to_string());
-    }
-    let gpu = ep != EpKind::Cpu;
-    let (mut session, registered) = build_session(&det, 4, gpu, device)?;
-    if gpu && !registered {
+    let (mut session, registered) = match ep {
+        EpKind::Cpu => build_session(&det, 4, false, device)?,
+        // DirectML reports registration success even when it silently runs on
+        // CPU, hence the extra `registered` check below.
+        EpKind::DirectMl => build_session(&det, 4, true, device)?,
+        // CUDA is only reachable through the accelerator pack's runtime; a
+        // missing pack yields a clear error rather than a CPU measurement.
+        EpKind::Cuda => (build_session_cuda(&det, 4, device)?, true),
+    };
+    if ep == EpKind::DirectMl && !registered {
         return Err("provider registration failed".to_string());
     }
     let array = Array::<f32, _>::zeros((1, 3, 640usize, 640usize));

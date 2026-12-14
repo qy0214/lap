@@ -26,6 +26,7 @@ mod t_drag;
 mod t_embedded_jpeg;
 mod t_ep;
 mod t_gpu_pack;
+mod t_ort;
 mod t_face;
 mod t_heif;
 mod t_http;
