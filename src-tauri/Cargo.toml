@@ -104,3 +104,7 @@ windows = { version = "0.61.3", default-features = false, features = ["Win32_Fou
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]
+# Loads onnxruntime at runtime instead of linking it, so the optional CUDA pack
+# can provide a GPU build. Off by default: the shipping build keeps the static
+# CPU/DirectML runtime until the switch has its own verified pass.
+gpu-load-dynamic = ["ort/load-dynamic"]

@@ -475,6 +475,28 @@ pub fn prepare_dll_search_path() -> Option<PathBuf> {
     None
 }
 
+/// Order in which ONNX Runtime libraries should be tried.
+///
+/// The GPU build from the pack is preferred (it is the only one that can host
+/// the CUDA provider); the CPU library shipped with the app is the fallback, so
+/// a machine without the pack keeps working. Returned as
+/// `(is_gpu, path)` pairs, most preferred first.
+pub fn ort_library_candidates(bundled: Option<&Path>) -> Vec<(bool, PathBuf)> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = bin_dir() {
+        let gpu = dir.join("onnxruntime.dll");
+        if gpu.is_file() {
+            candidates.push((true, gpu));
+        }
+    }
+    if let Some(path) = bundled {
+        if path.is_file() {
+            candidates.push((false, path.to_path_buf()));
+        }
+    }
+    candidates
+}
+
 pub fn status() -> Option<InstalledPack> {
     let root = pack_dir()?;
     let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
@@ -562,5 +584,18 @@ mod resume_tests {
         assert_eq!(resume_offset(1200, 1000), 0);
         // Unknown size: trust the file length.
         assert_eq!(resume_offset(400, 0), 400);
+    }
+}
+#[cfg(test)]
+mod ort_library_tests {
+    use super::ort_library_candidates;
+
+    #[test]
+    fn missing_paths_are_ignored() {
+        // No pack, no bundled library: nothing to load (caller must handle it).
+        assert!(ort_library_candidates(None).is_empty());
+        // A path that does not exist is never offered.
+        let bogus = std::path::Path::new("Z:/definitely/not/here/onnxruntime.dll");
+        assert!(ort_library_candidates(Some(bogus)).is_empty());
     }
 }
