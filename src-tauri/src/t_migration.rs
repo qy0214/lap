@@ -214,6 +214,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "FTS5 trigram index over the searchable text columns",
             sql: "",
         },
+        Migration {
+            version: 30,
+            description: "Only refresh the FTS index when a searchable column changes",
+            sql: "",
+        },
     ]
 }
 
@@ -363,12 +368,44 @@ fn migrate_search_index(conn: &Connection) -> Result<(), String> {
          CREATE TRIGGER IF NOT EXISTS afiles_fts_ad AFTER DELETE ON afiles BEGIN
              INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
          END;
-         CREATE TRIGGER IF NOT EXISTS afiles_fts_au AFTER UPDATE ON afiles BEGIN
+         DROP TRIGGER IF EXISTS afiles_fts_au;
+         CREATE TRIGGER IF NOT EXISTS afiles_fts_au
+         AFTER UPDATE OF name, comments, e_title, e_headline, e_artist, e_copyright, e_software ON afiles BEGIN
              INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
              INSERT INTO afiles_fts({names}) VALUES ({new_values});
          END;"
     ))
     .map_err(|e| format!("Migration 29 failed creating the search triggers: {e}"))?;
+    Ok(())
+}
+
+/// Replace the FTS update trigger with one scoped to the searchable columns.
+///
+/// The original trigger fired on every `UPDATE afiles`, so a scan touching
+/// `last_scan_time` (or a thumbnail flag) re-indexed the row's text for nothing.
+fn scope_fts_update_trigger(conn: &Connection) -> Result<(), String> {
+    let has_fts: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'afiles_fts')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !has_fts {
+        return Ok(());
+    }
+    let names = "rowid, name, comments, e_title, e_headline, e_artist, e_copyright, e_software";
+    let new_values = "new.id, new.name, new.comments, new.e_title, new.e_headline, new.e_artist, new.e_copyright, new.e_software";
+    let old_values = "old.id, old.name, old.comments, old.e_title, old.e_headline, old.e_artist, old.e_copyright, old.e_software";
+    conn.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS afiles_fts_au;
+         CREATE TRIGGER afiles_fts_au
+         AFTER UPDATE OF name, comments, e_title, e_headline, e_artist, e_copyright, e_software ON afiles BEGIN
+             INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
+             INSERT INTO afiles_fts({names}) VALUES ({new_values});
+         END;"
+    ))
+    .map_err(|e| format!("Migration 30 failed: {e}"))?;
     Ok(())
 }
 
@@ -713,6 +750,8 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 migrate_sort_indexes(conn)?;
             } else if migration.version == 29 {
                 migrate_search_index(conn)?;
+            } else if migration.version == 30 {
+                scope_fts_update_trigger(conn)?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -855,11 +894,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
     }
 
     #[test]
@@ -923,7 +962,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
     }
 
     #[test]
@@ -939,7 +978,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
     }
 
     #[test]
@@ -955,7 +994,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 30);
     }
 }
 

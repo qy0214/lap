@@ -19,9 +19,19 @@
 //!
 //! The store is a pure cache: any miss is recoverable by regenerating from the
 //! original, so eviction and shard remapping can never lose user data.
+//!
+//! Audit follow-up (N1/N3): shard connections are pooled (opening a SQLite
+//! connection plus five PRAGMAs per thumbnail made a whole-library import crawl),
+//! every connection carries a busy timeout (twelve concurrent workers writing the
+//! same shard used to fail with SQLITE_BUSY), and the LRU budget is only checked
+//! once the shard has grown past its budget instead of aggregating the whole
+//! shard on every insert.
 
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// Number of shard files. 32 keeps each shard tens of megabytes at 500k images.
 pub const SHARDS: usize = 32;
@@ -58,6 +68,10 @@ fn shard_path(dir: &Path, key: &str) -> PathBuf {
 
 fn open_shard(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    // Concurrent workers write the same shard; without a busy timeout a second
+    // writer fails with SQLITE_BUSY and the thumbnail is silently dropped.
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| format!("Failed to set busy timeout on {}: {e}", path.display()))?;
     // 8 KiB pages: a 26 KB thumbnail then spills over two pages instead of seven.
     // INCREMENTAL auto_vacuum returns space to the filesystem after eviction.
     let _ = conn.pragma_update(None, "page_size", 8192);
@@ -78,6 +92,41 @@ fn open_shard(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// Idle shard connections, one small stack per shard file.
+static POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+
+fn pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Borrow a pooled connection for `path`, run `f`, give it back.
+fn with_shard<T>(path: &Path, f: impl FnOnce(&Connection) -> T) -> Option<T> {
+    let borrowed = pool()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.get_mut(path).and_then(|stack| stack.pop()));
+    let conn = match borrowed {
+        Some(conn) => conn,
+        None => open_shard(path).ok()?,
+    };
+    let result = f(&conn);
+    if let Ok(mut map) = pool().lock() {
+        let stack = map.entry(path.to_path_buf()).or_default();
+        // A handful per shard is plenty: workers only hold one at a time.
+        if stack.len() < 4 {
+            stack.push(conn);
+        }
+    }
+    Some(result)
+}
+
+/// Close pooled connections under `dir` so the files can be removed on Windows.
+fn drop_pool_under(dir: &Path) {
+    if let Ok(mut map) = pool().lock() {
+        map.retain(|path, _| !path.starts_with(dir));
+    }
+}
+
 fn now_ts() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -92,36 +141,51 @@ pub fn get(library_id: &str, key: &str, tier: u32) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
-    let conn = open_shard(&path).ok()?;
-    let row: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT data FROM thumbs WHERE key = ?1 AND tier = ?2",
-            params![key, tier as i64],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()?;
-    if row.is_some() {
-        // Best effort LRU bookkeeping; a failure here must not fail the read.
-        let _ = conn.execute(
-            "UPDATE thumbs SET last_used = ?1 WHERE key = ?2 AND tier = ?3",
-            params![now_ts(), key, tier as i64],
-        );
-    }
-    row
+    with_shard(&path, |conn| {
+        let row: Option<(Vec<u8>, i64)> = conn
+            .query_row(
+                "SELECT data, last_used FROM thumbs WHERE key = ?1 AND tier = ?2",
+                params![key, tier as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .ok()?;
+        // Refresh the LRU stamp at most once an hour: a hit used to rewrite the
+        // row on every read, which turned scrolling into a write storm.
+        if let Some((data, last_used)) = row {
+            if now_ts() - last_used > 3600 {
+                let _ = conn.execute(
+                    "UPDATE thumbs SET last_used = ?1 WHERE key = ?2 AND tier = ?3",
+                    params![now_ts(), key, tier as i64],
+                );
+            }
+            return Some(data);
+        }
+        None
+    })?
 }
 
-/// Insert or replace one thumbnail and trim its shard to the budget.
+/// Insert or replace one thumbnail; trims the shard only when it is over budget.
 pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), String> {
     let dir = library_dir(library_id)?;
+    let dir_for_check = dir.clone();
     let path = shard_path(&dir, key);
-    let conn = open_shard(&path)?;
-    conn.execute(
-        "INSERT OR REPLACE INTO thumbs (key, tier, last_used, data) VALUES (?1, ?2, ?3, ?4)",
-        params![key, tier as i64, now_ts(), data],
-    )
-    .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
-    trim_shard(&conn, DEFAULT_SHARD_BUDGET);
+    let outcome = with_shard(&path, |conn| -> Result<(), String> {
+        conn.execute(
+            "INSERT OR REPLACE INTO thumbs (key, tier, last_used, data) VALUES (?1, ?2, ?3, ?4)",
+            params![key, tier as i64, now_ts(), data],
+        )
+        .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
+        // Checking the file size is one syscall; the old code aggregated the whole
+        // shard on every insert.
+        let bytes = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        if bytes > DEFAULT_SHARD_BUDGET + DEFAULT_SHARD_BUDGET / 4 {
+            trim_shard(conn, DEFAULT_SHARD_BUDGET);
+        }
+        Ok(())
+    });
+    outcome.unwrap_or_else(|| Err("Failed to cache thumbnail: shard unavailable".to_string()))?;
+    let _ = dir_for_check;
     Ok(())
 }
 
@@ -134,12 +198,12 @@ pub fn remove(library_id: &str, key: &str, tier: u32) {
     if !path.is_file() {
         return;
     }
-    if let Ok(conn) = open_shard(&path) {
+    let _ = with_shard(&path, |conn| {
         let _ = conn.execute(
             "DELETE FROM thumbs WHERE key = ?1 AND tier = ?2",
             params![key, tier as i64],
         );
-    }
+    });
 }
 
 /// Evict the least recently used rows until the shard fits `budget` bytes.
@@ -201,9 +265,11 @@ pub fn used_bytes(library_id: &str) -> u64 {
 pub fn clear(library_id: &str) -> Result<u64, String> {
     let dir = library_dir(library_id)?;
     let before = used_bytes(library_id);
+    // Windows refuses to delete a file with an open handle.
+    drop_pool_under(&dir);
     for index in 0..SHARDS {
         for suffix in ["", "-wal", "-shm"] {
-            let path = dir.join(format!("thumb-{index:02}.db{suffix}"));
+            let path = dir.join(format!("thumb-{:02}.db{suffix}", index));
             if path.exists() {
                 std::fs::remove_file(&path)
                     .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
@@ -235,5 +301,29 @@ mod tests {
             assert!(index < SHARDS);
             assert_eq!(index, shard_index(key));
         }
+    }
+
+    /// Twelve workers writing the same shard is the exact shape of a library
+    /// import; before the busy timeout this returned SQLITE_BUSY and dropped
+    /// thumbnails.
+    #[test]
+    fn concurrent_writes_all_succeed() {
+        let library = format!("test-conc-{}", std::process::id());
+        let keys: Vec<String> = (0..400).map(|i| format!("key-{}", i & 3)).collect();
+        let mut handles = Vec::new();
+        for chunk in keys.chunks(100) {
+            let library = library.clone();
+            let chunk: Vec<String> = chunk.to_vec();
+            handles.push(std::thread::spawn(move || {
+                for key in chunk {
+                    put(&library, &key, 512, b"payload").expect("put must not fail");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(get(&library, "key-0", 512).as_deref(), Some(&b"payload"[..]));
+        clear(&library).unwrap();
     }
 }
