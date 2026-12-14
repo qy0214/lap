@@ -101,7 +101,7 @@
           ></progress>
         </div>
         <button
-          v-if="updateChannel === 'experiment'"
+          v-if="updateChannel === 'experiment' && !updateAvailable"
           class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70 hover:text-base-content shrink-0"
           @click="openReleasesPage"
         >

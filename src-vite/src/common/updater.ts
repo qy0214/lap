@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue';
+import { computed, ref, watch, type Ref } from 'vue';
 import { check, type Update, type DownloadEvent } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
@@ -190,6 +190,19 @@ export function useAppUpdater(localeMsg: Ref<any>, options: AppUpdaterOptions = 
     downloadTotalBytes = 0;
     downloadedBytes = 0;
   }
+
+  // Switching channels must not keep the other channel's idea of "newest":
+  // the upstream feed reports 0.4.1 while this fork is still on 0.0.x, and that
+  // mismatch showed up as a bogus update on the experiment channel.
+  watch(
+    channel,
+    () => {
+      resetPendingUpdateState();
+      checkError.value = '';
+      void checkForUpdates(false);
+    },
+    { flush: 'post' }
+  );
 
   function resetPendingUpdateState() {
     updateAvailable.value = false;
