@@ -49,7 +49,12 @@ fn ai_intra_threads() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    (cores / 2).clamp(2, 8)
+    // Embedding runs as a background catch-up queue while the catalog walk
+    // and thumbnail pipeline are also active. A wide intra pool here (8+)
+    // starves those phases: measured on a 20-thread machine, intra=8 kept
+    // ~8 cores busy and throttled the import to ~13 files/s. cores/4 keeps
+    // the queue useful without crowding out the foreground import.
+    (cores / 4).clamp(1, 4)
 }
 const MULTILINGUAL_TEXT_MODEL_URL: &str =
     "https://github.com/julyx10/lap-binaries/releases/download/models/text_model.onnx";
