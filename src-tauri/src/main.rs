@@ -443,6 +443,29 @@ async fn main() {
             // freed pages back to the filesystem. Without this the catalog keeps
             // carrying pixels that no longer belong there.
             std::thread::spawn(|| {
+                // Take the exclusive library-writer lock first, so the migration
+                // and the VACUUM cannot race with a foreground scan or edit. If
+                // something is already writing, back off and try next start.
+                let mut guard = None;
+                for _ in 0..50 {
+                    match t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_write() {
+                        Ok(locked) => {
+                            guard = Some(locked);
+                            break;
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                        Err(std::sync::TryLockError::Poisoned(_)) => break,
+                    }
+                }
+                let _exclusive = match guard {
+                    Some(guard) => guard,
+                    None => {
+                        eprintln!("Skipping catalog maintenance: library is busy");
+                        return;
+                    }
+                };
                 match t_sqlite::AFile::migrate_thumbs_to_store() {
                     Ok(report) if report.moved > 0 => {
                         println!(
