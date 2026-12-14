@@ -122,3 +122,41 @@ pub fn encode_rgb8(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
 
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    /// Audit item M3: the decoder goes through unsafe FFI (libjpeg-turbo shim).
+    /// Malformed inputs must come back as errors, never as a panic or an aborted
+    /// process. This is a small deterministic corpus, not a fuzzer, but it locks
+    /// the boundary behaviour that matters for untrusted files.
+    #[test]
+    fn malformed_jpeg_inputs_do_not_panic() {
+        let dir = std::env::temp_dir().join(format!("lap-jpeg-robust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty.jpg", Vec::new()),
+            ("garbage.jpg", b"not a jpeg at all".to_vec()),
+            ("truncated.jpg", vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
+            ("soi_eoi.jpg", vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            // SOF0 claiming an absurd 65535x65535 frame with no scan data.
+            (
+                "huge_dims.jpg",
+                vec![
+                    0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03,
+                    0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+                ],
+            ),
+        ];
+        for (name, bytes) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let result = decode_rgb8_scaled(path.to_str().unwrap(), 512, 512);
+            assert!(result.is_err(), "{name} should be rejected, got Ok");
+        }
+        // A zero-sized encode is also a caller mistake; it must not panic.
+        let _ = encode_rgb8(&RgbImage::new(0, 0), 80);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
