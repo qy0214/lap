@@ -3169,6 +3169,10 @@ fn sync_folder_direct_files(
     if album.excludes_path(Path::new(folder_path)) { return Ok(FolderSyncOutcome::default()); }
     let library_id = crate::t_config::current_library_id()?;
     let scan_time = Utc::now().timestamp_millis();
+    // Phase timing: catalog_us accumulates time spent inside AFile writes
+    // (SELECT + INSERT/UPDATE per file); walk_total covers the whole loop.
+    let walk_start = Instant::now();
+    let mut catalog_us = 0u64;
     let mut seen_names = HashSet::new();
     let mut seen_inodes = HashSet::new();
     let mut new_count = 0u32;
@@ -3272,10 +3276,15 @@ fn sync_folder_direct_files(
                     return Ok(FolderSyncOutcome::default());
                 }
                 // Update the existing DB record to point to the new name/path.
-                let renamed_file = if content_readable(file_path_str) {
-                    AFile::update_file_info(db_id, file_path_str, scan_time)
-                } else {
-                    AFile::update_path(db_id, file_path_str, scan_time)
+                let renamed_file = {
+                    let t = Instant::now();
+                    let r = if content_readable(file_path_str) {
+                        AFile::update_file_info(db_id, file_path_str, scan_time)
+                    } else {
+                        AFile::update_path(db_id, file_path_str, scan_time)
+                    };
+                    catalog_us += t.elapsed().as_micros() as u64;
+                    r
                 };
                 let updated_file = match renamed_file {
                     Ok(Some(file)) => file,
@@ -3309,7 +3318,12 @@ fn sync_folder_direct_files(
                 if is_cancelled() {
                     return Ok(FolderSyncOutcome::default());
                 }
-                match AFile::add_to_db(folder_id, file_path_str, ftype, scan_time) {
+                match {
+                    let t = Instant::now();
+                    let r = AFile::add_to_db(folder_id, file_path_str, ftype, scan_time);
+                    catalog_us += t.elapsed().as_micros() as u64;
+                    r
+                } {
                     Ok((file, status)) => {
                         if status == 1 {
                             new_count += 1;
@@ -3451,6 +3465,23 @@ fn sync_folder_direct_files(
 
     if let Some(report) = on_progress { report(current, current); }
     counts.failed_count = failed_file_count as u64;
+    let walk_total_ms = walk_start.elapsed().as_millis() as u64;
+    let folder_label = std::path::Path::new(folder_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(folder_path);
+    let tasks_scheduled = tasks.len() as u64;
+    crate::t_scan_timing::report_catalog(
+        folder_label,
+        (new_count + updated_count + rename_count) as u64,
+        new_count as u64,
+        updated_count as u64,
+        rename_count as u64,
+        walk_total_ms,
+        catalog_us / 1000,
+        tasks_scheduled,
+    );
+    crate::t_scan_timing::report_final(tasks_scheduled);
     Ok(FolderSyncOutcome {
         new_file_count: new_count,
         updated_file_count: updated_count,
@@ -3994,7 +4025,10 @@ where
 {
     loop {
         match attempt().await? {
-            LibraryWork::Busy => tokio::time::sleep(Duration::from_millis(100)).await,
+            LibraryWork::Busy => {
+                crate::t_scan_timing::record_busy();
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
             LibraryWork::Ready(value) => return Ok(value),
         }
     }
@@ -4020,6 +4054,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
     tauri::async_runtime::spawn(async move {
         // Wait for a slot before touching the filesystem or the catalog. Without
         // this the work still ran "in parallel", just with hundreds of threads.
+        let permit_wait_start = Instant::now();
         let permit = SYNC_TASK_PERMITS.clone().acquire_owned().await;
         let _permit = match permit {
             Ok(permit) => permit,
@@ -4035,6 +4070,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                     // is why re-adding a large library crawled. The existing code
                     // already re-checks album removal after the build, so the
                     // result is never used for an album that is going away.
+                    let lock_start = Instant::now();
                     {
                         let album_sync_lock = album_sync_lock(task.album_id);
                         let _album_sync_guard =
@@ -4056,11 +4092,19 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                             return Ok(LibraryWork::Ready(None));
                         }
                     }
-                    AThumb::get_or_create_thumb(
+                    crate::t_scan_timing::add_lock_us(
+                        lock_start.elapsed().as_micros() as u64,
+                    );
+                    let thumb_start = Instant::now();
+                    let thumb_result = AThumb::get_or_create_thumb(
                         task.file_id, &task.file_path, task.file_type, task.orientation,
                         FOLDER_SYNC_THUMBNAIL_SIZE, RawDisplayOptions::rendered_bright(),
                         false, None, None, false,
-                    ).map(LibraryWork::Ready)
+                    );
+                    crate::t_scan_timing::add_thumb_us(
+                        thumb_start.elapsed().as_micros() as u64,
+                    );
+                    thumb_result.map(LibraryWork::Ready)
                 }).await.map_err(|e| e.to_string())?
             }
         }).await;
@@ -4071,6 +4115,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
             "library_id": task.library_id, "album_id": task.album_id,
             "file_ids": [task.file_id], "invalidate": task.invalidate_thumbnail,
         }));
+        crate::t_scan_timing::record_task_done(permit_wait_start);
         if !matches!(task.file_type, 1 | 3) { return; }
 
         let result = retry_busy_library_work(|| {

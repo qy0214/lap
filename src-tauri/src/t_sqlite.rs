@@ -32,7 +32,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
@@ -4634,10 +4634,21 @@ impl AFile {
         raw_info: Option<t_libraw::RawInfo>,
     ) -> Result<(Self, i32), String> {
         let _xmp_scan = crate::metadata::xmp::sidecar_scan(last_scan_time);
+        crate::t_scan_timing::add_catalog_count();
         // Check if the file exists
+        let fetch_start = Instant::now();
         let mut existing_file = Self::fetch(folder_id, file_path)?;
+        crate::t_scan_timing::add_catalog_phase(
+            crate::t_scan_timing::CatalogPhase::Fetch,
+            fetch_start.elapsed().as_micros() as u64,
+        );
         // Opening an online-only file downloads it: decide from its attributes first.
+        let meta_start = Instant::now();
         let metadata = std::fs::metadata(file_path).map_err(|e| e.to_string())?;
+        crate::t_scan_timing::add_catalog_phase(
+            crate::t_scan_timing::CatalogPhase::FsMeta,
+            meta_start.elapsed().as_micros() as u64,
+        );
         // Re-establish identity by the matched path after Relink, even for unchanged files.
         if let Some(file) = existing_file.as_mut().filter(|file| file.inode.is_none()) {
             #[cfg(unix)]
@@ -4788,6 +4799,7 @@ impl AFile {
         }
 
         // insert the new file into the database
+        let construct_start = Instant::now();
         let mut new_file_struct = Self::new_with_raw_info(folder_id, file_path, file_type, raw_info)?;
         new_file_struct.last_scan_time = Some(last_scan_time);
         let embedded_text = crate::metadata::xmp::is_xmp_import_enabled().then(|| [
@@ -4798,6 +4810,10 @@ impl AFile {
             new_file_struct.comments.take(),
         ]);
         let inserted = new_file_struct.insert()?;
+        crate::t_scan_timing::add_catalog_phase(
+            crate::t_scan_timing::CatalogPhase::ConstructInsert,
+            construct_start.elapsed().as_micros() as u64,
+        );
 
         // A concurrent folder sync or album scan may have inserted the same
         // path after the SELECT above. Re-enter the existing-file path so the
@@ -4807,14 +4823,25 @@ impl AFile {
             return Self::add_to_db(folder_id, file_path, file_type, last_scan_time);
         }
 
+        let readback_start = Instant::now();
         let new_file = Self::fetch(folder_id, file_path)?;
+        crate::t_scan_timing::add_catalog_phase(
+            crate::t_scan_timing::CatalogPhase::Readback,
+            readback_start.elapsed().as_micros() as u64,
+        );
         if let Some(ref file) = new_file {
             if let Some(file_id) = file.id {
-                if Self::import_scanned_xmp(
+                let xmp_start = Instant::now();
+                let xmp_result = Self::import_scanned_xmp(
                     file_id, file_path, crate::metadata::xmp::XmpImportMode::InitialScan,
                     Some(new_file_struct.e_software.as_deref()),
                     embedded_text.as_ref(),
-                )? {
+                )?;
+                crate::t_scan_timing::add_catalog_phase(
+                    crate::t_scan_timing::CatalogPhase::Xmp,
+                    xmp_start.elapsed().as_micros() as u64,
+                );
+                if xmp_result {
                     if let Some(refreshed) = Self::fetch(folder_id, file_path)? {
                         return Ok((refreshed, 1));
                     }

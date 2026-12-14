@@ -1,0 +1,216 @@
+//! Phase timing for the library-import pipeline.
+//!
+//! Appends one aggregate line per phase milestone to
+//! `%LOCALAPPDATA%\com.julyx10.lap\scan-timing.log` so a real import run can
+//! be attributed afterwards: how long the catalog walk took, how long each
+//! thumbnail actually took to build, and how much time tasks spent waiting
+//! for the concurrency semaphore or losing the busy-lock race.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+use std::time::Instant;
+
+pub struct TaskStats {
+    /// Thumbnail tasks that produced a thumbnail (or confirmed it exists).
+    pub done: AtomicU64,
+    /// `LibraryWork::Busy` outcomes: the task lost the album/library lock
+    /// race and had to retry.
+    pub busy: AtomicU64,
+    /// Total microseconds tasks spent waiting for `SYNC_TASK_PERMITS`.
+    pub permit_wait_us: AtomicU64,
+    /// Total microseconds spent inside `get_or_create_thumb` (excluding the
+    /// album-lock decision block and the semaphore wait).
+    pub thumb_us: AtomicU64,
+    /// Total microseconds spent inside the album-lock decision block.
+    pub lock_us: AtomicU64,
+    /// Monotonic lower bound of the thumbnail phase (first start -> last done).
+    pub wall_start: AtomicU64,
+    pub wall_end: AtomicU64,
+}
+
+pub static TASK_STATS: LazyLock<TaskStats> = LazyLock::new(|| TaskStats {
+    done: AtomicU64::new(0),
+    busy: AtomicU64::new(0),
+    permit_wait_us: AtomicU64::new(0),
+    thumb_us: AtomicU64::new(0),
+    lock_us: AtomicU64::new(0),
+    wall_start: AtomicU64::new(0),
+    wall_end: AtomicU64::new(0),
+});
+
+const REPORT_EVERY: u64 = 500;
+
+fn log_path() -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(|base| {
+            PathBuf::from(base)
+                .join("com.julyx10.lap")
+                .join("scan-timing.log")
+        })
+        .unwrap_or_else(|_| PathBuf::from("lap-scan-timing.log"))
+}
+
+fn append_line(text: &str) {
+    let stamp = chrono::Local::now().format("%m-%d %H:%M:%S%.3f");
+    let line = format!("[{stamp}] {text}");
+    eprintln!("{line}");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+pub fn now_us() -> u64 {
+    use std::time::SystemTime;
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+/// Record one finished thumbnail task and report throughput every
+/// `REPORT_EVERY` completions. `permit_wait` is the instant before the
+/// semaphore acquire; lock/thumb micros were already added by the worker
+/// closure via `add_lock_us` / `add_thumb_us`.
+pub fn record_task_done(permit_wait: Instant) {
+    let stats = &*TASK_STATS;
+    stats.permit_wait_us.fetch_add(
+        permit_wait.elapsed().as_micros() as u64,
+        Ordering::Relaxed,
+    );
+    stats
+        .wall_start
+        .compare_exchange(0, now_us(), Ordering::Relaxed, Ordering::Relaxed)
+        .ok();
+    let done = stats.done.fetch_add(1, Ordering::Relaxed) + 1;
+    stats.wall_end.store(now_us(), Ordering::Relaxed);
+    if done % REPORT_EVERY == 0 {
+        report_thumbs();
+    }
+}
+
+pub fn add_lock_us(us: u64) {
+    TASK_STATS.lock_us.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn add_thumb_us(us: u64) {
+    TASK_STATS.thumb_us.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn record_busy() {
+    TASK_STATS.busy.fetch_add(1, Ordering::Relaxed);
+}
+
+fn report_thumbs() {
+    let stats = &*TASK_STATS;
+    let done = stats.done.load(Ordering::Relaxed);
+    if done == 0 {
+        return;
+    }
+    let start = stats.wall_start.load(Ordering::Relaxed);
+    let end = stats.wall_end.load(Ordering::Relaxed);
+    let wall_ms = if start > 0 && end > start { (end - start) / 1000 } else { 0 };
+    let rate = if wall_ms > 0 { done * 1000 / wall_ms } else { 0 };
+    let avg_thumb_ms = stats.thumb_us.load(Ordering::Relaxed) / done.max(1) / 1000;
+    let avg_lock_ms = stats.lock_us.load(Ordering::Relaxed) / done.max(1) / 1000;
+    let avg_wait_ms = stats.permit_wait_us.load(Ordering::Relaxed) / done.max(1) / 1000;
+    let busy = stats.busy.load(Ordering::Relaxed);
+    append_line(&format!(
+        "[thumbs] done={done} wall={wall_ms}ms rate={rate}/s avg_thumb={avg_thumb_ms}ms avg_lock={avg_lock_ms}ms avg_permit_wait={avg_wait_ms}ms busy={busy}"
+    ));
+}
+
+pub struct CatalogStats {
+    pub fetch_us: AtomicU64,
+    pub fs_meta_us: AtomicU64,
+    pub construct_insert_us: AtomicU64,
+    pub xmp_us: AtomicU64,
+    pub readback_us: AtomicU64,
+    pub count: AtomicU64,
+}
+
+pub static CATALOG_STATS: LazyLock<CatalogStats> = LazyLock::new(|| CatalogStats {
+    fetch_us: AtomicU64::new(0),
+    fs_meta_us: AtomicU64::new(0),
+    construct_insert_us: AtomicU64::new(0),
+    xmp_us: AtomicU64::new(0),
+    readback_us: AtomicU64::new(0),
+    count: AtomicU64::new(0),
+});
+
+/// Record the per-file sub-phase breakdown of one catalog write.
+pub fn add_catalog_phase(phase: CatalogPhase, us: u64) {
+    let stats = &*CATALOG_STATS;
+    let target = match phase {
+        CatalogPhase::Fetch => &stats.fetch_us,
+        CatalogPhase::FsMeta => &stats.fs_meta_us,
+        CatalogPhase::ConstructInsert => &stats.construct_insert_us,
+        CatalogPhase::Xmp => &stats.xmp_us,
+        CatalogPhase::Readback => &stats.readback_us,
+    };
+    target.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn add_catalog_count() {
+    CATALOG_STATS.count.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy)]
+pub enum CatalogPhase {
+    Fetch,
+    FsMeta,
+    ConstructInsert,
+    Xmp,
+    Readback,
+}
+
+fn report_catalog_breakdown() {
+    let stats = &*CATALOG_STATS;
+    let count = stats.count.load(Ordering::Relaxed);
+    if count == 0 {
+        return;
+    }
+    let avg = |us: u64| us / count / 1000;
+    append_line(&format!(
+        "[catalog] files={count} avg_fetch={}ms avg_fs_meta={} avg_construct_insert={} avg_xmp={} avg_readback={}",
+        avg(stats.fetch_us.load(Ordering::Relaxed)),
+        avg(stats.fs_meta_us.load(Ordering::Relaxed)),
+        avg(stats.construct_insert_us.load(Ordering::Relaxed)),
+        avg(stats.xmp_us.load(Ordering::Relaxed)),
+        avg(stats.readback_us.load(Ordering::Relaxed)),
+    ));
+}
+
+/// Aggregate line for the catalog walk (the synchronous scan loop).
+pub fn report_catalog(
+    folder: &str,
+    files: u64,
+    new: u64,
+    updated: u64,
+    renamed: u64,
+    walk_ms: u64,
+    catalog_ms: u64,
+    tasks: u64,
+) {
+    let per_file_us = if files > 0 { catalog_ms * 1000 / files } else { 0 };
+    append_line(&format!(
+        "[scan] folder={folder} files={files} new={new} updated={updated} renamed={renamed} walk_total={walk_ms}ms catalog_ms={catalog_ms} catalog_per_file={per_file_us}us tasks_scheduled={tasks}"
+    ));
+    report_catalog_breakdown();
+}
+
+/// Flush a final thumbnail report (called when a scan knows its task count is
+/// done being scheduled; the background tail may still be draining).
+pub fn report_final(tasks_scheduled: u64) {
+    let stats = &*TASK_STATS;
+    let done = stats.done.load(Ordering::Relaxed);
+    append_line(&format!(
+        "[scan-final] tasks_scheduled={tasks_scheduled} thumbs_done_so_far={done} busy_total={}",
+        stats.busy.load(Ordering::Relaxed)
+    ));
+}
