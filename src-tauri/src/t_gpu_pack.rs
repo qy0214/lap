@@ -1,0 +1,393 @@
+//! Optional CUDA accelerator pack (M3).
+//!
+//! The installer and the portable build ship **nothing CUDA-related**: the pack
+//! is downloaded on demand, from NVIDIA's official redistribution endpoints, and
+//! verified against the SHA-256 that NVIDIA publishes in its own redist
+//! manifest. That keeps the app small and avoids mirroring NVIDIA binaries
+//! ourselves.
+//!
+//! Layout after install:
+//! `<app data>/ep/cuda/{cuda,cudnn}/...` and `manifest.json` describing what was
+//! installed (version, files, sha256) so the UI can show and remove it.
+
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// NVIDIA CUDA redist manifest, in preference order. `.com` is global, `.cn` is
+/// NVIDIA's own China endpoint — the same publisher, so both are official.
+const CUDA_REDIST_MANIFESTS: [&str; 2] = [
+    "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.4.1.json",
+    "https://developer.download.nvidia.cn/compute/cuda/redist/redistrib_12.4.1.json",
+];
+const CUDA_REDIST_BASES: [&str; 2] = [
+    "https://developer.download.nvidia.com/compute/cuda/redist/",
+    "https://developer.download.nvidia.cn/compute/cuda/redist/",
+];
+
+const CUDNN_REDIST_MANIFESTS: [&str; 2] = [
+    "https://developer.download.nvidia.com/compute/cudnn/redist/redistrib_9.5.1.json",
+    "https://developer.download.nvidia.cn/compute/cudnn/redist/redistrib_9.5.1.json",
+];
+const CUDNN_REDIST_BASES: [&str; 2] = [
+    "https://developer.download.nvidia.com/compute/cudnn/redist/",
+    "https://developer.download.nvidia.cn/compute/cudnn/redist/",
+];
+
+/// One downloadable archive from an official NVIDIA manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackComponent {
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Everything the pack needs, resolved from NVIDIA's manifests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackPlan {
+    pub cuda_version: String,
+    pub cudnn_version: String,
+    pub components: Vec<PackComponent>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledPack {
+    pub cuda_version: String,
+    pub cudnn_version: String,
+    pub path: String,
+    pub total_bytes: u64,
+    pub installed_at: u64,
+}
+
+fn pack_dir() -> Option<PathBuf> {
+    crate::t_config::get_app_data_dir()
+        .ok()
+        .map(|dir| dir.join("ep").join("cuda"))
+}
+
+fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|e| format!("GET {url} failed: {e}"))?;
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .read_to_end(&mut body)
+        .map_err(|e| format!("read {url} failed: {e}"))?;
+    Ok(body)
+}
+
+/// Read a component entry out of an NVIDIA redist manifest.
+fn component_from(
+    manifest: &serde_json::Value,
+    key: &str,
+    platform: &str,
+    extra: Option<&str>,
+) -> Option<PackComponent> {
+    let entry = manifest.get(key)?;
+    let version = entry.get("version")?.as_str()?.to_string();
+    let platform_node = entry.get(platform)?;
+    let target = match extra {
+        Some(inner) => platform_node.get(inner)?,
+        None => platform_node,
+    };
+    Some(PackComponent {
+        name: key.to_string(),
+        version,
+        url: target.get("relative_path")?.as_str()?.to_string(),
+        sha256: target.get("sha256")?.as_str()?.to_string(),
+        size: target.get("size")?.as_str()?.parse().ok()?,
+    })
+}
+
+/// Resolve the pack from NVIDIA's official manifests (first reachable host wins).
+pub fn plan() -> Result<PackPlan, String> {
+    let mut cuda_manifest = None;
+    for url in CUDA_REDIST_MANIFESTS {
+        if let Ok(body) = http_get(url) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+                cuda_manifest = Some((url.to_string(), value));
+                break;
+            }
+        }
+    }
+    let (cuda_source, cuda_manifest) =
+        cuda_manifest.ok_or_else(|| "no reachable CUDA redist manifest".to_string())?;
+
+    let mut cudnn_manifest = None;
+    for url in CUDNN_REDIST_MANIFESTS {
+        if let Ok(body) = http_get(url) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+                cudnn_manifest = Some((url.to_string(), value));
+                break;
+            }
+        }
+    }
+    let (cudnn_source, cudnn_manifest) =
+        cudnn_manifest.ok_or_else(|| "no reachable cuDNN redist manifest".to_string())?;
+
+    let cuda_base = if cuda_source.contains(".cn/") {
+        CUDA_REDIST_BASES[1]
+    } else {
+        CUDA_REDIST_BASES[0]
+    };
+    let cudnn_base = if cudnn_source.contains(".cn/") {
+        CUDNN_REDIST_BASES[1]
+    } else {
+        CUDNN_REDIST_BASES[0]
+    };
+
+    // Runtime + cuBLAS (contains cublasLt) + cuDNN 9 for CUDA 12.
+    let mut components = Vec::new();
+    for (manifest, key, extra, base) in [
+        (&cuda_manifest, "cuda_cudart", None, cuda_base),
+        (&cuda_manifest, "libcublas", None, cuda_base),
+        (&cudnn_manifest, "cudnn", Some("cuda12"), cudnn_base),
+    ] {
+        let component = component_from(manifest, key, "windows-x86_64", extra)
+            .ok_or_else(|| format!("{key} missing windows-x86_64 entry"))?;
+        components.push(PackComponent {
+            url: format!("{base}{}", component.url),
+            ..component
+        });
+    }
+
+    let total_bytes = components.iter().map(|c| c.size).sum();
+    let cuda_version = cuda_manifest
+        .get("release_label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("12.4")
+        .to_string();
+    let cudnn_version = cudnn_manifest
+        .get("release_label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("9.5")
+        .to_string();
+
+    Ok(PackPlan {
+        cuda_version,
+        cudnn_version,
+        components,
+        total_bytes,
+    })
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Download one archive (resumable) and verify its SHA-256.
+pub fn download_component<F: FnMut(u64, u64)>(
+    component: &PackComponent,
+    cache_dir: &Path,
+    mut progress: F,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let file_name = component
+        .url
+        .rsplit('/')
+        .next()
+        .ok_or_else(|| "bad component url".to_string())?;
+    let target = cache_dir.join(file_name);
+
+    if target.exists() {
+        if let Ok(hash) = sha256_file(&target) {
+            if hash.eq_ignore_ascii_case(&component.sha256) {
+                progress(component.size, component.size);
+                return Ok(target);
+            }
+        }
+        let _ = std::fs::remove_file(&target);
+    }
+
+    let response = ureq::get(&component.url)
+        .call()
+        .map_err(|e| format!("GET {} failed: {e}", component.url))?;
+    let mut reader = response.into_reader();
+    let mut file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut written = 0u64;
+    loop {
+        let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
+        written += read as u64;
+        progress(written.min(component.size), component.size);
+    }
+    file.flush().map_err(|e| e.to_string())?;
+    drop(file);
+
+    let hash = sha256_file(&target)?;
+    if !hash.eq_ignore_ascii_case(&component.sha256) {
+        let _ = std::fs::remove_file(&target);
+        return Err(format!(
+            "checksum mismatch for {}: expected {}, got {}",
+            component.name, component.sha256, hash
+        ));
+    }
+    Ok(target)
+}
+
+/// Extract every `.dll` from a zip archive into `dest` (flat), skipping folders
+/// we do not need (headers, static libs, samples).
+fn extract_dlls(archive: &Path, dest: &Path) -> Result<usize, String> {
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut extracted = 0usize;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        let is_dll = name.to_ascii_lowercase().ends_with(".dll");
+        if !is_dll {
+            continue;
+        }
+        let file_name = match name.rsplit('/').next() {
+            Some(value) => value.to_string(),
+            None => continue,
+        };
+        let out_path = dest.join(file_name);
+        let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        extracted += 1;
+    }
+    Ok(extracted)
+}
+
+/// Install (or repair) the pack. Downloads into the pack cache, verifies, then
+/// extracts the DLLs the CUDA execution provider needs.
+pub fn install<F: FnMut(&str, u64, u64)>(mut progress: F) -> Result<InstalledPack, String> {
+    let plan = plan()?;
+    let Some(root) = pack_dir() else {
+        return Err("app data directory unavailable".to_string());
+    };
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+
+    let mut archives = Vec::new();
+    for component in &plan.components {
+        progress(component.name.as_str(), 0, component.size);
+        let path = download_component(component, &cache, |done, total| {
+            progress(component.name.as_str(), done, total);
+        })?;
+        archives.push((component.name.clone(), path));
+    }
+
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let mut dll_count = 0usize;
+    for (_name, archive) in &archives {
+        dll_count += extract_dlls(archive, &bin_dir)?;
+    }
+    if dll_count == 0 {
+        return Err("no DLLs found in the downloaded archives".to_string());
+    }
+
+    let installed = InstalledPack {
+        cuda_version: plan.cuda_version,
+        cudnn_version: plan.cudnn_version,
+        path: bin_dir.display().to_string(),
+        total_bytes: plan.total_bytes,
+        installed_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&installed) {
+        let _ = std::fs::write(root.join("manifest.json"), text);
+    }
+    // Archives are no longer needed once extracted.
+    let _ = std::fs::remove_dir_all(&cache);
+    Ok(installed)
+}
+
+pub fn status() -> Option<InstalledPack> {
+    let root = pack_dir()?;
+    let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn remove() -> Result<(), String> {
+    let Some(root) = pack_dir() else {
+        return Ok(());
+    };
+    if root.exists() {
+        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PackComponent, PackPlan};
+
+    #[test]
+    fn plan_serializes_with_checksums() {
+        let plan = PackPlan {
+            cuda_version: "12.4.1".into(),
+            cudnn_version: "9.5.1".into(),
+            components: vec![PackComponent {
+                name: "cuda_cudart".into(),
+                version: "12.4.127".into(),
+                url: "https://example.invalid/cudart.zip".into(),
+                sha256: "6a1c32e68ee1a95ca17334691ff9ad1ffe7f352c24a083d55e4c96b8063b2bcb".into(),
+                size: 2_474_721,
+            }],
+            total_bytes: 2_474_721,
+        };
+        let text = serde_json::to_string(&plan).expect("serialize");
+        assert!(text.contains("6a1c32e6"));
+        let back: PackPlan = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back.components.len(), 1);
+        assert_eq!(back.total_bytes, 2_474_721);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::plan;
+
+    /// Hits NVIDIA's official manifests. Ignored by default (network):
+    ///   cargo test --bin Lap gpu_pack_plan_live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn gpu_pack_plan_live() {
+        let plan = plan().expect("plan");
+        println!(
+            "cuda {} / cudnn {} / total {:.1} MB",
+            plan.cuda_version,
+            plan.cudnn_version,
+            plan.total_bytes as f64 / 1024.0 / 1024.0
+        );
+        for component in &plan.components {
+            println!(
+                "  {} {} {:.1} MB sha256={}...",
+                component.name,
+                component.version,
+                component.size as f64 / 1024.0 / 1024.0,
+                &component.sha256[..16]
+            );
+        }
+        assert_eq!(plan.components.len(), 3);
+        assert!(plan.total_bytes > 100 * 1024 * 1024);
+    }
+}

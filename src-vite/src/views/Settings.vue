@@ -530,6 +530,31 @@
                 <option value="gpu">{{ $t('settings.face_recognition.accel_gpu') }}</option>
               </select>
             </div>
+            <div v-if="config.settings.face.enabled" class="ui-section-row">
+              <div class="flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.face_recognition.cuda_pack') }}</div>
+                <div class="ui-section-label-desp">{{ cudaPackStatusText }}</div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="!cudaPackInstalled"
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :disabled="cudaPackBusy"
+                  @click="installCudaPack"
+                >
+                  <span v-if="cudaPackBusy" class="loading loading-spinner loading-xs"></span>
+                  <span v-else>{{ $t('settings.face_recognition.cuda_pack_download') }}</span>
+                </button>
+                <button
+                  v-else
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :disabled="cudaPackBusy"
+                  @click="removeCudaPack"
+                >
+                  {{ $t('settings.face_recognition.cuda_pack_remove') }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -913,6 +938,11 @@ import {
   resetDbStorageDir,
   isFaceIndexing,
   getFaceAccelInfo,
+  gpuPackStatus,
+  gpuPackPlan,
+  gpuPackInstall,
+  gpuPackRemove,
+  listenGpuPackProgress,
   isUsingCustomDbStorage,
   getImageSearchModelStatus,
   setImageSearchModel,
@@ -1467,6 +1497,64 @@ const faceAccelSummary = computed(() => {
   return t('settings.face_recognition.accel_effective_cpu', { workers });
 });
 
+// Optional CUDA accelerator pack: bundled with nothing; downloaded on demand
+// from NVIDIA's official redistribution endpoints and verified by SHA-256.
+const cudaPackInstalled = ref<any>(null);
+const cudaPackBusy = ref(false);
+const cudaPackProgress = ref('');
+let unlistenCudaPack: (() => void) | null = null;
+const cudaPackStatusText = computed(() => {
+  if (cudaPackProgress.value) return cudaPackProgress.value;
+  const pack = cudaPackInstalled.value;
+  if (pack) {
+    return t('settings.face_recognition.cuda_pack_installed', {
+      cuda: pack.cuda_version,
+      cudnn: pack.cudnn_version,
+      size: (Number(pack.total_bytes || 0) / 1024 / 1024).toFixed(0),
+    });
+  }
+  return t('settings.face_recognition.cuda_pack_hint');
+});
+
+async function refreshCudaPack() {
+  cudaPackInstalled.value = await gpuPackStatus();
+}
+
+async function installCudaPack() {
+  if (cudaPackBusy.value) return;
+  cudaPackBusy.value = true;
+  cudaPackProgress.value = t('settings.face_recognition.cuda_pack_planning');
+  try {
+    const plan = await gpuPackPlan();
+    cudaPackProgress.value = t('settings.face_recognition.cuda_pack_downloading', {
+      size: (Number(plan.total_bytes || 0) / 1024 / 1024).toFixed(0),
+    });
+    await gpuPackInstall();
+    await refreshCudaPack();
+    toast.success(t('settings.face_recognition.cuda_pack_done'));
+  } catch (error) {
+    console.error('CUDA pack install failed:', error);
+    toast.error(t('settings.face_recognition.cuda_pack_failed'));
+  } finally {
+    cudaPackProgress.value = '';
+    cudaPackBusy.value = false;
+  }
+}
+
+async function removeCudaPack() {
+  if (cudaPackBusy.value) return;
+  cudaPackBusy.value = true;
+  try {
+    await gpuPackRemove();
+    await refreshCudaPack();
+  } catch (error) {
+    console.error('CUDA pack remove failed:', error);
+    toast.error(t('settings.face_recognition.cuda_pack_failed'));
+  } finally {
+    cudaPackBusy.value = false;
+  }
+}
+
 type ShortcutDisplayItem = {
   actionId: ShortcutActionId;
   labelKey: string;
@@ -1784,6 +1872,14 @@ onMounted(async () => {
   });
   await syncImageSearchModelStatus();
   faceAccelInfo.value = await getFaceAccelInfo();
+  await refreshCudaPack();
+  unlistenCudaPack = await listenGpuPackProgress((event: any) => {
+    const payload = event?.payload || {};
+    const done = Number(payload.done || 0);
+    const total = Number(payload.total || 0);
+    const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    cudaPackProgress.value = t('settings.face_recognition.cuda_pack_progress', { component: String(payload.component || ''), percent });
+  });
   applyWindowScale(Number(config.settings.scale || 1));
   dbStorageDir.value = (await getDbStorageDir()) || '';
   hasCustomDbStorage.value = await isUsingCustomDbStorage();

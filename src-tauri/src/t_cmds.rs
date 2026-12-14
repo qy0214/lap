@@ -6,6 +6,7 @@
  */
 use crate::t_config::{self, AppConfig, Library, LibraryInfo, LibraryState};
 use crate::t_face;
+use crate::t_gpu_pack;
 use crate::t_image;
 use crate::t_montage;
 use crate::metadata::apple_sidecar::{
@@ -5761,4 +5762,45 @@ mod culling_persistence_tests {
         assert_eq!(rating, 5);
         assert!(favorite);
     }
+}
+
+// --- optional CUDA accelerator pack (M3) -------------------------------------
+
+/// What (if anything) of the CUDA pack is installed.
+#[tauri::command]
+pub fn gpu_pack_status() -> Option<t_gpu_pack::InstalledPack> {
+    t_gpu_pack::status()
+}
+
+/// Resolve the pack from NVIDIA's official manifests (sizes + checksums), so the
+/// UI can show what would be downloaded before the user agrees to it.
+#[tauri::command]
+pub async fn gpu_pack_plan() -> Result<t_gpu_pack::PackPlan, String> {
+    tauri::async_runtime::spawn_blocking(t_gpu_pack::plan)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Download + verify + extract the pack. Emits `gpu_pack_progress` events.
+#[tauri::command]
+pub async fn gpu_pack_install(app: tauri::AppHandle) -> Result<t_gpu_pack::InstalledPack, String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        t_gpu_pack::install(|component, done, total| {
+            let _ = app.emit(
+                "gpu_pack_progress",
+                serde_json::json!({ "component": component, "done": done, "total": total }),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Remove the pack (frees the disk space).
+#[tauri::command]
+pub async fn gpu_pack_remove() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(t_gpu_pack::remove)
+        .await
+        .map_err(|e| e.to_string())?
 }

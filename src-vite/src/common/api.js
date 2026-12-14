@@ -2319,3 +2319,29 @@ export async function saveXmpMetadata(fileIds, libraryId) {
   }
 }
 
+
+// --- optional CUDA accelerator pack (GPU 加速包) -----------------------------
+export async function gpuPackStatus() {
+  try {
+    return await invoke('gpu_pack_status');
+  } catch (error) {
+    console.error('Failed to read GPU pack status:', error);
+    return null;
+  }
+}
+
+export async function gpuPackPlan() {
+  return await invoke('gpu_pack_plan');
+}
+
+export async function gpuPackInstall() {
+  return await invoke('gpu_pack_install');
+}
+
+export async function gpuPackRemove() {
+  return await invoke('gpu_pack_remove');
+}
+
+export async function listenGpuPackProgress(callback) {
+  return await listen('gpu_pack_progress', callback);
+}

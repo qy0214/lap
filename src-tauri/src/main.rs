@@ -25,6 +25,7 @@ mod t_dedup;
 mod t_drag;
 mod t_embedded_jpeg;
 mod t_ep;
+mod t_gpu_pack;
 mod t_face;
 mod t_heif;
 mod t_http;
@@ -386,6 +387,10 @@ async fn main() {
             t_cmds::get_library_info,
             t_cmds::get_device_profile,
             t_cmds::get_face_accel_info,
+            t_cmds::gpu_pack_status,
+            t_cmds::gpu_pack_plan,
+            t_cmds::gpu_pack_install,
+            t_cmds::gpu_pack_remove,
             t_cmds::get_thumbnail_cache_size,
             t_cmds::save_library_state,
             t_cmds::get_library_state,
