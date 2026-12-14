@@ -41,7 +41,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item $exe (Join-Path $stage "Lap.exe")
-foreach ($dir in @("models", "ffmpeg")) {
+foreach ($dir in @("models", "ffmpeg", "ort")) {
     $src = Join-Path $repoRoot "src-tauri/resources/$dir"
     if (-not (Test-Path $src)) { throw "Missing resources/$dir - run scripts/download_models.ps1 / download_ffmpeg_sidecar.ps1" }
     Copy-Item $src (Join-Path $stage $dir) -Recurse
