@@ -97,6 +97,62 @@ fn bench_eprintln(text: &str) {
     }
 }
 
+/// Write fatal panics to a file before the process dies.
+///
+/// The release build uses `panic = "abort"` and the Windows GUI subsystem has no
+/// console, so a panic used to make the app vanish with no trace anywhere: no
+/// stdout, no Windows Application Error entry, nothing to debug from. The hook
+/// runs before the abort and appends a timestamped record with a backtrace.
+fn install_panic_log() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let path = std::env::var("LOCALAPPDATA")
+                .map(|base| {
+                    std::path::Path::new(&base)
+                        .join("com.julyx10.lap")
+                        .join("crash.log")
+                })
+                .unwrap_or_else(|_| std::path::PathBuf::from("lap-crash.log"));
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_string());
+            let record = format!(
+                "=== {} ===\nthread: {:?}\nlocation: {}\nmessage: {}\nbacktrace:\n{}\n\n",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                std::thread::current().name().unwrap_or("<unnamed>"),
+                location,
+                payload,
+                std::backtrace::Backtrace::force_capture()
+            );
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = file.write_all(record.as_bytes());
+                let _ = file.flush();
+            }
+            default_hook(info);
+        }));
+    });
+}
+
 /// Hidden `ep-probe` sub-command: try one execution provider in a throwaway
 /// process. Prints a JSON line and exits 0 only when a real inference ran.
 fn run_ep_probe_if_requested() -> Option<i32> {
@@ -156,9 +212,9 @@ fn run_ep_probe_if_requested() -> Option<i32> {
 /// The main function is the entry point for the Tauri application.
 #[tokio::main]
 async fn main() {
-    std::panic::set_hook(Box::new(|panic_info| {
-        eprintln!("Unhandled panic: {}", panic_info);
-    }));
+    // The old hook only wrote to stderr, which the Windows GUI subsystem does
+    // not have: a panic therefore left no trace at all. Log it to disk instead.
+    install_panic_log();
 
     // If the optional CUDA accelerator pack is installed, make its DLLs
     // discoverable before any inference session exists (CUDA provider + cuDNN).

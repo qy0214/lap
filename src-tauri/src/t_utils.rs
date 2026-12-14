@@ -3938,8 +3938,31 @@ where
     }
 }
 
+/// Caps how many synced files are processed at once.
+///
+/// `schedule_synced_file_processing` used to spawn one unbounded task per file.
+/// tokio's blocking pool then grew towards its 512-thread ceiling (a live scan
+/// was sampled with 584 threads and an 845MB working set), each thread holding
+/// its own SQLite connection and a 128KB header buffer — enough to exhaust
+/// memory/handles on a large library. The permit is taken before the blocking
+/// work starts, so the queue depth is bounded instead of the thread count.
+static SYNC_TASK_PERMITS: Lazy<Arc<Semaphore>> = Lazy::new(|| {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let permits = ((cores as f64) * 0.7).floor().max(2.0) as usize;
+    Arc::new(Semaphore::new(permits))
+});
+
 fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFileTask) {
     tauri::async_runtime::spawn(async move {
+        // Wait for a slot before touching the filesystem or the catalog. Without
+        // this the work still ran "in parallel", just with hundreds of threads.
+        let permit = SYNC_TASK_PERMITS.clone().acquire_owned().await;
+        let _permit = match permit {
+            Ok(permit) => permit,
+            Err(_) => return,
+        };
         let thumb_result = retry_busy_library_work(|| {
             let task = task.clone();
             async move {
