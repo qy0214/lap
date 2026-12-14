@@ -3944,17 +3944,32 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
             let task = task.clone();
             async move {
                 tauri::async_runtime::spawn_blocking(move || {
-                    let album_sync_lock = album_sync_lock(task.album_id);
-                    let _album_sync_guard = album_sync_lock.lock().map_err(|e| e.to_string())?;
-                    let _library_guard = match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
-                        Ok(guard) => guard,
-                        Err(std::sync::TryLockError::WouldBlock) => return Ok(LibraryWork::Busy),
-                        Err(error) => return Err(error.to_string()),
-                    };
-                    if crate::t_config::current_library_id().as_deref() != Ok(task.library_id.as_str())
-                        || album_removal_pending(task.album_id) || Album::get_album_by_id(task.album_id).is_err()
-                        || !AFile::is_album_visible(task.file_id)? {
-                        return Ok(LibraryWork::Ready(None));
+                    // Hold the album lock only for the *decision*, then release it
+                    // before the expensive decode. Holding it across the ~15ms
+                    // thumbnail build serialised every file of the album, which
+                    // is why re-adding a large library crawled. The existing code
+                    // already re-checks album removal after the build, so the
+                    // result is never used for an album that is going away.
+                    {
+                        let album_sync_lock = album_sync_lock(task.album_id);
+                        let _album_sync_guard =
+                            album_sync_lock.lock().map_err(|e| e.to_string())?;
+                        let _library_guard =
+                            match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
+                                Ok(guard) => guard,
+                                Err(std::sync::TryLockError::WouldBlock) => {
+                                    return Ok(LibraryWork::Busy);
+                                }
+                                Err(error) => return Err(error.to_string()),
+                            };
+                        if crate::t_config::current_library_id().as_deref()
+                            != Ok(task.library_id.as_str())
+                            || album_removal_pending(task.album_id)
+                            || Album::get_album_by_id(task.album_id).is_err()
+                            || !AFile::is_album_visible(task.file_id)?
+                        {
+                            return Ok(LibraryWork::Ready(None));
+                        }
                     }
                     AThumb::get_or_create_thumb(
                         task.file_id, &task.file_path, task.file_type, task.orientation,
@@ -3978,17 +3993,29 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
             let app_handle = app_handle.clone();
             async move {
                 tauri::async_runtime::spawn_blocking(move || {
-                    let album_sync_lock = album_sync_lock(task.album_id);
-                    let _album_sync_guard = album_sync_lock.lock().map_err(|e| e.to_string())?;
-                    let _library_guard = match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
-                        Ok(guard) => guard,
-                        Err(std::sync::TryLockError::WouldBlock) => return Ok(LibraryWork::Busy),
-                        Err(error) => return Err(error.to_string()),
-                    };
-                    if crate::t_config::current_library_id().as_deref() != Ok(task.library_id.as_str())
-                        || album_removal_pending(task.album_id) || Album::get_album_by_id(task.album_id).is_err()
-                        || !AFile::is_album_visible(task.file_id)? {
-                        return Ok(LibraryWork::Ready(()));
+                    // Same split as the thumbnail path: decide under the album
+                    // lock, then release it before model loading / inference,
+                    // which can take seconds on the first file.
+                    {
+                        let album_sync_lock = album_sync_lock(task.album_id);
+                        let _album_sync_guard =
+                            album_sync_lock.lock().map_err(|e| e.to_string())?;
+                        let _library_guard =
+                            match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
+                                Ok(guard) => guard,
+                                Err(std::sync::TryLockError::WouldBlock) => {
+                                    return Ok(LibraryWork::Busy);
+                                }
+                                Err(error) => return Err(error.to_string()),
+                            };
+                        if crate::t_config::current_library_id().as_deref()
+                            != Ok(task.library_id.as_str())
+                            || album_removal_pending(task.album_id)
+                            || Album::get_album_by_id(task.album_id).is_err()
+                            || !AFile::is_album_visible(task.file_id)?
+                        {
+                            return Ok(LibraryWork::Ready(()));
+                        }
                     }
                     crate::t_startup::ensure_ai(&app_handle, None)?;
                     let ai_state: tauri::State<crate::t_ai::AiState> = app_handle.state();
