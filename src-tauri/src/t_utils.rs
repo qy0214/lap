@@ -3992,7 +3992,8 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                     }
                     crate::t_startup::ensure_ai(&app_handle, None)?;
                     let ai_state: tauri::State<crate::t_ai::AiState> = app_handle.state();
-                    AFile::generate_embedding(&ai_state, task.file_id).map(|_| LibraryWork::Ready(()))
+                    AFile::generate_embedding(&app_handle, &ai_state, task.file_id)
+                        .map(|_| LibraryWork::Ready(()))
                 }).await.map_err(|e| e.to_string())?
             }
         }).await;
@@ -4983,7 +4984,11 @@ async fn process_thumbnail_task(
             return false;
         }
         let ai_state: State<crate::t_ai::AiState> = app_handle_for_embedding.state();
-        match crate::t_sqlite::AFile::generate_embedding(&ai_state, file_id) {
+        match crate::t_sqlite::AFile::generate_embedding(
+            &app_handle_for_embedding,
+            &ai_state,
+            file_id,
+        ) {
             Ok(_) => true,
             Err(e) => {
                 eprintln!("Failed to generate embedding for {}: {}", file_path, e);

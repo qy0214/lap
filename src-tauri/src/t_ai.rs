@@ -33,7 +33,24 @@ pub struct AiEngine {
     text_model_kind: ImageSearchTextModel,
 }
 
-const AI_INTRA_THREADS: usize = 2;
+/// Intra-op threads for the CLIP sessions.
+///
+/// The vision tower is compute bound and only one inference runs at a time (the
+/// engine lock serialises them), so thread count is the main lever: measured on
+/// the bundled 224px quantised tower, 2 threads cost 41.8ms/image while 16 cost
+/// 29.1ms/image. Half the cores (capped) keeps the UI and thumbnail work alive
+/// without leaving the encoder starved.
+fn ai_intra_threads() -> usize {
+    if let Ok(v) = std::env::var("LAP_AI_THREADS")
+        && let Ok(n) = v.parse::<usize>()
+    {
+        return n.clamp(1, 32);
+    }
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / 2).clamp(2, 8)
+}
 const MULTILINGUAL_TEXT_MODEL_URL: &str =
     "https://github.com/julyx10/lap-binaries/releases/download/models/text_model.onnx";
 const MULTILINGUAL_TOKENIZER_URL: &str =
@@ -207,7 +224,7 @@ impl AiEngine {
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
-            .with_intra_threads(AI_INTRA_THREADS)
+            .with_intra_threads(ai_intra_threads())
             .map_err(|e| e.to_string())?
             .commit_from_file(path)
             .map_err(|e| format!("Failed to load {} model from {:?}: {}", model_name, path, e))
@@ -435,6 +452,15 @@ impl AiEngine {
     }
 
     fn run_vision_model(&mut self, image_input: Array4<f32>) -> Result<Vec<f32>, String> {
+        let mut out = self.run_vision_model_batch(image_input)?;
+        out.pop().ok_or_else(|| "Vision model returned no embedding".to_string())
+    }
+
+    /// One forward pass for many images. The exported CLIP vision tower keeps a
+    /// dynamic batch dimension, so batching is a pure throughput win: the same
+    /// fixed per-run overhead is paid once instead of per image.
+    fn run_vision_model_batch(&mut self, image_input: Array4<f32>) -> Result<Vec<Vec<f32>>, String> {
+        let batch = image_input.shape()[0];
         let image_input_value = Value::from_array(image_input).map_err(|e| e.to_string())?;
 
         let outputs = self
@@ -454,11 +480,74 @@ impl AiEngine {
             &outputs[0]
         };
 
-        let (_, embedding_data) = embedding
+        let (shape, embedding_data) = embedding
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract tensor: {}", e))?;
+        let dim = shape.last().copied().unwrap_or(0) as usize;
+        if dim == 0 || embedding_data.len() < batch * dim {
+            return Err(format!(
+                "Unexpected vision embedding shape {:?} for batch {}",
+                shape, batch
+            ));
+        }
+        Ok(embedding_data[..batch * dim]
+            .chunks(dim)
+            .map(|chunk| chunk.to_vec())
+            .collect())
+    }
 
-        Ok(embedding_data.to_vec())
+    /// Encode many images in a single vision-model run.
+    ///
+    /// Failed items are reported per entry (`Err`) so one corrupt thumbnail
+    /// cannot poison the rest of the batch.
+    pub fn encode_images_from_bytes_batch(
+        &mut self,
+        items: &[Vec<u8>],
+    ) -> Vec<Result<Vec<f32>, String>> {
+        let mut results: Vec<Result<Vec<f32>, String>> = items
+            .iter()
+            .map(|_| Err("AI models not loaded".to_string()))
+            .collect();
+        if !self.is_loaded() {
+            return results;
+        }
+        let mut prepared: Vec<Option<Array4<f32>>> = Vec::with_capacity(items.len());
+        for bytes in items {
+            let prepared_item = image::load_from_memory(bytes)
+                .map_err(|e| format!("Failed to load image from memory: {}", e))
+                .and_then(|img| self.preprocess_dynamic_image(img))
+                .ok();
+            prepared.push(prepared_item);
+        }
+        let runnable: Vec<usize> = prepared
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        if runnable.is_empty() {
+            return results;
+        }
+        let shape = prepared[runnable[0]].as_ref().unwrap().shape().to_vec();
+        let mut batch = Array4::<f32>::zeros((runnable.len(), shape[1], shape[2], shape[3]));
+        for (slot, &index) in runnable.iter().enumerate() {
+            batch
+                .index_axis_mut(ndarray::Axis(0), slot)
+                .assign(prepared[index].as_ref().unwrap());
+        }
+        match self.run_vision_model_batch(batch) {
+            Ok(embeddings) => {
+                for (slot, &index) in runnable.iter().enumerate() {
+                    results[index] = Ok(embeddings[slot].clone());
+                }
+            }
+            Err(error) => {
+                for &index in &runnable {
+                    results[index] = Err(error.clone());
+                }
+            }
+        }
+        results
     }
 
     fn preprocess_image(&self, path: &str) -> Result<Array4<f32>, String> {

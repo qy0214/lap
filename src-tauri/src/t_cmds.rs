@@ -5237,7 +5237,11 @@ pub async fn generate_embedding(
     tauri::async_runtime::spawn_blocking(move || {
         crate::t_startup::ensure_ai(&app_handle, None)?;
         with_current_library(&library_id, || {
-            AFile::generate_embedding(&app_handle.state::<t_ai::AiState>(), file_id)
+            AFile::generate_embedding(
+                &app_handle,
+                &app_handle.state::<t_ai::AiState>(),
+                file_id,
+            )
         })
     })
     .await
@@ -5255,7 +5259,11 @@ pub async fn search_similar_images(
     tauri::async_runtime::spawn_blocking(move || {
         crate::t_startup::ensure_ai(&app_handle, None)?;
         with_current_library(&library_id, || {
-            AFile::search_similar_images(&app_handle.state::<t_ai::AiState>(), params)
+            AFile::search_similar_images(
+                &app_handle,
+                &app_handle.state::<t_ai::AiState>(),
+                params,
+            )
                 .map_err(|e| format!("Error while searching similar images: {}", e))
         })
     })

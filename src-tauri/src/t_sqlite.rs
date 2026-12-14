@@ -8036,6 +8036,7 @@ impl AFile {
 
     /// get query embedding from search text or similar image id
     pub fn get_query_embedding(
+        app: &tauri::AppHandle,
         state: &State<t_ai::AiState>,
         params: &ImageSearchParams,
     ) -> Result<Option<Vec<f32>>, String> {
@@ -8046,7 +8047,7 @@ impl AFile {
             match Self::get_embedding_by_id(file_id) {
                 Ok(emb) => Ok(Some(emb)),
                 Err(_) => {
-                    Self::generate_embedding(state, file_id)?;
+                    Self::generate_embedding(app, state, file_id)?;
                     Ok(Some(Self::get_embedding_by_id(file_id)?))
                 }
             }
@@ -8057,6 +8058,7 @@ impl AFile {
 
     /// generate embedding for a file
     pub fn generate_embedding(
+        app: &tauri::AppHandle,
         state: &State<t_ai::AiState>,
         file_id: i64,
     ) -> Result<String, String> {
@@ -8085,13 +8087,14 @@ impl AFile {
             return Err("Skipped: the original is online-only".to_string());
         }
 
-        // 4. Generate embedding
-        let mut engine = state.0.lock().unwrap();
-
-        let encode_original = |engine: &mut t_ai::AiEngine| {
+        // 4. Generate embedding. Concurrent indexing requests are coalesced into
+        // one batched vision-encoder run (see `t_ai_batch`), so this path must
+        // not hold the engine lock while it waits for its turn.
+        let encode_original = || -> Result<Vec<f32>, String> {
             if !t_utils::content_readable(&file_path) {
                 return Err("Skipped: the original is not local".to_string());
             }
+            let mut engine = state.0.lock().map_err(|e| e.to_string())?;
             engine.encode_image(&file_path)
         };
 
@@ -8099,42 +8102,34 @@ impl AFile {
         // Fallback to original file if thumbnail is missing or fails to process
         let embedding = match thumb {
             Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
-                let thumb_bytes = thumb.thumb_data.as_ref().unwrap();
+                let thumb_bytes = thumb.thumb_data.as_ref().unwrap().clone();
                 match panic::catch_unwind(AssertUnwindSafe(|| {
-                    engine.encode_image_from_bytes(thumb_bytes)
+                    crate::t_ai_batch::encode_image_from_bytes(app, thumb_bytes)
                 })) {
-                    Ok(res) => res.or_else(|_| {
-                        // If thumbnail processing fails (e.g. corrupted), try original
-                        match panic::catch_unwind(AssertUnwindSafe(|| {
-                            encode_original(&mut engine)
-                        })) {
-                            Ok(res2) => res2,
-                            Err(_) => Err(format!(
+                    Ok(Ok(embedding)) => embedding,
+                    // Corrupt thumbnail, or a panic inside the encoder: retry
+                    // once against the original file.
+                    _ => match panic::catch_unwind(AssertUnwindSafe(encode_original)) {
+                        Ok(res) => res?,
+                        Err(_) => {
+                            return Err(format!(
                                 "Embedding panic while encoding original image: {}",
                                 file_path
-                            )),
+                            ))
                         }
-                    }),
-                    // If thumbnail path panics, still try original once.
-                    Err(_) => match panic::catch_unwind(AssertUnwindSafe(|| {
-                        encode_original(&mut engine)
-                    })) {
-                        Ok(res2) => res2,
-                        Err(_) => Err(format!(
-                            "Embedding panic while encoding original image: {}",
-                            file_path
-                        )),
                     },
                 }
             }
-            _ => match panic::catch_unwind(AssertUnwindSafe(|| encode_original(&mut engine))) {
-                Ok(res) => res,
-                Err(_) => Err(format!(
-                    "Embedding panic while encoding original image: {}",
-                    file_path
-                )),
+            _ => match panic::catch_unwind(AssertUnwindSafe(encode_original)) {
+                Ok(res) => res?,
+                Err(_) => {
+                    return Err(format!(
+                        "Embedding panic while encoding original image: {}",
+                        file_path
+                    ))
+                }
             },
-        }?;
+        };
 
         // 5. Save to DB
         let _ =
@@ -8195,12 +8190,13 @@ impl AFile {
 
     /// search similar images
     pub fn search_similar_images(
+        app: &tauri::AppHandle,
         state: &State<t_ai::AiState>,
         params: ImageSearchParams,
     ) -> Result<Vec<Self>, String> {
         if params.scope_file_ids.as_ref().is_some_and(Vec::is_empty) { return Ok(Vec::new()); }
         // 1. Determine Target Embedding
-        let embedding_opt = Self::get_query_embedding(state, &params)?;
+        let embedding_opt = Self::get_query_embedding(app, state, &params)?;
         let embedding =
             embedding_opt.ok_or_else(|| "No file_id or search_text provided".to_string())?;
 
