@@ -158,6 +158,10 @@ async fn main() {
         eprintln!("Unhandled panic: {}", panic_info);
     }));
 
+    // If the optional CUDA accelerator pack is installed, make its DLLs
+    // discoverable before any inference session exists (CUDA provider + cuDNN).
+    t_gpu_pack::prepare_dll_search_path();
+
     // Provider probe child process (see t_ep::probe_in_child).
     if let Some(code) = run_ep_probe_if_requested() {
         std::process::exit(code);

@@ -444,6 +444,37 @@ pub fn install<F: FnMut(&str, u64, u64)>(mut progress: F) -> Result<InstalledPac
     Ok(installed)
 }
 
+/// Directory holding the installed pack DLLs (CUDA, cuDNN, ONNX Runtime GPU).
+pub fn bin_dir() -> Option<PathBuf> {
+    let dir = pack_dir()?.join("bin");
+    dir.is_dir().then_some(dir)
+}
+
+/// Make the pack DLLs discoverable by the loader before any inference session is
+/// created.
+///
+/// ONNX Runtime resolves the CUDA provider and its CUDA/cuDNN dependencies
+/// through the normal Windows search path, so the pack directory has to be added
+/// first. Returns the directory that was registered, if any.
+#[cfg(windows)]
+pub fn prepare_dll_search_path() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
+
+    let dir = bin_dir()?;
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    wide.push(0);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call.
+    let ok = unsafe { SetDllDirectoryW(PCWSTR(wide.as_ptr())) };
+    ok.is_ok().then_some(dir)
+}
+
+#[cfg(not(windows))]
+pub fn prepare_dll_search_path() -> Option<PathBuf> {
+    None
+}
+
 pub fn status() -> Option<InstalledPack> {
     let root = pack_dir()?;
     let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
