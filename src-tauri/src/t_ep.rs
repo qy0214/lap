@@ -184,6 +184,19 @@ pub fn plan_for(requested: &str) -> Vec<EpKind> {
     }
 }
 
+/// A GPU provider only counts as usable when it is *faster* than the CPU path.
+///
+/// Session creation and a successful run are not proof of GPU execution:
+/// DirectML on this host registers, runs, and reports the same latency as the
+/// CPU because the work happens on the CPU. Requiring a real margin removes that
+/// false positive.
+fn is_worthwhile(gpu_ms: Option<f64>, cpu_ms: Option<f64>) -> bool {
+    match (gpu_ms, cpu_ms) {
+        (Some(gpu), Some(cpu)) if cpu > 0.0 => gpu <= cpu * 0.8,
+        _ => false,
+    }
+}
+
 /// Decide which provider to use for this machine.
 ///
 /// `requested` comes from the settings (`auto` / `cpu` / `directml` / `cuda`).
@@ -199,28 +212,31 @@ pub fn decide(requested: &str) -> EpDecision {
     let forced = EpKind::parse(&requested_norm);
     let plan = plan_for(&requested_norm);
 
-    let mut probes = Vec::new();
+    // CPU baseline first: a GPU provider must beat it, not merely register.
+    let cpu_probe = probe_in_child(EpKind::Cpu, None, Duration::from_secs(60));
+    let cpu_ms = cpu_probe.latency_ms;
+
+    let mut probes = vec![cpu_probe];
     let mut chosen = EpKind::Cpu;
     let mut device = None;
     for (index, kind) in plan.iter().copied().enumerate() {
         if kind == EpKind::Cpu {
-            probes.push(EpProbe {
-                ep: EpKind::Cpu,
-                device: None,
-                adapter: Some("CPU pool".to_string()),
-                latency_ms: None,
-                ok: true,
-                reason: None,
-            });
-            if index == plan.len() - 1 || forced.is_none() {
-                chosen = EpKind::Cpu;
-            }
             break;
         }
         // GPU probes: device 0 first, then 1 (adapter order is not stable).
+        // A device is accepted only when it really beats the CPU baseline.
         let mut accepted = None;
         for candidate in [Some(0), Some(1)] {
-            let probe = probe_in_child(kind, candidate, Duration::from_secs(45));
+            let mut probe = probe_in_child(kind, candidate, Duration::from_secs(45));
+            if probe.ok && !is_worthwhile(probe.latency_ms, cpu_ms) {
+                probe.ok = false;
+                probe.reason = Some(match (probe.latency_ms, cpu_ms) {
+                    (Some(gpu), Some(cpu)) => format!(
+                        "no speedup over CPU ({gpu:.1} ms vs {cpu:.1} ms)"
+                    ),
+                    _ => "no measurable speedup over CPU".to_string(),
+                });
+            }
             let ok = probe.ok;
             probes.push(probe);
             if ok {
@@ -284,5 +300,24 @@ mod tests {
         }
         assert_eq!(EpKind::Cuda.as_str(), "cuda");
         assert_eq!(EpKind::parse("metal"), None);
+    }
+}
+#[cfg(test)]
+mod speedup_tests {
+    use super::is_worthwhile;
+
+    #[test]
+    fn gpu_must_beat_cpu_by_a_margin() {
+        // 20% faster is enough.
+        assert!(is_worthwhile(Some(80.0), Some(100.0)));
+        // Same speed as CPU (the DirectML false positive) is rejected.
+        assert!(!is_worthwhile(Some(100.0), Some(100.0)));
+        assert!(!is_worthwhile(Some(119.0), Some(100.0)));
+        // Marginal wins are rejected too.
+        assert!(!is_worthwhile(Some(95.0), Some(100.0)));
+        // Missing measurements never qualify.
+        assert!(!is_worthwhile(None, Some(100.0)));
+        assert!(!is_worthwhile(Some(10.0), None));
+        assert!(!is_worthwhile(Some(10.0), Some(0.0)));
     }
 }
