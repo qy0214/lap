@@ -207,22 +207,7 @@ fn get_migrations() -> Vec<Migration> {
         Migration {
             version: 28,
             description: "Index the list sort keys so deep OFFSET pages stay cheap",
-            // Every image view pages with `ORDER BY <sort_key> <dir>, a.id <dir>
-            // LIMIT ? OFFSET ?`. Without an index whose trailing column is `id`,
-            // SQLite walks the whole (fat) afiles row for every skipped row: on a
-            // 400k-row library `OFFSET 300000` measured 1841ms. With these
-            // composite indexes the skip happens inside a narrow index scan, so
-            // only the rows actually returned touch the table.
-            sql: "
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_added_at ON afiles(added_at, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_created_at ON afiles(created_at, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_modified_at ON afiles(modified_at, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_taken_date ON afiles(taken_date, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_name ON afiles(name COLLATE NOCASE, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_name_pinyin ON afiles(name_pinyin, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_size ON afiles(size, id);
-                CREATE INDEX IF NOT EXISTS idx_afiles_sort_file_type ON afiles(file_type, id);
-            ",
+            sql: "",
         },
     ]
 }
@@ -298,6 +283,39 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     }
 
     Ok(false)
+}
+
+
+/// Composite (sort_key, id) indexes that make deep `OFFSET` pages cheap.
+///
+/// Each index is created only when its columns exist: migration fixtures and
+/// very old catalogs may lack them, and a missing column must not abort the
+/// whole migration chain.
+fn migrate_sort_indexes(conn: &Connection) -> Result<(), String> {
+    let wanted: [(&str, &str, &[&str]); 8] = [
+        ("idx_afiles_sort_added_at", "afiles(added_at, id)", &["added_at"]),
+        ("idx_afiles_sort_created_at", "afiles(created_at, id)", &["created_at"]),
+        ("idx_afiles_sort_modified_at", "afiles(modified_at, id)", &["modified_at"]),
+        ("idx_afiles_sort_taken_date", "afiles(taken_date, id)", &["taken_date"]),
+        ("idx_afiles_sort_name", "afiles(name COLLATE NOCASE, id)", &["name"]),
+        ("idx_afiles_sort_name_pinyin", "afiles(name_pinyin, id)", &["name_pinyin"]),
+        ("idx_afiles_sort_size", "afiles(size, id)", &["size"]),
+        ("idx_afiles_sort_file_type", "afiles(file_type, id)", &["file_type"]),
+    ];
+    for (name, definition, columns) in wanted {
+        let mut ready = true;
+        for column in columns {
+            if !table_has_column(conn, "afiles", column)? {
+                ready = false;
+                break;
+            }
+        }
+        if ready {
+            conn.execute(&format!("CREATE INDEX IF NOT EXISTS {name} ON {definition}"), [])
+                .map_err(|e| format!("Migration 28 failed creating {name}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
@@ -637,6 +655,8 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 }
                 tx.pragma_update(None, "user_version", migration.version).map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())?;
+            } else if migration.version == 28 {
+                migrate_sort_indexes(conn)?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -779,11 +799,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 27);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 28);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 27);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 28);
     }
 
     #[test]
@@ -847,7 +867,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),27);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),28);
     }
 
     #[test]
@@ -863,7 +883,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 27);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 28);
     }
 
     #[test]
@@ -879,7 +899,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 27);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 28);
     }
 }
 
