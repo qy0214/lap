@@ -3,6 +3,13 @@
     all(not(debug_assertions), target_os = "windows"),
     windows_subsystem = "windows"
 )]
+// Audit follow-up (M4): keep the clippy signal useful. These two lints fire on
+// style choices this codebase makes deliberately -- collapsed `if let` chains and
+// wide internal helper signatures -- and together they were 371 of the 647
+// warnings, drowning the ones that indicate real problems. Everything else stays
+// enabled.
+#![allow(clippy::collapsible_if)]
+#![allow(clippy::too_many_arguments)]
 
 /**
  * Main entry point for the Tauri application.
