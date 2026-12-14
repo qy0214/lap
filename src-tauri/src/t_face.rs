@@ -1513,7 +1513,10 @@ pub fn run_face_indexing(
         progress.phase = "indexing".to_string();
     }
 
-    tauri::async_runtime::spawn(async move {
+    // Heavy, blocking work (200k-file scans, ONNX inference, clustering) must not
+    // occupy a tokio worker thread: doing so starves the IPC handlers that keep
+    // the UI responsive, which is exactly how a huge library "freezes" the app.
+    tauri::async_runtime::spawn_blocking(move || {
         // 1. Initialization
         let reset_status = || {
             if let Ok(mut running) = status_token.lock() {
@@ -1674,6 +1677,20 @@ pub fn run_face_indexing(
             let worker_model_dir = model_dir.clone();
             let worker_cancel = cancel_token.clone();
             workers.push(std::thread::spawn(move || {
+                // Keep the UI responsive on huge libraries: inference threads run
+                // below normal priority so rendering and IPC win the CPU.
+                #[cfg(windows)]
+                {
+                    unsafe extern "system" {
+                        fn GetCurrentThread() -> isize;
+                        fn SetThreadPriority(handle: isize, priority: i32) -> i32;
+                    }
+                    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+                    // SAFETY: pseudo-handle for the current thread; return ignored.
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                }
                 // Keeps the bounded queue's consumer count accurate so a
                 // producer blocked on a full queue stops when workers die.
                 let _guard = WorkerGuard {
