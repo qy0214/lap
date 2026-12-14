@@ -805,3 +805,31 @@ mod embedded_preview_size_tests {
         assert!(usable(640, 480, 640, 480));
     }
 }
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    /// Audit item M3: LibRaw is reached through unsafe FFI. Malformed RAW/JPEG
+    /// inputs must come back as errors rather than taking the process down.
+    #[test]
+    fn malformed_raw_inputs_do_not_panic() {
+        let dir = std::env::temp_dir().join(format!("lap-raw-robust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty.cr2", Vec::new()),
+            ("garbage.cr2", b"definitely not a raw file".to_vec()),
+            ("junk_jpeg.cr2", vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]),
+            ("dng_header_only.dng", vec![b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        ];
+        for (name, bytes) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let path = path.to_str().unwrap();
+            let _ = get_raw_dimensions(path);
+            let _ = get_raw_meta(path);
+            let _ = get_raw_thumbnail(path, 512, RawDisplayOptions::default());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

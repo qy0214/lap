@@ -341,3 +341,31 @@ mod tests {
         assert!(!opt.unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    /// Audit item M3: libheif is reached through unsafe FFI. Malformed inputs must
+    /// return errors instead of panicking or aborting the process.
+    #[test]
+    fn malformed_heif_inputs_do_not_panic() {
+        let dir = std::env::temp_dir().join(format!("lap-heif-robust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty.heic", Vec::new()),
+            ("garbage.heic", b"not a heic file".to_vec()),
+            // ftyp box that promises more bytes than the file has.
+            ("truncated.heic", vec![0, 0, 0, 24, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c', 0, 0, 0, 0]),
+            ("boxes_only.heic", vec![0, 0, 0, 16, b'f', b't', b'y', b'p', b'm', b'i', b'f', b'1', 0, 0, 0, 0]),
+        ];
+        for (name, bytes) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let path = path.to_str().unwrap();
+            let _ = get_heif_dimensions(path);
+            let _ = get_heif_thumbnail(path, 1, 512);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
