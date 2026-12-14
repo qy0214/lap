@@ -22,3 +22,6 @@ dist/
 
 # Local verification scratch (bench/eval reports, downloaded model packs)
 .verify/
+
+# python cache from scripts/
+__pycache__/
