@@ -4102,10 +4102,12 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                             return Ok(LibraryWork::Ready(()));
                         }
                     }
-                    crate::t_startup::ensure_ai(&app_handle, None)?;
-                    let ai_state: tauri::State<crate::t_ai::AiState> = app_handle.state();
-                    AFile::generate_embedding(&app_handle, &ai_state, task.file_id)
-                        .map(|_| LibraryWork::Ready(()))
+                    // CLIP embedding is ~0.39 CPU-seconds per photo (25x the
+                    // thumbnail build), so it no longer runs inside the scan task:
+                    // the library becomes visible right away and the search index
+                    // catches up through the background queue.
+                    crate::t_embed_queue::enqueue(&app_handle, &task.library_id, task.file_id);
+                    Ok(LibraryWork::Ready(()))
                 }).await.map_err(|e| e.to_string())?
             }
         }).await;
