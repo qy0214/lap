@@ -4467,6 +4467,21 @@ impl AFile {
     }
 
     /// fetch a file info from db by folder_id and file name
+    /// Point lookup for a file's row id via the (folder_id, name COLLATE
+    /// NOCASE) index. Existence checks and post-insert id recovery only need
+    /// the id; the full 50-column+JOIN fetch is reserved for paths that
+    /// actually read the stored record.
+    fn fetch_file_id(folder_id: i64, file_path: &str) -> Result<Option<i64>, String> {
+        let conn = open_conn()?;
+        conn.query_row(
+            "SELECT id FROM afiles WHERE folder_id = ?1 AND name = ?2",
+            params![folder_id, t_utils::get_file_name(file_path)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     pub fn fetch(folder_id: i64, file_path: &str) -> Result<Option<Self>, String> {
         let conn = open_conn()?;
         Self::fetch_with_conn(&conn, folder_id, file_path)
@@ -4635,9 +4650,15 @@ impl AFile {
     ) -> Result<(Self, i32), String> {
         let _xmp_scan = crate::metadata::xmp::sidecar_scan(last_scan_time);
         crate::t_scan_timing::add_catalog_count();
-        // Check if the file exists
+        // Check if the file exists with a point query on (folder_id, name).
+        // The full 50-column+JOIN fetch only runs when a stored record
+        // actually exists (cloud/metadata re-scan paths read its fields);
+        // brand-new files — the hot path of a first import — skip it.
         let fetch_start = Instant::now();
-        let mut existing_file = Self::fetch(folder_id, file_path)?;
+        let mut existing_file = match Self::fetch_file_id(folder_id, file_path)? {
+            Some(_) => Self::fetch(folder_id, file_path)?,
+            None => None,
+        };
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::Fetch,
             fetch_start.elapsed().as_micros() as u64,
@@ -4823,14 +4844,18 @@ impl AFile {
             return Self::add_to_db(folder_id, file_path, file_type, last_scan_time);
         }
 
+        // Skip the full 50-column+JOIN readback: the struct already carries
+        // every stored field, and the output-only columns it doesn't have
+        // (album_visible/has_thumbnail/has_embedding) match what a fresh row
+        // would report. A point query restores just the row id.
         let readback_start = Instant::now();
-        let new_file = Self::fetch(folder_id, file_path)?;
+        let new_file_id = Self::fetch_file_id(folder_id, file_path)?;
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::Readback,
             readback_start.elapsed().as_micros() as u64,
         );
-        if let Some(ref file) = new_file {
-            if let Some(file_id) = file.id {
+        let new_file = match new_file_id {
+            Some(file_id) => {
                 let xmp_start = Instant::now();
                 let xmp_result = Self::import_scanned_xmp(
                     file_id, file_path, crate::metadata::xmp::XmpImportMode::InitialScan,
@@ -4842,12 +4867,17 @@ impl AFile {
                     xmp_start.elapsed().as_micros() as u64,
                 );
                 if xmp_result {
+                    // Sidecar data changed the row; the refresh path still
+                    // re-reads the full record.
                     if let Some(refreshed) = Self::fetch(folder_id, file_path)? {
                         return Ok((refreshed, 1));
                     }
                 }
+                new_file_struct.id = Some(file_id);
+                Some(new_file_struct)
             }
-        }
+            None => None,
+        };
         new_file
             .map(|f| (f, 1))
             .ok_or_else(|| format!("Inserted file missing from DB: {}", file_path))
