@@ -204,6 +204,26 @@ fn get_migrations() -> Vec<Migration> {
             description: "Mark legacy directory statistics for backfill",
             sql: "",
         },
+        Migration {
+            version: 28,
+            description: "Index the list sort keys so deep OFFSET pages stay cheap",
+            // Every image view pages with `ORDER BY <sort_key> <dir>, a.id <dir>
+            // LIMIT ? OFFSET ?`. Without an index whose trailing column is `id`,
+            // SQLite walks the whole (fat) afiles row for every skipped row: on a
+            // 400k-row library `OFFSET 300000` measured 1841ms. With these
+            // composite indexes the skip happens inside a narrow index scan, so
+            // only the rows actually returned touch the table.
+            sql: "
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_added_at ON afiles(added_at, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_created_at ON afiles(created_at, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_modified_at ON afiles(modified_at, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_taken_date ON afiles(taken_date, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_name ON afiles(name COLLATE NOCASE, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_name_pinyin ON afiles(name_pinyin, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_size ON afiles(size, id);
+                CREATE INDEX IF NOT EXISTS idx_afiles_sort_file_type ON afiles(file_type, id);
+            ",
+        },
     ]
 }
 
