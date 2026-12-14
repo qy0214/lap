@@ -4159,6 +4159,26 @@ pub fn count_folder_files_filtered(path: &str, file_types: i64, excluded_folders
 
 fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders: &[String],
     small_image_filter: i64, is_cancelled: impl Fn() -> bool) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+    // Opening the album editor asks for the same counts repeatedly, and each call
+    // used to re-walk the whole tree (a second or two on a 150k-file library).
+    // Cache the answer for a few seconds; the directory mtime is part of the key,
+    // so any real change invalidates it immediately.
+    let cache_key = (
+        path.to_string(),
+        file_types,
+        excluded_folders.join("\u{1}"),
+        small_image_filter,
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    );
+    if let Some(fresh) = folder_count_cache_get(&cache_key) {
+        return Some(fresh);
+    }
+
     let mut folder_count = 0;
     let mut image_file_count = 0;
     let mut total_image_size = 0;
@@ -4180,6 +4200,8 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
         if entry_type.is_dir() {
             folder_count += 1;
         } else if entry_type.is_file() {
+            // One extension lookup per file: the old code parsed the same path
+            // twice and threw the first result away.
             let kind = get_file_type(entry.path().to_str().unwrap_or(""));
             let bit = match kind { Some(1) => 1, Some(2) => 2, Some(3) => 4, _ => 0 };
             if bit != 0 && file_types & bit == 0 { continue; }
@@ -4189,24 +4211,22 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
                 scan_file_count += 1;
                 total_scan_size += size;
             }
-            if let Some(file_ext_type) = get_file_type(entry.path().to_str().unwrap_or("")) {
-                match file_ext_type {
-                    1 | 3 => {
-                        image_file_count += 1;
-                        total_image_size += size;
-                    }
-                    2 => {
-                        video_file_count += 1;
-                        total_video_size += size;
-                    }
-                    _ => {}
+            match kind {
+                Some(1) | Some(3) => {
+                    image_file_count += 1;
+                    total_image_size += size;
                 }
+                Some(2) => {
+                    video_file_count += 1;
+                    total_video_size += size;
+                }
+                _ => {}
             }
         }
     }
 
     if is_cancelled() { return None; }
-    Some((
+    let counts = (
         folder_count,
         image_file_count,
         total_image_size,
@@ -4214,7 +4234,32 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
         total_video_size,
         scan_file_count,
         total_scan_size,
-    ))
+    );
+    folder_count_cache_put(cache_key, counts);
+    Some(counts)
+}
+
+type FolderCounts = (u64, u64, u64, u64, u64, u64, u64);
+type FolderCountKey = (String, i64, String, i64, u64);
+
+/// Short-lived cache for [`count_folder_files_cancellable`].
+static FOLDER_COUNT_CACHE: Lazy<Mutex<std::collections::HashMap<FolderCountKey, (Instant, FolderCounts)>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+const FOLDER_COUNT_TTL: Duration = Duration::from_secs(5);
+
+fn folder_count_cache_get(key: &FolderCountKey) -> Option<FolderCounts> {
+    let cache = FOLDER_COUNT_CACHE.lock().ok()?;
+    let (stamp, counts) = cache.get(key)?;
+    (stamp.elapsed() < FOLDER_COUNT_TTL).then_some(*counts)
+}
+
+fn folder_count_cache_put(key: FolderCountKey, counts: FolderCounts) {
+    if let Ok(mut cache) = FOLDER_COUNT_CACHE.lock() {
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(key, (Instant::now(), counts));
+    }
 }
 
 fn is_ignored_scan_sidecar(path: &Path) -> bool {
