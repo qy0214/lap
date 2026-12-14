@@ -209,6 +209,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Index the list sort keys so deep OFFSET pages stay cheap",
             sql: "",
         },
+        Migration {
+            version: 29,
+            description: "FTS5 trigram index over the searchable text columns",
+            sql: "",
+        },
     ]
 }
 
@@ -315,6 +320,55 @@ fn migrate_sort_indexes(conn: &Connection) -> Result<(), String> {
                 .map_err(|e| format!("Migration 28 failed creating {name}: {e}"))?;
         }
     }
+    Ok(())
+}
+
+/// FTS5 trigram index over the columns the quick search looks at.
+///
+/// The search used to OR seven `LIKE '%term%'` predicates, which cannot use an
+/// index, so every keystroke scanned the whole catalog. A trigram FTS5 table
+/// answers substring queries from an index instead. It uses external content, so
+/// the text stays in `afiles` and only trigrams are stored in the index.
+fn migrate_search_index(conn: &Connection) -> Result<(), String> {
+    let columns = [
+        "name",
+        "comments",
+        "e_title",
+        "e_headline",
+        "e_artist",
+        "e_copyright",
+        "e_software",
+    ];
+    for column in columns {
+        if !table_has_column(conn, "afiles", column)? {
+            return Ok(());
+        }
+    }
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS afiles_fts USING fts5(
+             name, comments, e_title, e_headline, e_artist, e_copyright, e_software,
+             content='afiles', content_rowid='id', tokenize='trigram'
+         );
+         INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild');",
+    )
+    .map_err(|e| format!("Migration 29 failed building the search index: {e}"))?;
+
+    let names = "rowid, name, comments, e_title, e_headline, e_artist, e_copyright, e_software";
+    let new_values = "new.id, new.name, new.comments, new.e_title, new.e_headline, new.e_artist, new.e_copyright, new.e_software";
+    let old_values = "old.id, old.name, old.comments, old.e_title, old.e_headline, old.e_artist, old.e_copyright, old.e_software";
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS afiles_fts_ai AFTER INSERT ON afiles BEGIN
+             INSERT INTO afiles_fts({names}) VALUES ({new_values});
+         END;
+         CREATE TRIGGER IF NOT EXISTS afiles_fts_ad AFTER DELETE ON afiles BEGIN
+             INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
+         END;
+         CREATE TRIGGER IF NOT EXISTS afiles_fts_au AFTER UPDATE ON afiles BEGIN
+             INSERT INTO afiles_fts(afiles_fts, {names}) VALUES ('delete', {old_values});
+             INSERT INTO afiles_fts({names}) VALUES ({new_values});
+         END;"
+    ))
+    .map_err(|e| format!("Migration 29 failed creating the search triggers: {e}"))?;
     Ok(())
 }
 
@@ -657,6 +711,8 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 tx.commit().map_err(|e| e.to_string())?;
             } else if migration.version == 28 {
                 migrate_sort_indexes(conn)?;
+            } else if migration.version == 29 {
+                migrate_search_index(conn)?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -799,11 +855,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
     }
 
     #[test]
@@ -867,7 +923,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
     }
 
     #[test]
@@ -883,7 +939,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
     }
 
     #[test]
@@ -899,7 +955,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 29);
     }
 }
 

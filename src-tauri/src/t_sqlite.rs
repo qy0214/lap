@@ -6176,6 +6176,21 @@ impl AFile {
 
     // helper to build search query conditions and params
     // Returns (joins_clause, where_clause, params)
+    /// True when this catalog has the FTS5 search index (migration 29).
+    fn search_index_available() -> bool {
+        open_conn()
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'afiles_fts'",
+                    [],
+                    |_| Ok(()),
+                )
+                .ok()
+            })
+            .is_some()
+    }
+
     fn build_search_query_parts(params: &QueryParams) -> (String, String, Vec<Box<dyn ToSql>>) {
         let mut joins = Vec::new();
         let mut conditions: Vec<String> =
@@ -6192,11 +6207,23 @@ impl AFile {
                 "a.e_copyright",
                 "a.e_software",
             ];
-            let matches = columns.map(|column| format!("{column} LIKE ? COLLATE NOCASE"));
-            conditions.push(format!("({})", matches.join(" OR ")));
-            let pattern = format!("%{}%", params.search_file_name);
-            for _ in columns {
-                sql_params.push(Box::new(pattern.clone()));
+            // The trigram FTS index answers substring queries from an index. The
+            // seven LIKE predicates stay as the fallback for catalogs that have
+            // not been migrated yet and for 1-2 character queries, which a
+            // trigram index cannot match.
+            if params.search_file_name.chars().count() >= 3 && Self::search_index_available() {
+                conditions.push(
+                    "a.id IN (SELECT rowid FROM afiles_fts WHERE afiles_fts MATCH ?)".to_string(),
+                );
+                let quoted = format!("\"{}\"", params.search_file_name.replace('"', "\"\""));
+                sql_params.push(Box::new(quoted));
+            } else {
+                let matches = columns.map(|column| format!("{column} LIKE ? COLLATE NOCASE"));
+                conditions.push(format!("({})", matches.join(" OR ")));
+                let pattern = format!("%{}%", params.search_file_name);
+                for _ in columns {
+                    sql_params.push(Box::new(pattern.clone()));
+                }
             }
         }
 
@@ -14214,7 +14241,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 28);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));
