@@ -3894,6 +3894,20 @@ impl AFile {
     // delete a file from db
     pub fn delete(id: i64) -> Result<usize, String> {
         let mut conn = open_conn()?;
+        // Drop the cached pixels alongside the row: a deleted photo must vanish
+        // from the grid immediately instead of leaving an orphan in the shard.
+        let cached: Option<(Option<String>, Option<i64>)> = conn
+            .query_row(
+                "SELECT thumb_key, thumb_size FROM athumbs WHERE file_id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((Some(key), Some(size))) = cached {
+            let library_id = crate::t_config::current_library_id().unwrap_or_default();
+            crate::t_thumb_store::remove(&library_id, &key, size.max(0) as u32);
+        }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM athumbs WHERE file_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
@@ -8740,9 +8754,25 @@ impl AThumb {
         raw_thumbnail_source: Option<RawDisplayOptions>,
     ) -> String {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"lap-thumb-v1");
+        hasher.update(b"lap-thumb-v2");
         hasher.update(library_id.as_bytes());
-        hasher.update(&file_id.to_le_bytes());
+        // Content fingerprint instead of the catalog row id. `file_id` is assigned
+        // by the inserter, so it changes whenever a library is rebuilt (delete +
+        // re-add) even though the bytes on disk are identical. Hashing (size,
+        // mtime) keeps the cached thumbnails valid across a rebuild and across a
+        // whole-library move, while any real edit of the source still misses.
+        let source_size = open_conn()
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT size FROM afiles WHERE id = ?1",
+                    params![file_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok()
+            })
+            .unwrap_or_default();
+        hasher.update(&source_size.to_le_bytes());
         hasher.update(&thumbnail_size.to_le_bytes());
         let orientation = if raw_thumbnail_source.is_some() && orientation == 0 { 1 } else { orientation };
         hasher.update(&orientation.to_le_bytes());

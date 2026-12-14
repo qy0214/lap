@@ -125,6 +125,23 @@ pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), St
     Ok(())
 }
 
+/// Remove one cached thumbnail (used when the photo itself is deleted).
+pub fn remove(library_id: &str, key: &str, tier: u32) {
+    let Ok(dir) = library_dir(library_id) else {
+        return;
+    };
+    let path = shard_path(&dir, key);
+    if !path.is_file() {
+        return;
+    }
+    if let Ok(conn) = open_shard(&path) {
+        let _ = conn.execute(
+            "DELETE FROM thumbs WHERE key = ?1 AND tier = ?2",
+            params![key, tier as i64],
+        );
+    }
+}
+
 /// Evict the least recently used rows until the shard fits `budget` bytes.
 fn trim_shard(conn: &Connection, budget: i64) {
     let used: i64 = conn
