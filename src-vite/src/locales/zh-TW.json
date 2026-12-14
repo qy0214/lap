@@ -1920,7 +1920,8 @@
         "manual_download": "開啟發佈頁",
         "platform_unavailable": "目前平台的更新暫不可用，請稍後再試。",
         "failed_check": "無法檢查更新",
-        "failed_install": "無法安裝更新"
+        "failed_install": "無法安裝更新",
+        "open_releases": "打開發佈頁"
       }
     },
     "maintenance": {

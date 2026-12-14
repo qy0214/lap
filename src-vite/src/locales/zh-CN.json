@@ -1920,7 +1920,8 @@
         "manual_download": "打开发布页",
         "platform_unavailable": "当前平台的更新暂不可用，请稍后重试。",
         "failed_check": "检查更新失败",
-        "failed_install": "安装更新失败"
+        "failed_install": "安装更新失败",
+        "open_releases": "打开发布页"
       }
     },
     "maintenance": {

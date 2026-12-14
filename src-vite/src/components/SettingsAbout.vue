@@ -101,6 +101,13 @@
           ></progress>
         </div>
         <button
+          v-if="updateChannel === 'experiment'"
+          class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70 hover:text-base-content shrink-0"
+          @click="openReleasesPage"
+        >
+          {{ $t('settings.about.auto_update.open_releases') }}
+        </button>
+        <button
           class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70 hover:text-base-content shrink-0"
           :disabled="isCheckingUpdate || isInstallingUpdate || isDownloadingUpdate"
           @click="handleUpdateAction"
@@ -133,7 +140,8 @@
 import { computed, ref, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getPackageInfo, getBuildTime } from '@/common/api';
-import { useAppUpdater } from '@/common/updater';
+import { useAppUpdater, MANUAL_RELEASES_URL } from '@/common/updater';
+import { openExternalUrl } from '@/common/api';
 import { config } from '@/common/config';
 import { IconGithub, IconLink, IconLock, IconFocus, IconHeart } from '@/common/icons';
 import iconLogo from '@/assets/images/icon.png';
@@ -184,6 +192,12 @@ const {
   silent: true,
   channel: computed(() => (config.settings.updateChannel || 'experiment') as 'experiment' | 'upstream'),
 });
+
+// The manual channel never installs anything, so the Releases page must stay
+// reachable even when the version check says we are current.
+function openReleasesPage() {
+  void openExternalUrl(MANUAL_RELEASES_URL);
+}
 
 // Which mechanism the selected channel uses, spelled out under the status line.
 const updateChannelHint = computed(() => {
