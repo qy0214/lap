@@ -71,6 +71,195 @@ struct Anchor {
     cy: f32,
 }
 
+/// Which detector to load.
+///
+/// SCRFD-10GF (`det_10g.onnx`) finds ~60% more faces than the 500MF model at
+/// the same confidence gate on real archive photos, which matters far more for
+/// clustering than the extra inference cost. `LAP_FACE_DET_MODEL=fast` forces
+/// the light model (useful on weak CPUs); the light model is also the fallback
+/// when the high-quality file is absent.
+pub(crate) fn detect_model_path(model_dir: &std::path::Path) -> std::path::PathBuf {
+    let hq = model_dir.join(crate::t_common::DETECTION_MODEL_HQ);
+    let light = model_dir.join(crate::t_common::DETECTION_MODEL);
+    let force_fast = std::env::var("LAP_FACE_DET_MODEL")
+        .map(|v| v.eq_ignore_ascii_case("fast") || v == "500m")
+        .unwrap_or(false);
+    if !force_fast && hq.exists() {
+        hq
+    } else {
+        light
+    }
+}
+
+/// ArcFace 5-point reference template for a 112x112 aligned crop
+/// (left eye, right eye, nose, left mouth corner, right mouth corner).
+#[rustfmt::skip]
+const ARCFACE_TEMPLATE: [(f32, f32); 5] = [
+    (38.2946, 51.6963),
+    (73.5318, 51.5014),
+    (56.0252, 71.7366),
+    (41.5493, 92.3655),
+    (70.7299, 92.2041),
+];
+
+/// Similarity transform (uniform scale + rotation + translation, no reflection)
+/// in the complex plane: `dst = k * (src - src_mean) + dst_mean` with `k = a + bi`.
+struct SimilarityTransform {
+    a: f32,
+    b: f32,
+    src_mean: (f32, f32),
+    dst_mean: (f32, f32),
+}
+
+impl SimilarityTransform {
+    fn estimate(src: &[(f32, f32)], dst: &[(f32, f32)]) -> Option<Self> {
+        if src.len() != dst.len() || src.len() < 2 {
+            return None;
+        }
+        let n = src.len() as f32;
+        let mut src_mean = (0.0f32, 0.0f32);
+        let mut dst_mean = (0.0f32, 0.0f32);
+        for (s, d) in src.iter().zip(dst.iter()) {
+            if !s.0.is_finite() || !s.1.is_finite() || !d.0.is_finite() || !d.1.is_finite() {
+                return None;
+            }
+            src_mean.0 += s.0;
+            src_mean.1 += s.1;
+            dst_mean.0 += d.0;
+            dst_mean.1 += d.1;
+        }
+        src_mean = (src_mean.0 / n, src_mean.1 / n);
+        dst_mean = (dst_mean.0 / n, dst_mean.1 / n);
+
+        // k = sum(dst' * conj(src')) / sum(|src'|^2)
+        let (mut num_a, mut num_b, mut den) = (0.0f32, 0.0f32, 0.0f32);
+        for (s, d) in src.iter().zip(dst.iter()) {
+            let sx = s.0 - src_mean.0;
+            let sy = s.1 - src_mean.1;
+            let dx = d.0 - dst_mean.0;
+            let dy = d.1 - dst_mean.1;
+            num_a += dx * sx + dy * sy;
+            num_b += dy * sx - dx * sy;
+            den += sx * sx + sy * sy;
+        }
+        if den <= f32::EPSILON {
+            return None;
+        }
+        let a = num_a / den;
+        let b = num_b / den;
+        if !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        Some(Self {
+            a,
+            b,
+            src_mean,
+            dst_mean,
+        })
+    }
+
+    /// Uniform scale factor implied by the transform.
+    fn scale(&self) -> f32 {
+        (self.a * self.a + self.b * self.b).sqrt()
+    }
+
+    /// Map a point from the aligned destination space back to the source image.
+    fn inverse(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let m = self.a * self.a + self.b * self.b;
+        if m <= f32::EPSILON {
+            return self.src_mean;
+        }
+        let u = dx - self.dst_mean.0;
+        let v = dy - self.dst_mean.1;
+        (
+            (self.a * u + self.b * v) / m + self.src_mean.0,
+            (-self.b * u + self.a * v) / m + self.src_mean.1,
+        )
+    }
+}
+
+/// Bilinear RGB sample with edge clamping.
+fn sample_bilinear(rgb: &image::RgbImage, x: f32, y: f32) -> [f32; 3] {
+    let max_x = rgb.width().saturating_sub(1) as f32;
+    let max_y = rgb.height().saturating_sub(1) as f32;
+    let x = x.clamp(0.0, max_x);
+    let y = y.clamp(0.0, max_y);
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(rgb.width().saturating_sub(1));
+    let y1 = (y0 + 1).min(rgb.height().saturating_sub(1));
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let p00 = rgb.get_pixel(x0, y0).0;
+    let p10 = rgb.get_pixel(x1, y0).0;
+    let p01 = rgb.get_pixel(x0, y1).0;
+    let p11 = rgb.get_pixel(x1, y1).0;
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
+        let bottom = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
+        out[c] = top * (1.0 - fy) + bottom * fy;
+    }
+    out
+}
+
+/// Warp a face onto the ArcFace 112x112 template using its 5 keypoints
+/// (insightface `norm_crop` equivalent). Returns `None` when landmarks are
+/// missing or the estimated transform is implausible, so the caller can fall
+/// back to the legacy box crop.
+fn align_face_to_template(img: &DynamicImage, bbox: &FaceBox) -> Option<image::RgbImage> {
+    const SIZE: u32 = 112;
+    let landmarks = bbox.landmarks.as_ref()?;
+    if landmarks.len() != 5 {
+        return None;
+    }
+    let transform = SimilarityTransform::estimate(landmarks, &ARCFACE_TEMPLATE)?;
+    // The template spans ~32px between the eyes at 112px; a scale far outside
+    // this band means the keypoints are garbage (glare, motion blur, occluded).
+    let scale = transform.scale();
+    if !(0.2..=10.0).contains(&scale) {
+        return None;
+    }
+    let rgb = img.to_rgb8();
+    let mut out = image::RgbImage::new(SIZE, SIZE);
+    for dy in 0..SIZE {
+        for dx in 0..SIZE {
+            // Pixel centres: the template coordinates are in +/-0.5 shifted
+            // pixel space, so add 0.5 when sampling.
+            let (sx, sy) = transform.inverse(dx as f32 + 0.5, dy as f32 + 0.5);
+            let px = sample_bilinear(&rgb, sx - 0.5, sy - 0.5);
+            out.put_pixel(
+                dx,
+                dy,
+                image::Rgb([
+                    px[0].round().clamp(0.0, 255.0) as u8,
+                    px[1].round().clamp(0.0, 255.0) as u8,
+                    px[2].round().clamp(0.0, 255.0) as u8,
+                ]),
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Legacy padded box crop resized to 112x112 (no alignment).
+fn box_crop_face(img: &DynamicImage, bbox: &FaceBox) -> image::RgbImage {
+    let padding = 0.2;
+    let x = (bbox.x - bbox.width * padding).max(0.0) as u32;
+    let y = (bbox.y - bbox.height * padding).max(0.0) as u32;
+    let w = (bbox.width * (1.0 + 2.0 * padding)) as u32;
+    let h = (bbox.height * (1.0 + 2.0 * padding)) as u32;
+    let max_x = (x + w).min(img.width());
+    let max_y = (y + h).min(img.height());
+    let crop = img.crop_imm(x, y, max_x.saturating_sub(x), max_y.saturating_sub(y));
+    crop.resize_exact(
+        112,
+        112,
+        image::imageops::FilterType::Triangle,
+    )
+    .into_rgb8()
+}
+
 /// Load an image for face analysis.
 ///
 /// JPEG originals are decoded with libjpeg-turbo scaled decoding targeted at
@@ -691,7 +880,7 @@ pub(crate) fn probe_provider(
     model_dir: &std::path::Path,
 ) -> Result<f64, String> {
     use crate::t_ep::EpKind;
-    let det = model_dir.join(t_common::DETECTION_MODEL);
+    let det = detect_model_path(model_dir);
     if !det.exists() {
         return Err(format!("detection model missing: {}", det.display()));
     }
@@ -750,7 +939,7 @@ impl GpuProbe {
 /// 2x); when false (user forced GPU) any working device that is at least not
 /// slower than the CPU is accepted, and the fastest one wins.
 fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) -> GpuProbe {
-    let det = model_dir.join(t_common::DETECTION_MODEL);
+    let det = detect_model_path(model_dir);
     if !det.exists() {
         return GpuProbe::rejected();
     }
@@ -932,7 +1121,7 @@ impl FaceEngine {
             return Ok(());
         }
 
-        let detection_model_path = model_dir.join(t_common::DETECTION_MODEL);
+        let detection_model_path = detect_model_path(model_dir);
         let embedding_model_path = model_dir.join(t_common::EMBEDDING_MODEL);
 
         // Check if models exist
@@ -1012,9 +1201,13 @@ impl FaceEngine {
 
         if let Some(slice) = array.as_slice_mut() {
             let area = (target_size as usize) * (target_size as usize);
-            let offset_b = 0;
+            // Plane order must be RGB: SCRFD is trained with swapRB=True, so
+            // plane 0 holds red. Feeding BGR shifts the response slightly and
+            // costs recall on low-contrast faces.
+            let bgr = detection_plane_bgr();
+            let offset_r = if bgr { area * 2 } else { 0 };
             let offset_g = area;
-            let offset_r = area * 2;
+            let offset_b = if bgr { 0 } else { area * 2 };
             let target_w = target_size as usize;
 
             for (x, y, pixel) in rgb_img.enumerate_pixels() {
@@ -1024,9 +1217,9 @@ impl FaceEngine {
 
                 let idx = (y as usize) * target_w + (x as usize);
 
-                slice[offset_b + idx] = b;
-                slice[offset_g + idx] = g;
                 slice[offset_r + idx] = r;
+                slice[offset_g + idx] = g;
+                slice[offset_b + idx] = b;
             }
         } else {
             // Fallback if array is not contiguous (should not happen with default init)
@@ -1035,9 +1228,9 @@ impl FaceEngine {
                 let g = (pixel[1] as f32 - 127.5) / 128.0;
                 let b = (pixel[2] as f32 - 127.5) / 128.0;
 
-                array[[0, 0, y as usize, x as usize]] = b; // Blue
-                array[[0, 1, y as usize, x as usize]] = g; // Green
-                array[[0, 2, y as usize, x as usize]] = r; // Red
+                array[[0, 0, y as usize, x as usize]] = r;
+                array[[0, 1, y as usize, x as usize]] = g;
+                array[[0, 2, y as usize, x as usize]] = b;
             }
         }
 
@@ -1067,10 +1260,15 @@ impl FaceEngine {
             let confidence_threshold = 0.6;
 
             for (i, &stride) in strides.iter().enumerate() {
-                let (score_idx, box_idx, _) = indices[i];
+                let (score_idx, box_idx, kps_idx) = indices[i];
 
                 let scores_tensor = &outputs[score_idx];
                 let boxes_tensor = &outputs[box_idx];
+                let kps_tensor = if kps_idx < outputs.len() {
+                    Some(&outputs[kps_idx])
+                } else {
+                    None
+                };
 
                 let (_, scores_data) = scores_tensor
                     .try_extract_tensor::<f32>()
@@ -1078,6 +1276,13 @@ impl FaceEngine {
                 let (_, boxes_data) = boxes_tensor
                     .try_extract_tensor::<f32>()
                     .map_err(|e| format!("Failed stride {} boxes: {}", stride, e))?;
+                // SCRFD also regresses the 5 facial landmarks; without them the
+                // 112x112 crop is only a stretch-resize and the embedding loses
+                // accuracy on yawed faces. Missing output => box-only mode.
+                let kps_data = match kps_tensor {
+                    Some(t) => t.try_extract_tensor::<f32>().ok().map(|(_, d)| d),
+                    None => None,
+                };
 
                 let feature_map_w = target_size / stride;
                 let feature_map_h = target_size / stride;
@@ -1119,13 +1324,45 @@ impl FaceEngine {
                     let original_x2 = x2 * inv_scale_x;
                     let original_y2 = y2 * inv_scale_y;
 
+                    // Decode the 5 keypoints: SCRFD stores them as stride-scaled
+                    // offsets from the same anchor centre as the box distances.
+                    let landmarks = kps_data.and_then(|data| {
+                        let base = j * 10;
+                        if data.len() < base + 10 {
+                            return None;
+                        }
+                        let mut pts = Vec::with_capacity(5);
+                        for k in 0..5 {
+                            let px = anchor.cx + data[base + k * 2] * stride as f32;
+                            let py = anchor.cy + data[base + k * 2 + 1] * stride as f32;
+                            pts.push((px * inv_scale_x, py * inv_scale_y));
+                        }
+                        // Reject degenerate landmark sets (can happen on very
+                        // small detections) so the caller falls back to box mode.
+                        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+                        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+                        for &(px, py) in &pts {
+                            if !px.is_finite() || !py.is_finite() {
+                                return None;
+                            }
+                            min_x = min_x.min(px);
+                            max_x = max_x.max(px);
+                            min_y = min_y.min(py);
+                            max_y = max_y.max(py);
+                        }
+                        if max_x - min_x < 4.0 || max_y - min_y < 4.0 {
+                            return None;
+                        }
+                        Some(pts)
+                    });
+
                     all_detections.push(FaceBox {
                         x: original_x1,
                         y: original_y1,
                         width: original_x2 - original_x1,
                         height: original_y2 - original_y1,
                         confidence: score,
-                        landmarks: None,
+                        landmarks,
                     });
                 }
             }
@@ -1174,37 +1411,15 @@ impl FaceEngine {
         img: &DynamicImage,
         bbox: &FaceBox,
     ) -> Result<Vec<f32>, String> {
-        // Crop face region with some padding
-        let padding = 0.2;
-        let x = (bbox.x - bbox.width * padding).max(0.0) as u32;
-        let y = (bbox.y - bbox.height * padding).max(0.0) as u32;
-        let w = (bbox.width * (1.0 + 2.0 * padding)) as u32;
-        let h = (bbox.height * (1.0 + 2.0 * padding)) as u32;
-
-        let max_x = (x + w).min(img.width());
-        let max_y = (y + h).min(img.height());
-
-        // Optimize: check if we can reuse the crop or if we need to resize
-        // MobileFaceNet expects 112x112
-        let target_size = 112;
-        let face_crop = img.crop_imm(x, y, max_x - x, max_y - y);
-        let rgb_buf;
-        let rgb_face = if face_crop.width() == target_size && face_crop.height() == target_size {
-            if let Some(buf) = face_crop.as_rgb8() {
-                buf
-            } else {
-                rgb_buf = face_crop.to_rgb8();
-                &rgb_buf
-            }
+        // Align with the 5 detected keypoints (ArcFace template). Falls back to
+        // the padded box crop when the detector produced no usable landmarks.
+        let rgb_face = match if legacy_alignment_disabled() {
+            None
         } else {
-            rgb_buf = face_crop
-                .resize_exact(
-                    target_size,
-                    target_size,
-                    image::imageops::FilterType::Triangle,
-                )
-                .into_rgb8();
-            &rgb_buf
+            align_face_to_template(img, bbox)
+        } {
+            Some(aligned) => aligned,
+            None => box_crop_face(img, bbox),
         };
 
         // Normalize: (pixel - 127.5) / 128.0
@@ -2056,6 +2271,23 @@ pub fn run_face_indexing(
 }
 
 pub mod bench;
+pub mod eval;
+
+/// Escape hatch used by `lap face-eval` to measure the pre-alignment pipeline:
+/// `LAP_FACE_LEGACY_ALIGN=1` restores the padded box crop.
+fn legacy_alignment_disabled() -> bool {
+    std::env::var("LAP_FACE_LEGACY_ALIGN")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Escape hatch used by `lap face-eval`: `LAP_FACE_BGR=1` feeds the detector
+/// BGR planes (the legacy behaviour) instead of RGB.
+fn detection_plane_bgr() -> bool {
+    std::env::var("LAP_FACE_BGR")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
 
 #[cfg(test)]
 mod queue_tests {

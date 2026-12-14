@@ -167,6 +167,46 @@ async fn main() {
         std::process::exit(code);
     }
 
+    // Identity-separability evaluation on a labelled library:
+    //   lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--out report.json]
+    if let Some(parsed) = t_face::eval::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok((options, out)) => match t_face::eval::run(&options) {
+                Ok(report) => {
+                    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    bench_println(&json);
+                    match out {
+                        Some(path) => match std::fs::write(&path, format!("{}\n", json)) {
+                            Ok(()) => {
+                                bench_eprintln(&format!("Report written to {}", path.display()));
+                                0
+                            }
+                            Err(e) => {
+                                bench_eprintln(&format!(
+                                    "Failed to write {}: {}",
+                                    path.display(),
+                                    e
+                                ));
+                                1
+                            }
+                        },
+                        None => 0,
+                    }
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("Evaluation failed: {}", e));
+                    1
+                }
+            },
+            Err(message) => {
+                bench_eprintln(&message);
+                2
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
     // Headless benchmark, before any window/database setup so it can be
     // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]
     if let Some(parsed) = t_face::bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {

@@ -141,6 +141,9 @@ pub const AI_TOKENIZER: &str = "tokenizer.json";
 
 // models
 pub const DETECTION_MODEL: &str = "det_500m.onnx"; // RetinaFace
+/// High-quality SCRFD-10GF detector; preferred when present (see
+/// `t_face::detect_model_path`).
+pub const DETECTION_MODEL_HQ: &str = "det_10g.onnx";
 pub const EMBEDDING_MODEL: &str = "w600k_mbf.onnx"; // MobileFaceNet
 
 // Quality thresholds - Recommended Values
