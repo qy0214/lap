@@ -123,7 +123,7 @@ export const useFileMenuItems = (
       {
         label: String(localeMsg.value.menu.file.compare_selected_images || 'Compare selected images...'),
         icon: markRaw(selectionCount >= 3 ? IconSplitOn4 : IconSplitOn),
-        disabled: kind !== 'image' || selectionCount < 2 || options?.selectionHasCloudOnly?.value,
+        disabled: Boolean(kind !== 'image' || selectionCount < 2 || options?.selectionHasCloudOnly?.value),
         action: createAction('compare-selected-images'),
       },
       // A mixed image+video selection has no single external-app target, so
