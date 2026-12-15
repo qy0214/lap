@@ -102,10 +102,13 @@ jobs:
           pnpm run test:file-actions
           pnpm run test:image-viewer-ui
           pnpm run test:tags
+          pnpm run test:xmp
+          pnpm run test:file-info
+          pnpm run test:shortcuts
 
       # Production code only (test modules are stripped): the number is small and
-      # tracked so a new unwrap/expect in a hot path shows up in the diff.
-      - name: Production unwrap baseline
+      # tracked so a new unwrap/expect/panic in a hot path shows up in the diff.
+      - name: Production unwrap/expect/panic baseline
         run: python scripts/count_unwraps.py --check
 
       # Deny warnings so a style regression cannot creep back in unnoticed.
