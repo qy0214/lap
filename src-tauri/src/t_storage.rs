@@ -236,6 +236,7 @@ fn migrate_db_storage(new_dir: Option<&str>) -> Result<DbStorageChangeResult, St
 
 fn copy_library_database(source: &Path, target_dir: &Path, library_id: &str) -> Result<(), String> {
     let target = target_dir.join(format!("{}.db", library_id));
+    let previous = target_dir.join(format!(".{library_id}.bak"));
     // Finish copying before replacing the destination; keep the source on every failure.
     let staged = target_dir.join(format!(".{}-{}.tmp", library_id, Uuid::new_v4()));
     let result = (|| {
@@ -246,7 +247,9 @@ fn copy_library_database(source: &Path, target_dir: &Path, library_id: &str) -> 
             .open(&staged)
             .and_then(|file| file.sync_all())
             .map_err(|e| format!("Failed to flush database copy: {}", e))?;
-        for suffix in [".db-wal", ".db-shm", ".db"] {
+        // A WAL/shm pair belongs to the file it was written for; leaving one
+        // behind next to a fresh database would make SQLite replay it.
+        for suffix in [".db-wal", ".db-shm"] {
             let stale = target_dir.join(format!("{}{}", library_id, suffix));
             match fs::remove_file(&stale) {
                 Ok(()) => {}
@@ -254,8 +257,26 @@ fn copy_library_database(source: &Path, target_dir: &Path, library_id: &str) -> 
                 Err(e) => return Err(format!("Failed to replace '{}': {}", stale.display(), e)),
             }
         }
-        fs::rename(&staged, &target)
-            .map_err(|e| format!("Failed to install database '{}': {}", target.display(), e))
+        // Move the existing copy aside instead of deleting it: if publishing the
+        // staged file fails, the previous copy is still there to restore.
+        if previous.exists() {
+            fs::remove_file(&previous)
+                .map_err(|e| format!("Failed to replace '{}': {}", previous.display(), e))?;
+        }
+        if target.exists() {
+            fs::rename(&target, &previous)
+                .map_err(|e| format!("Failed to replace '{}': {}", target.display(), e))?;
+        }
+        match fs::rename(&staged, &target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&previous);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::rename(&previous, &target);
+                Err(format!("Failed to install database '{}': {error}", target.display()))
+            }
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staged);
