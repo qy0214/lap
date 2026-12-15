@@ -1,5 +1,8 @@
 // One queue for all thumbnail batches in the main grid. Running IPC requests
 // finish normally; only queued work can be discarded or reprioritized.
+/**
+ * @param {{ loadBatch: (tasks: any[]) => any, priority: (task: any) => number | null, concurrency?: number | (() => number), batchSize?: number }} options
+ */
 export function createThumbnailScheduler({ loadBatch, priority, concurrency = 4, batchSize = 4 }) {
   // `concurrency` may be a number or a () => number so callers can adapt it
   // asynchronously (e.g. after fetching a device profile from the backend).
@@ -49,7 +52,7 @@ export function createThumbnailScheduler({ loadBatch, priority, concurrency = 4,
     while (active < concurrencyOf()) {
       const queued = [...tasks.values()]
         .filter(task => !task.running && taskPriority(task) != null)
-        .sort((a, b) => taskPriority(a) - taskPriority(b));
+        .sort((a, b) => (taskPriority(a) ?? 0) - (taskPriority(b) ?? 0));
       if (!queued.length) break;
       // A batch must use one library/view context, thumbnail size and cache policy.
       const batch = queued.filter(task => task.group === queued[0].group).slice(0, batchSize);

@@ -85,7 +85,10 @@ export interface ExternalAppLookup {
 }
 
 export type ExternalAppTarget =
-  | { kind: 'empty' | 'mixed' | 'no-app' | 'no-files' }
+  | { kind: 'empty' }
+  | { kind: 'mixed' }
+  | { kind: 'no-app' }
+  | { kind: 'no-files' }
   | { kind: 'image' | 'video'; appPath: string; paths: string[] };
 
 /** Resolve the external app and file paths without emitting UI warnings. */

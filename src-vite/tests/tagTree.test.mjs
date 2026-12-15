@@ -218,7 +218,7 @@ test("virtual scroll keeps an offscreen editor mounted without forcing its scrol
   const props = { items: Array.from({ length: 400 }, (_, id) => ({ id })), gridItems: 1, pinnedIndex: 399 };
   const range = ref({ start: 0, end: 12 });
   const rows = new Function('computed', 'props', 'visibleRange', 'totalCount',
-    source.slice(start, end) + ';return visibleItems;')(computed, props, range, { value: 400 });
+    ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 }) + ';return visibleItems;')(computed, props, range, { value: 400 });
   assert.equal(rows.value.length, 13);
   assert.equal(rows.value.at(-1).index, 399);
   range.value = { start: 390, end: 400 };

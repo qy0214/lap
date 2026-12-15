@@ -900,7 +900,7 @@ export function getAssetSrc(filePath: string, fileVersion = 0): string {
 }
 
 // get country name from country code
-export function getCountryName(cc: string, lang: string = 'en'): string {
+export function getCountryName(cc: string | null | undefined, lang: string = 'en'): string {
   const normalized = String(cc || '').trim().toUpperCase();
   if (!normalized) return '';
   try {

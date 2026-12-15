@@ -726,20 +726,20 @@ async function loadCachedAlbumTree(album: Album) {
   album.children = buildFilteredFolderTree(folders, new Set(folders.map((folder: AlbumFolderRecord) => folder.path)));
 }
 
-const filteredAlbumResults = computed<FilteredAlbumResult[]>(() => {
+const filteredAlbumResults = computed(() => {
   const query = normalizedFolderSearch.value;
   if (!query && !favoriteFoldersOnly.value) {
-    return albums.value.map(album => ({
+    return albums.value.map((album): FilteredAlbumResult => ({
       album,
       rootFolderMatches: false,
       visibleFolderPaths: new Set<string>(),
       matchedFolderPaths: new Set<string>(),
       hasMatches: false,
-      folderTree: [],
+      folderTree: [] as Folder[],
     }));
   }
 
-  return albums.value.flatMap((album) => {
+  return albums.value.flatMap((album): FilteredAlbumResult[] => {
     const albumFolders = folderSearchFoldersByAlbum.value.get(Number(album.id)) || [];
     const rootFolder = albumFolders.find(folder => folder.path === album.path) || {
       id: -Number(album.id),
@@ -747,9 +747,9 @@ const filteredAlbumResults = computed<FilteredAlbumResult[]>(() => {
       name: getFolderName(album.path),
       path: album.path,
     };
-    const rootFolderMatches = query.length > 0
+    const rootFolderMatches = Boolean(query.length > 0
       && (!favoriteFoldersOnly.value || rootFolder.is_favorite)
-      && getFolderName(album.path).toLocaleLowerCase().includes(query);
+      && getFolderName(album.path).toLocaleLowerCase().includes(query));
     const rootFolderVisible = rootFolderMatches
       || (!query && favoriteFoldersOnly.value && rootFolder.is_favorite);
     const folders = albumFolders.filter(folder => folder.path !== album.path);

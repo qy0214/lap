@@ -511,6 +511,10 @@ export async function openExternalUrl(url) {
   }
 }
 
+/**
+ * @param {string} filePath
+ * @param {string | null} [companionPath]
+ */
 export async function setDesktopWallpaper(filePath, companionPath = null) {
   return invoke('set_desktop_wallpaper', { filePath, companionPath });
 }
@@ -1222,6 +1226,13 @@ export async function moveFile(fileId, filePath, newFolderId, newFolderPath, con
   return null;
 }
 
+/**
+ * @param {number} fileId
+ * @param {string} filePath
+ * @param {string} newFolderPath
+ * @param {string} [conflictPolicy]
+ * @param {number | null} [batchId]
+ */
 export async function moveFileOutsideLibrary(fileId, filePath, newFolderPath, conflictPolicy = 'keep_both', batchId = null) {
   try {
     return await invoke('move_file_outside_library', { fileId, filePath, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
@@ -1279,6 +1290,11 @@ export async function deleteDbFile(fileId) {
   }
 }
 
+/**
+ * @param {Array<{ fileId: number, filePath: string }>} files
+ * @param {boolean} [permanently]
+ * @param {{ libraryId: string, scope: string, companions: Array<{ fileId: number, filePath: string } | null> } | null} [selection]
+ */
 export async function batchDeleteFiles(files, permanently = false, selection = null) {
   try {
     return await invoke('batch_delete_files', { files, permanently, groupRawPairs: Boolean(config.settings.groupRawJpegPairs), selection });
@@ -1309,6 +1325,16 @@ export function editFileMetadata(libraryId, fileIds, changes) {
 }
 
 // get file thumb
+/**
+ * @param {number} fileId
+ * @param {string} filePath
+ * @param {number} fileType
+ * @param {number} orientation
+ * @param {number} thumbnailSize
+ * @param {boolean} forceRegenerate
+ * @param {number | null} [thumbnailSeekPercent]
+ * @param {number} [albumId]
+ */
 export async function getFileThumb(fileId, filePath, fileType, orientation, thumbnailSize, forceRegenerate, thumbnailSeekPercent = null, albumId = 0) {
   try {
     const result = await invoke('get_file_thumb', { fileId, filePath, fileType, orientation, thumbnailSize, rawDisplayOptions: getRawDisplayOptions(), forceRegenerate, thumbnailSeekPercent, albumId });
@@ -1694,6 +1720,10 @@ export async function getTagSubtreeInfo(tagId) {
   return invoke('get_tag_subtree_info', { tagId });
 }
 
+/**
+ * @param {number} tagId
+ * @param {number | null} [parentId]
+ */
 export async function moveTag(tagId, parentId = null) {
   return invoke('move_tag', { tagId, parentId });
 }
@@ -1734,6 +1764,10 @@ export async function getTagName(tagId) {
 }
 
 // create a new tag
+/**
+ * @param {string} name
+ * @param {number | null} [parentId]
+ */
 export async function createTag(name, parentId = null) {
   try {
     const result = await invoke('create_tag', { name, parentId });
@@ -2020,6 +2054,10 @@ export async function searchSimilarImages(params) {
 // indexing
 
 // index album
+/**
+ * @param {number} albumId
+ * @param {string | null} [skipFilePath]
+ */
 export async function indexAlbum(albumId, skipFilePath = null) {
   try {
     await invoke('index_album', {
@@ -2060,6 +2098,13 @@ export async function listenIndexProgress(callback) {
 // deduplication
 
 // start deduplication scan
+/**
+ * @param {Record<string, any> | null} [params]
+ * @param {number | string | null} [collectionId]
+ * @param {number[] | null} [fileIds]
+ * @param {any} [keepRules]
+ * @param {boolean} [ignoreJpegMetadata]
+ */
 export async function dedupStartScan(
   params = null,
   collectionId = null,
@@ -2160,6 +2205,15 @@ export async function listenDedupScanProgress(callback) {
   return await listen('dedup-scan-progress', callback);
 }
 
+/**
+ * @param {string} scopeKey
+ * @param {any} sourceVersion
+ * @param {number} similarityThreshold
+ * @param {Record<string, any> | null} [params]
+ * @param {number | string | null} [collectionId]
+ * @param {number[] | null} [fileIds]
+ * @param {any} [keepRules]
+ */
 export async function similarStartScan(scopeKey, sourceVersion, similarityThreshold, params = null, collectionId = null, fileIds = null, keepRules = null) {
   return await invoke('similar_start_scan', { scopeKey, sourceVersion, similarityThreshold, params, collectionId, fileIds, keepRules, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
 }
@@ -2172,6 +2226,11 @@ export async function similarCancelScan() {
   return await invoke('similar_cancel_scan');
 }
 
+/**
+ * @param {Record<string, any> | null} [params]
+ * @param {number | string | null} [collectionId]
+ * @param {number[] | null} [fileIds]
+ */
 export async function similarGetEligibleCount(params = null, collectionId = null, fileIds = null) {
   return await invoke('similar_get_eligible_count', { params, collectionId, fileIds, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
 }

@@ -501,12 +501,17 @@ test('dynamic metadata inputs display their draft and update it on native input 
   const end = source.indexOf('/>',start)+2;
   const render = compile(source.slice(start,end));
   for (const key of ['e_title','comments']) {
-    const context = {$t:key=>key,metadataEdit:{key},field:{key},metadataDraft:'Existing value',setMetadataInput(){},handleInlineMetadataKeydown(){},saveInlineMetadata(){},cancelInlineMetadata(){}};
+    const updates = [];
+    const context = {$t:key=>key,metadataEdit:{key},field:{key},metadataDraft:'Existing value',setMetadataInput(){},handleInlineMetadataKeydown(){},saveInlineMetadata(){},cancelInlineMetadata(){},
+      // The component owns the assignment (a cast is needed because a dynamic
+      // <component> erases the input event target), so the test only checks
+      // that the native event reaches it.
+      onMetadataInput(event){updates.push(event.target.value);}};
     const vnode = render.call(context,context,[]);
     assert.equal(vnode.type,key==='comments'?'textarea':'input');
     assert.equal(vnode.props.value,'Existing value');
     vnode.props.onInput({target:{value:'Changed value'}});
-    assert.equal(context.metadataDraft,'Changed value');
+    assert.deepEqual(updates,['Changed value']);
   }
 });
 

@@ -66,6 +66,7 @@ export const useLibraryStore = defineStore('libraryStore', {
 
     /** @type {Array<{ id: string, name: string, description: string, source: 'rules', query: { version: number, match: 'all' | 'any', rules: Array<{ id: string, field: string, operator: string, value: any }> }, group: { type: number }, sort: { type: number, order: number }, coverFileId: number | null, count: number | null, createdAt: number, updatedAt: number }>} */
     smartAlbums: [],          // custom smart albums
+    /** @type {number[]} */
     dedupPreferredFolderIds: [],
 
     /** @type {{ selectedId: number | null, activateTick: number, counts: Record<string, number> }} */

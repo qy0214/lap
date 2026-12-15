@@ -34,7 +34,7 @@
         <label class="flex items-center justify-between gap-4 text-sm">
           <span>{{ $t('msgbox.raw_pair_delete.scope') }}</span>
           <select :value="rawPairScope" class="select select-bordered select-sm w-40 shrink-0" :disabled="isDeleting"
-            @change="$emit('update:rawPairScope', ($event.target as HTMLSelectElement).value)">
+            @change="onRawPairScopeChange">
             <option v-for="choice in rawPairDeleteChoices" :key="choice.value" :value="choice.value">
               {{ choice.label }}
             </option>
@@ -67,11 +67,18 @@ defineProps<{
   isDeleting: boolean;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   ok: [];
   cancel: [];
   'update:rawPairScope': ['both' | 'raw' | 'companion'];
 }>();
+
+// Validate the DOM value instead of casting it: the select is the only source,
+// and the union is what the parent's plan expects.
+function onRawPairScopeChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  if (value === 'both' || value === 'raw' || value === 'companion') emit('update:rawPairScope', value);
+}
 
 const thumbnailPlaceholder = new URL('@/assets/images/image-file.png', import.meta.url).href;
 </script>

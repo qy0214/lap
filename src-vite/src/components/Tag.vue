@@ -632,9 +632,10 @@ function dragMove(event: PointerEvent) {
   updateDragPreviewPosition(event.clientX, event.clientY);
   const element = document.elementFromPoint(event.clientX, event.clientY);
   dropTarget.value = undefined;
-  const inDragBounds = Boolean(element && (dragBounds.value?.contains(element) || tagList.value?.contains(element)));
+  if (!element) return;
+  const inDragBounds = Boolean(dragBounds.value?.contains(element) || tagList.value?.contains(element));
   if (!inDragBounds) return;
-  if (element!.closest("[data-tag-drop-root]")) {
+  if (element.closest("[data-tag-drop-root]")) {
     if (dragStart.parent !== null) dropTarget.value = null;
     return;
   }

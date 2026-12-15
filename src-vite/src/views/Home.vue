@@ -760,7 +760,7 @@ function clickSidebar(index: number) {
     showLeftPane.value = !showLeftPane.value;
   } else {
     showLeftPane.value = true;
-    config.main.sidebarIndex = index;
+    config.main.sidebarIndex = index as typeof config.main.sidebarIndex;
   }
 }
 

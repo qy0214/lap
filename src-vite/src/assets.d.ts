@@ -64,4 +64,6 @@ interface ImportMeta {
     // shape for a Vite glob whose module list depends on the filesystem.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ) => Record<string, any>
+  // Injected by Vite at build time; the tree only reads DEV.
+  readonly env: { readonly DEV: boolean; readonly PROD: boolean; readonly MODE: string }
 }

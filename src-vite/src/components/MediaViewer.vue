@@ -360,7 +360,7 @@
           :isSlideShow="isSlideShow"
           :isActive="isPlaybackActive && isLivePhotoPlaying"
           :playOnActivate="true"
-          :viewportState="livePhotoViewport"
+          :viewportState="livePhotoViewport ?? undefined"
           :showControls="false"
           :showPlayOverlay="false"
           @message-from-video-viewer="handleMessageFromImageViewer"
@@ -384,7 +384,7 @@
         <Image
           ref="mediaRef"
           :showAfAreas="showAfAreas"
-          :afAreaFeedbackRequest="afAreaFeedbackRequest"
+          :afAreaFeedbackRequest="afAreaFeedbackRequest ?? undefined"
           :filePath="file?.file_path"
           :fileId="file?.id"
           :fileType="file?.file_type"
@@ -473,7 +473,7 @@
 
 <script setup lang="ts">
 import { OVERLAY_CLICK_MOVE_TOLERANCE } from '@/common/constants';
-import { defineAsyncComponent, ref, computed, watch, onMounted, onUpdated, onBeforeUnmount, type Component, type CSSProperties } from 'vue';
+import { defineAsyncComponent, ref, computed, watch, onMounted, onUpdated, onBeforeUnmount, type Component, type CSSProperties, type PropType } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { runPreviewWindowOperation, recoverPreviewWindowFocus } from '@/common/previewWindow';
@@ -546,7 +546,8 @@ const props = defineProps({
     default: false
   },
   file: {
-    type: Object,
+    // Null is a real value here: the viewer stays mounted with no file selected.
+    type: Object as PropType<Record<string, any> | null>,
     default: null
   },
   hasPrevious: {
@@ -1317,13 +1318,13 @@ const computedToolbarClass = computed(() => {
          return `${commonClasses} ${floatingClasses} bottom-4 invisible opacity-0 pointer-events-none`;
        }
        if (isHoverBottom.value || hasOpenMenu.value) {
-          if (props.file.file_type === 2) {
+          if (props.file?.file_type === 2) {
             return `${commonClasses} ${floatingClasses} bottom-8 opacity-100`;
           } else {
             return `${commonClasses} ${floatingClasses} bottom-4 opacity-100`;
           }
        } else {
-          if (props.file.file_type === 2) {
+          if (props.file?.file_type === 2) {
             return `${commonClasses} ${floatingClasses} bottom-8 opacity-0`;
           } else {
             return `${commonClasses} ${floatingClasses} bottom-4 opacity-0`;

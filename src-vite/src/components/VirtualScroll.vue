@@ -137,7 +137,7 @@ const visibleRange = computed(() => {
 
 const visibleItems = computed(() => {
   const { start, end } = visibleRange.value;
-  const result = [];
+  const result: Array<{ item: any, index: number }> = [];
   
   if (props.geometry) {
     for (let i = start; i < end; i++) {

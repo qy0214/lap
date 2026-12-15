@@ -4099,8 +4099,10 @@ const hasLoadedInitialResult = ref(false); // avoid showing "No files found" bef
 const contentCountIsAuthoritative = ref(false);
 const dedupSourceVersion = ref(0);
 
-// Store current query params for virtual scrolling
-const currentQueryParams = ref({
+// Store current query params for virtual scrolling. The bag is assembled by
+// several builders (grid, map, text search, scan streaming) that each contribute
+// different keys, so it is a plain record rather than a fixed shape.
+const currentQueryParams = ref<Record<string, any>>({
   searchFileType: 0,
   sortType: 0,
   sortOrder: 0,
@@ -4359,7 +4361,7 @@ function commitRequestedSidebarCount(count: number, request = uiStore.countUpdat
       updateCount(libConfig.album, request.id, count);
       break;
     case 'album-folder':
-      setFolderFileCount(request.path, Math.max(0, Number(count || 0)));
+      if (request.path) setFolderFileCount(request.path, Math.max(0, Number(count || 0)));
       break;
     case 'collection':
       updateCount(libConfig.collection, request.id, count);
@@ -4480,6 +4482,9 @@ const currentImageSearchParams = ref({
   searchText: "",
   fileId: 0,
   threshold: 0,
+  fileType: 0,
+  /** @type {number[] | null} */
+  scopeFileIds: null as number[] | null,
 });
 
 function showEmptyContent(requestId: number) {
@@ -4555,7 +4560,7 @@ const currentTitleIcon = computed(() => {
             switch (libConfig.library.item) {
               case LIB_ITEM.ALL: return IconFiles;
               case LIB_ITEM.FAV: return IconHeartFilled;
-              case LIB_ITEM.RATINGS: return libConfig.rating.item > 0 || libConfig.rating.item === RATE.ALL ? IconStarFilled : IconStar;
+              case LIB_ITEM.RATINGS: return Number(libConfig.rating.item) > 0 || libConfig.rating.item === RATE.ALL ? IconStarFilled : IconStar;
               case LIB_ITEM.CULLING:
                 return libConfig.culling.item === CULLING.PICK
                   ? IconFlagFilled
@@ -4992,7 +4997,7 @@ async function handleGroupSelectToggled(groupRow: any, selected: boolean) {
     if (!ids || ids.length === 0) return;
 
     selectMode.value = true;
-    const idSet = new Set(ids.map(id => Number(id)).filter(id => Number.isFinite(id) && id > 0));
+    const idSet = new Set<number>(ids.map(id => Number(id)).filter(id => Number.isFinite(id) && id > 0));
     const loadedById = new Map<number, number>();
     fileList.value.forEach((file, index) => {
       const fileId = Number(file?.id || 0);
@@ -5297,7 +5302,7 @@ function handleItemAction(payload: { action: string, index: number }) {
       void handler();
     }
   };
-  dispatchFileAction(action, actionMap as Record<string, () => void | Promise<void>>, {
+  dispatchFileAction(action, actionMap as unknown as Record<string, () => void | Promise<void>>, {
     run,
     onRating: (rating) => {
       void (selectMode.value ? selectModeSetRatings(rating) : setSelectedFileRating(rating));
@@ -7971,7 +7976,7 @@ async function fetchDataRange(start: number, end: number, reverse = false) {
           if (requestId !== currentContentRequestId) return;
           if (newFiles) {
             // Update fileList and collect reactive references
-            const filesToFetch = [];
+            const filesToFetch: any[] = [];
             for (let j = 0; j < newFiles.length; j++) {
               if (requestId !== currentContentRequestId) return;
               if (chunkStart + j >= fileList.value.length) continue;
@@ -8500,20 +8505,20 @@ async function getFileList(
     model = '', 
     lensMake = '',
     lensModel = '',
-    locationCc = null,
+    locationCc = null as string | null,
     locationDepth = 0,
-    locationAdmin1 = '', 
-    locationName = '', 
+    locationAdmin1 = '' as string | null,
+    locationName = '' as string | null,
     isFavorite = activeFavoritesOnly.value,
     rating = -1,
     cullingFlag = -1,
     tagId = 0,
     tagFilter = null as { ids: number[]; any: boolean } | null,
     personId = 0,
-    gpsMinLat = null,
-    gpsMaxLat = null,
-    gpsMinLon = null,
-    gpsMaxLon = null
+    gpsMinLat = null as number | null,
+    gpsMaxLat = null as number | null,
+    gpsMinLon = null as number | null,
+    gpsMaxLon = null as number | null
   } = {},
   requestId: number,
   sourceContext: { source: 'collection' | 'smart'; collectionId?: number | null; smartParams?: any } | null = null,
@@ -8894,6 +8899,7 @@ async function getImageSearchFileList(
     fileId,
     threshold,
     fileType: Number(config.search.fileType || 0),
+    scopeFileIds: null,
   };
   currentCollectionId.value = null;
   currentSearchFileIds.value = [];
@@ -9045,7 +9051,7 @@ async function getUnifiedSearchFileList(searchText: string, requestId: number, s
   currentImageSearchParams.value = {
     searchText,
     fileId: 0,
-    scopeFileIds,
+    scopeFileIds: scopeFileIds ?? null,
     threshold: config.imageSearchThresholds[config.settings.imageSearch.thresholdIndex],
     fileType: 0,
   };
@@ -11213,7 +11219,7 @@ const selectModeSetCullingFlags = async (cullingFlag: number) => {
 };
 
 // slide show
-let slideShowIntervalId: NodeJS.Timeout | null = null;
+let slideShowIntervalId: ReturnType<typeof setTimeout> | null = null;
 
 function toggleSlideShow() {
   isSlideShow.value = !isSlideShow.value;
@@ -11439,7 +11445,7 @@ function refreshCaptureViewPresentation(dateChanged: boolean, gpsChanged: boolea
   const needsGroupRefresh = tempViewMode.value === 'none'
     && groupedModeActive.value
     && (
-      (dateChanged && [GROUP.DAY, GROUP.MONTH, GROUP.YEAR].includes(effectiveGroupBy.value))
+      (dateChanged && ([GROUP.DAY, GROUP.MONTH, GROUP.YEAR] as number[]).includes(effectiveGroupBy.value))
       || (gpsChanged && effectiveGroupBy.value === GROUP.LOCATION)
     );
 
@@ -12564,6 +12570,8 @@ async function openImageViewer(
         console.error('Error creating ImageViewer window:', e);
       });
     }
+    // Without a window there is nothing to drive; the old code dereferenced null here.
+    if (!imageWindow) return;
   } else {    // update the existing window
     isImageViewerWindowOpen.value = true;
     await imageWindow.emit('update-img', { 
@@ -12591,9 +12599,12 @@ async function openImageViewer(
     }
 
     if (compareMode && compareSplitCount === 4) {
+      // `imageWindow` is a `let`, so the nested closure below needs its own
+      // non-null binding to keep the narrowing.
+      const viewerWindow = imageWindow;
       const emitComparisonPane = async (pane: 'bottomLeft' | 'bottomRight', paneIndex: number) => {
         const paneFile = getRealFileAt(paneIndex);
-        await imageWindow.emit('update-img', {
+        await viewerWindow.emit('update-img', {
           fileId: paneFile?.id || 0,
           fileIndex: paneFile ? paneIndex : -1,
           fileCount,

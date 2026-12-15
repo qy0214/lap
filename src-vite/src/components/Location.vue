@@ -211,7 +211,7 @@ onMounted(async () => {
 watch(fileInfoRevision, async () => {
   if (libConfig.activePane === 'main' && config.main.sidebarIndex === SIDEBAR.LOCATION) await getLocations(true);
 });
-useLibraryChangeRefresh(() => getLocations(true));
+useLibraryChangeRefresh(() => { void getLocations(true); });
 
 // Only refresh the active view. Inactive panel data is refreshed on re-entry.
 watch(() => [config.settings.locationSort], async () => {

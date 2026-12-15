@@ -346,7 +346,7 @@ const emit = defineEmits([
 ]);
 
 const isTransitionDisabled = ref(false);
-let transitionTimeout: NodeJS.Timeout | null = null;
+let transitionTimeout: ReturnType<typeof setTimeout> | null = null;
 
 const rootRef = ref<HTMLElement | null>(null);
 const containerRef = ref<HTMLElement | null>(null);

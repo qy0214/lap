@@ -116,7 +116,7 @@
           <span v-else>{{ updateButtonText }}</span>
         </button>
       </div>
-      <div v-if="autoUpdateEnabled" class="ui-section-row gap-4">
+      <div class="ui-section-row gap-4">
         <div class="flex flex-col gap-0.5 text-sm leading-5">
           <div>{{ $t('settings.general.auto_check_updates') }}</div>
         </div>

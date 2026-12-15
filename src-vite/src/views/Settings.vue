@@ -1352,7 +1352,7 @@ function onThumbnailSizeChange(event: Event) {
 // Define the grid scaling options
 const gridScalingOptions = computed(() => {
   const options = localeMsg.value.settings.grid.scaling_options;
-  const result = [];
+  const result: Array<{ label: string, value: number }> = [];
 
   for (let i = 0; i < options.length; i++) {
     result.push({ label: options[i], value: i });
@@ -1374,7 +1374,7 @@ const mapMarkerSizeOptions = computed(() => {
 // Define the grid label options
 const gridLabelOptions = computed(() => {
   const options = localeMsg.value.settings.grid.label_options;
-  const result = [];
+  const result: Array<{ label: string, value: number }> = [];
 
   for (let i = 0; i < options.length; i++) {
     result.push({ label: options[i], value: i });
@@ -1403,7 +1403,7 @@ const thumbnailBadgeOptions = computed(() => {
 // Define the navigator view mode options
 const navigatorViewModeOptions = computed(() => {
   const options = localeMsg.value.settings.image_view.navigator_view_options;
-  const result = [];
+  const result: Array<{ label: string, value: number }> = [];
 
   for (let i = 0; i < options.length; i++) {
     result.push({ label: options[i], value: i });
@@ -1415,7 +1415,7 @@ const navigatorViewModeOptions = computed(() => {
 // Define the navigator view size options
 const navigatorViewSizeOptions = computed(() => {
   const options = localeMsg.value.settings.image_view.navigator_view_size_options;
-  const result = [];
+  const result: Array<{ label: string, value: number }> = [];
 
   for (let i = 0; i < options.length; i++) {
     result.push({ label: options[i], value: parseInt(options[i].split('(')[1].split('px')[0]) });
@@ -1430,7 +1430,7 @@ const viewBackgroundOptions = computed(() => {
 });
 const slideShowTransitionOptions = computed(() => {
   const options = localeMsg.value.settings.image_view.slide_show_transition_options;
-  const result = [];
+  const result: Array<{ label: string, value: number }> = [];
 
   for (let i = 0; i < options.length; i++) {
     result.push({ label: options[i], value: i });
@@ -1796,7 +1796,7 @@ const onImageSearchModelChange = async (event: Event) => {
       config.settings.imageSearch.model = nextModel;
     } catch (error) {
       select.value = String(previousModel);
-      toast.error(error?.message || String(error));
+      toast.error(error instanceof Error ? error.message : String(error));
     }
     return;
   }
@@ -1807,7 +1807,7 @@ const onImageSearchModelChange = async (event: Event) => {
       config.settings.imageSearch.model = nextModel;
     } catch (error) {
       select.value = String(previousModel);
-      toast.error(error?.message || String(error));
+      toast.error(error instanceof Error ? error.message : String(error));
     }
     return;
   }
@@ -1861,7 +1861,7 @@ const startMultilingualModelDownload = async (previousModel: number) => {
     }
     isDownloadingMultilingualModel.value = false;
     config.settings.imageSearch.model = previousModel;
-    const errorMessage = typeof error === 'string' ? error : error?.message;
+    const errorMessage = error instanceof Error ? error.message : String(error);
     toast.error(errorMessage || localeMsg.value.settings.image_search.multilingual_model_download_failed);
   }
 };

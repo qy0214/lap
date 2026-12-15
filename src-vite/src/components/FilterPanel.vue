@@ -273,7 +273,9 @@ const resultPending = computed(() =>
 const resultSummary = computed(() => {
   const baseline = props.baseline;
   const resultCount = props.resultCount;
-  if (resultPending.value) return "";
+  // Narrow on the locals: `resultPending` is a separate computed and cannot
+  // narrow these two values here.
+  if (baseline == null || resultCount == null) return "";
   // Keep the denominator visible when a filter excludes every result,
   // e.g. "0 of 100 items"; only an actually empty result set is "No items found".
   if (baseline === 0 && resultCount === 0) return t("tooltip.not_found.files");

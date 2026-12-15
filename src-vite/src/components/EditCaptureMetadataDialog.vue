@@ -187,10 +187,10 @@
 
         <div class="relative h-72 rounded-box overflow-hidden border border-base-content/5">
           <MapView
-            :lat="pickedCoords?.latitude ?? null"
-            :lon="pickedCoords?.longitude ?? null"
-            :initial-lat="lastPickedLocation?.latitude ?? null"
-            :initial-lon="lastPickedLocation?.longitude ?? null"
+            :lat="pickedCoords?.latitude ?? undefined"
+            :lon="pickedCoords?.longitude ?? undefined"
+            :initial-lat="lastPickedLocation?.latitude ?? undefined"
+            :initial-lon="lastPickedLocation?.longitude ?? undefined"
             :initial-zoom="lastPickedLocation?.zoom ?? 10"
             :label="geoPreview?.geo_name || files[0]?.geo_name || files[0]?.name || 'Lap'"
             :editable="true"

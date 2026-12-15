@@ -124,7 +124,7 @@
                     v-if="hasPreviewNavigator"
                     class="h-full w-full"
                     :source="fileInfo.thumbnail"
-                    :viewport="navigatorViewport"
+                    :viewport="navigatorViewportForChild"
                     :sharpness="config.settings.navigatorSharpnessGrid"
                     @navigate="emit('navigator-navigate', $event)"
                     @zoom="emit('navigator-zoom', $event)"
@@ -316,7 +316,7 @@
                     :ref="setMetadataInput"
                     :value="metadataDraft"
                     :placeholder="$t('file_info.add_metadata', { field: $t(field.label) })"
-                    @input="metadataDraft = $event.target.value"
+                    @input="onMetadataInput"
                     class="text-xs text-base-content input input-xs input-bordered p-1 leading-6 w-full min-w-0 resize-none"
                     :class="['comments', 'e_artist'].includes(field.key) ? 'h-12' : 'h-6'"
                     @blur="saveInlineMetadata"
@@ -805,7 +805,7 @@
                 :ref="setMetadataInput"
                 :value="metadataDraft"
                 :placeholder="$t('file_info.add_metadata', { field: $t(field.label) })"
-                @input="metadataDraft = $event.target.value"
+                @input="onMetadataInput"
                 class="text-xs text-base-content input input-xs input-bordered p-1 leading-6 h-6 w-full min-w-0"
                 @blur="saveInlineMetadata"
                 @keydown.stop="handleInlineMetadataKeydown"
@@ -903,8 +903,8 @@ import { getShortcutLabel } from '@/common/shortcuts';
 import { editableMetadataFields, normalizeFileInfoFields, cameraSettingsSelectionKey, cameraSettingsFieldApplies } from '@/common/fileInfoFields';
 import ImageNavigator from '@/components/ImageNavigator.vue';
 import { invoke } from '@tauri-apps/api/core';
-import { navigatorLayout } from '@/common/imageNavigator';
-import { h, ref, nextTick, computed, watch, onBeforeUnmount, onMounted } from 'vue';
+import { navigatorLayout, type NavigatorViewport } from '@/common/imageNavigator';
+import { h, ref, nextTick, computed, watch, onBeforeUnmount, onMounted, type PropType } from 'vue';
 import { listen } from '@tauri-apps/api/event';
 import { useI18n } from 'vue-i18n';
 import { useToast } from '@/common/toast';
@@ -976,7 +976,7 @@ import MapView from '@/components/MapView.vue';
 
 const props = defineProps({
   empty: { type: Boolean, default: false },
-  navigatorViewport: { type: Object, default: null },
+  navigatorViewport: { type: Object as PropType<NavigatorViewport | null>, default: null },
   canRevealSelection: Boolean,
   refreshFile: { type: Function, default: null },
   changeThumbnail: { type: Function, default: null },
@@ -1733,8 +1733,17 @@ async function copyInfoFilePath() {
   }
 }
 
+// The child requires a viewport; `v-if="hasPreviewNavigator"` guarantees one.
+const navigatorViewportForChild = computed(() => props.navigatorViewport as NavigatorViewport);
+// Template expressions stay plain JS (some tests compile them without the TS
+// plugin), so the cast for the input value lives here.
+function onMetadataInput(event: Event) {
+  metadataDraft.value = (event.target as HTMLInputElement).value;
+}
+
 const metadataEdit = ref<{ key: string; file: Record<string, any>; library: string } | null>(null);
 const metadataDraft = ref('');
+
 const savingMetadata = ref(false);
 let metadataInput: HTMLInputElement | HTMLTextAreaElement | null = null;
 function setMetadataInput(el: any) { metadataInput = el; }

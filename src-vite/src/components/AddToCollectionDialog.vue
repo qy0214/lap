@@ -221,8 +221,8 @@ function isIntermediate(id: number) {
   return count > 0 && count < props.fileIds.length;
 }
 
-function setCollectionRowRef(id: number, element: Element | null) {
-  if (element) collectionRowRefs.set(id, element);
+function setCollectionRowRef(id: number, element: unknown) {
+  if (element instanceof Element) collectionRowRefs.set(id, element);
   else collectionRowRefs.delete(id);
 }
 

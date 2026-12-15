@@ -355,7 +355,7 @@ const multiSelectDateRange = computed(() => {
 const multiSelectTypeBreakdown = computed(() => {
   const images = props.selectedFiles.filter((f: any) => f.file_type === 1).length;
   const videos = props.selectedFiles.filter((f: any) => f.file_type === 2).length;
-  const parts = [];
+  const parts: string[] = [];
   if (images > 0) parts.push(`${images} ${images === 1 ? localeMsg.value.info_panel.type_image : localeMsg.value.info_panel.type_images}`);
   if (videos > 0) parts.push(`${videos} ${videos === 1 ? localeMsg.value.info_panel.type_video : localeMsg.value.info_panel.type_videos}`);
   return parts.join(' · ');
