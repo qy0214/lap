@@ -26,6 +26,7 @@ export async function applyAlbumAccess(
 const pending = new Map<string, Promise<void>>();
 export function recheckOfflineAlbums(): Promise<void> {
   const libraryId = libConfig._libraryId;
+  if (!libraryId) return Promise.resolve();
   const existing = pending.get(libraryId);
   if (existing) return existing;
   const unavailableIds = getUnavailableAlbumIds();

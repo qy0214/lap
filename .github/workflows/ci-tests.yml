@@ -84,6 +84,10 @@ jobs:
         working-directory: src-vite
         run: pnpm install --frozen-lockfile
 
+      - name: Frontend typecheck
+        working-directory: src-vite
+        run: pnpm run typecheck
+
       - name: Frontend build
         working-directory: src-vite
         run: pnpm build
@@ -103,6 +107,11 @@ jobs:
       # tracked so a new unwrap/expect in a hot path shows up in the diff.
       - name: Production unwrap baseline
         run: python scripts/count_unwraps.py --check
+
+      # Deny warnings so a style regression cannot creep back in unnoticed.
+      - name: Rust clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
 
       # Single-threaded on purpose: several tests mutate process-global database
       # state, so a parallel run reports test-isolation artifacts rather than

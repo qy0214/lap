@@ -1,4 +1,5 @@
 import { isOriginalStorageUnavailable, isOriginalUnavailable, requiresOriginalAction, requiresLocalContent } from '@/common/availability';
+import { ExternalAppLookup } from '@/common/fileActions';
 import { computed, markRaw, Ref } from 'vue';
 import { config, libConfig } from '@/common/config';
 import { SIDEBAR } from '@/common/constants';
@@ -74,8 +75,10 @@ export const useFileMenuItems = (
     String(localeMsg.value.menu.file[key] || fallback);
 
   const externalAppMenu = (kind?: ExternalAppKind) => {
-    const apps = kind ? config.externalAppsFor(kind) : [];
-    const defaultApp = kind ? config.defaultExternalApp(kind) : null;
+    // `config` is the JS store instance; its app getters are not part of the inferred type.
+    const appLookup = config as unknown as ExternalAppLookup;
+    const apps = kind ? appLookup.externalAppsFor(kind) : [];
+    const defaultApp = kind ? appLookup.defaultExternalApp(kind) : null;
     return {
       label: menuLabel(OPEN_IN_APP_LABELS.generic),
       icon: markRaw(IconExternal),
