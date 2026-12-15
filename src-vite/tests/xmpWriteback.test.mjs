@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import ts from 'typescript';
 import { computed, markRaw, ref } from 'vue';
 
-const menuSource = fs.readFileSync(new URL('../src/common/fileMenu.ts', import.meta.url), 'utf8');
+// Normalise line endings: the import stripper below assumes LF, and a Windows
+// checkout with autocrlf would otherwise leave the imports in place.
+const menuSource = fs
+  .readFileSync(new URL('../src/common/fileMenu.ts', import.meta.url), 'utf8')
+  .replace(/\r\n/g, '\n');
 const locale = JSON.parse(fs.readFileSync(new URL('../src/locales/en.json', import.meta.url), 'utf8'));
 const availability = fs.readFileSync(new URL('../src/common/availability.ts', import.meta.url), 'utf8');
 const requiresOriginalAction = new Function(ts.transpile(availability.slice(availability.indexOf('const originalActions')).replace(/export /g, '')) + ';return requiresOriginalAction;')();

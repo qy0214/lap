@@ -5,7 +5,10 @@ import ts from 'typescript';
 import { computed, ref } from 'vue';
 
 const source = fs.readFileSync(new URL('../src/components/RefreshFileInfoDialog.vue', import.meta.url), 'utf8');
+// Normalise line endings so the import stripper below works on a Windows
+// checkout with autocrlf enabled.
 const body = ts.transpile(source.split('<script setup lang="ts">')[1].split('</script>')[0]
+  .replace(/\r\n/g, '\n')
   .replace(/^import .*;\n/gm, ''), { target: ts.ScriptTarget.ES2022 });
 function fixture(responses, options = {}) {
   let responseIndex = 0;

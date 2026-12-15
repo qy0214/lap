@@ -105,7 +105,7 @@ test("single-letter actions match by character and still allow shift", () => {
 
 test("non-letter codes: digits and numpad keep exact physical matching", () => {
   assert.equal(
-    matchesShortcut("app.scale.increase", cmd("+", "NumpadAdd")),
+    matchesShortcut("app.scale.increase", cmd("+", "NumpadAdd"), "mac"),
     true,
   );
   // Digit bindings stay physical so shifted digit slots keep working on both
