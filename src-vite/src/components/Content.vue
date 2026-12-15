@@ -8031,7 +8031,6 @@ async function fetchDataRange(start: number, end: number, reverse = false) {
 
       chunkPromises.push(promise);
     } else {
-        // console.log(`Chunk already loaded or invalid: ${chunkStart}`);
     }
   }
 
@@ -10160,7 +10159,6 @@ const onMoveTo = () => withFileTransferAction(async () => {
     const successIds = successfulMoves.map(({ item }) => item.id);
     successfulMoves.forEach(({ item, movedFile }) => {
       affectedFolderPaths.add(getFolderPath(item.file_path));
-      console.log('onMoveTo:', movedFile);
       affectedAlbumIds.add(Number(item.album_id || 0));
     });
     const failedCount = moves.filter(
@@ -10197,7 +10195,6 @@ const onMoveTo = () => withFileTransferAction(async () => {
     });
     if(movedFile) {
       affectedFolderPaths.add(getFolderPath(file.file_path));
-      console.log('onMoveTo:', movedFile);
       affectedAlbumIds.add(Number(file.album_id || 0));
       removeFromFileList(selectedItemIndex.value);
       successCount = 1;
@@ -12443,7 +12440,7 @@ async function getFileListThumb(files: any[], { bustCache = false, viewportBound
     } catch (error) {
       if (forceRegenerate) appliedRawThumbnailPolicies.delete(policyKey);
       checkedThumbnailFiles.delete(Number(file.id));
-      console.log('Error fetching thumbnail:', error);
+      console.error('Error fetching thumbnail:', error);
     }
   };
   // Large explicit refreshes retain offscreen demand, but enqueue just one batch
@@ -12552,7 +12549,6 @@ async function openImageViewer(
 
       imageWindow.once('tauri://created', () => {
         isImageViewerWindowOpen.value = true;
-        console.log('ImageViewer window created');
         videoRef.value?.pause();  // pause video playing in preview pane
       });
 

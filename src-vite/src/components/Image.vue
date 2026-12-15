@@ -1869,7 +1869,6 @@ const toggleZoomFit = () => {
 };
 
 const updateZoomFit = (force: boolean = false) => {
-  console.log('updateZoomFit');
   isZoomFit.value ? zoomFit(force) : zoomReset(force);
 
   // set the hide image to the same position
@@ -1881,7 +1880,6 @@ const updateZoomFit = (force: boolean = false) => {
 // Zoom to fit image in container
 const zoomFit = (force: boolean = false) => {
   hasManualZoom = false;
-  console.log('zoomFit');
   const container = containerSize.value;
   const imgRotatedSize = imageSizeRotated.value[activeImage.value];
   // Compare can request a fit before this pane's image/container is ready.
@@ -1902,7 +1900,6 @@ const zoomFit = (force: boolean = false) => {
 
 // Reset zoom level and position
 const zoomReset = (force: boolean = false) => {
-  console.log('zoomReset');
   updatePosition();
   const mousePos = mousePosition.value;
   const containerPosVal = containerPos.value;

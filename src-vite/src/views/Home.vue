@@ -892,7 +892,6 @@ async function clickSettings(tabIndex?: number) {
   const newSettingsWindow = new WebviewWindow('settings', options);
   
   newSettingsWindow.once('tauri://created', () => {
-    console.log('settings window created');
   });
 }
 

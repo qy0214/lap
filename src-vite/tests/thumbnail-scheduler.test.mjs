@@ -216,7 +216,7 @@ function gridFixture(grouped = false, loadThumbs) {
       ? loadThumbs(requests, io, { thumbnailSize, forceRegenerate }) : io.load(requests), rows, { value: 4 }, range, row => row?.type === 'item',
     file => file && !file.isPlaceholder && typeof file.id === 'number', callback => { dispose = callback; },
     id => memory.get(id), thumb => { memory.set(thumb.id, thumb.url); return thumb.url; },
-    'placeholder', { log(...args) { errors.push(args); } }, library,
+    'placeholder', { log(...args) { errors.push(args); }, error(...args) { errors.push(args); } }, library,
     // The adapter asks the backend for a device profile at import time to size
     // its thumbnail concurrency; give the sandbox a fixed answer.
     async () => ({ logicalCores: 8, thumbnailConcurrency: 4, availableMemoryMb: 8192 }));

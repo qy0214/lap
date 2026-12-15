@@ -240,7 +240,6 @@ const calendarYearsItems = computed(() => {
 });
 
 onMounted(async () => {
-  console.log('Calendar.vue mounted');
   await getCalendarDates();
   
   // Scroll to selected date after data is loaded and DOM is updated

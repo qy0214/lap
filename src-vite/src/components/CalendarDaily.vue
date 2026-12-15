@@ -147,7 +147,6 @@ function getMonthDates(year: number, month: number, dates: DateItem[] = []) {
     };
   });
 
-  // console.log('getMonthDates:', year, month, dateCountArray);
   return dateCountArray;
 }
 
@@ -157,7 +156,6 @@ const clickDate = (year: number, month: number, date: number) => {
   libConfig.calendar.month = month; // -1 means selecting a year
   libConfig.calendar.date = date;   // -1 means selecting a month
 
-  console.log('clickDate:', libConfig.calendar.year, libConfig.calendar.month, libConfig.calendar.date);
 };
 
 </script>

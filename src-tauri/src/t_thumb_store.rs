@@ -205,12 +205,20 @@ pub fn remove(library_id: &str, key: &str, tier: u32) {
     if !path.is_file() {
         return;
     }
-    let _ = with_shard(&path, |conn| {
-        let _ = conn.execute(
+    match with_shard(&path, |conn| {
+        conn.execute(
             "DELETE FROM thumbs WHERE key = ?1 AND tier = ?2",
             params![key, tier as i64],
-        );
-    });
+        )
+    }) {
+        Some(Ok(_)) => {}
+        Some(Err(error)) => {
+            crate::t_log::lap_warn!("thumbnail row not removed for {key} (tier {tier}): {error}");
+        }
+        None => {
+            crate::t_log::lap_warn!("thumbnail shard unavailable while removing {key} (tier {tier})");
+        }
+    }
 }
 
 /// Evict the least recently used rows until the shard fits `budget` bytes.

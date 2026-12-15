@@ -658,7 +658,6 @@ onMounted(async() => {
   unlistenGridView = await listen('message-from-content', (event) => {
     if ((event.payload as any)?.libraryId && (event.payload as any).libraryId !== libConfig._libraryId) return;
     const { message, fileId: targetFileId, changes, rotateDelta = 90 } = event.payload as any;
-    console.log('message-from-content:', message, targetFileId);
     switch (message) {
       case 'rotate':
         for (const pane of allPanes) {
@@ -1488,7 +1487,6 @@ watch(() => Number(config.settings.scale || 1), (newScale) => {
 
 // watch language
 watch(() => config.settings.language, (newLanguage) => {
-    console.log('Language changed to:', newLanguage);
     locale.value = newLanguage; // update locale based on config.settings.language
 });
 
@@ -1560,7 +1558,6 @@ async function loadPaneFileInfo(pane: Pane, targetId: number) {
   setFileInfoByPane(pane, resolved);
   if (pane === 'left') {
     iconRotate.value = resolved?.rotate || 0;
-    console.log('fileInfo:', resolved);
     if (isSlideShow.value) {
       scheduleNextSlide();
     }

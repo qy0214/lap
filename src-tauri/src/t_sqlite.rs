@@ -4781,10 +4781,14 @@ impl AFile {
     /// the sidecar/embedded text into the row.
     pub(crate) fn clear_metadata_pending(file_id: i64) {
         if let Ok(conn) = open_conn() {
-            let _ = conn.execute(
+            if let Err(error) = conn.execute(
                 "UPDATE afiles SET metadata_pending = 0 WHERE id = ?1",
                 params![file_id],
-            );
+            ) {
+                // The flag stays set, so the merge is retried on the next start;
+                // record why it did not clear instead of hiding the failure.
+                crate::t_log::lap_warn!("metadata_pending not cleared for file {file_id}: {error}");
+            }
         }
     }
 
@@ -9587,10 +9591,12 @@ impl Person {
 
         let generated = Self::generate_thumbnail(&conn, person_id, cover_face_id)?;
         if let Some(data) = &generated {
-            let _ = conn.execute(
+            if let Err(error) = conn.execute(
                 "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
                 params![data, person_id],
-            );
+            ) {
+                crate::t_log::lap_warn!("person thumbnail not stored for {person_id}: {error}");
+            }
         }
         Ok(generated.map(|data| general_purpose::STANDARD.encode(data)))
     }
@@ -9952,10 +9958,12 @@ impl Person {
         // Generate and update thumbnail for each person
         for (person_id, cover_face_id) in persons {
             if let Ok(Some(thumbnail)) = Self::generate_thumbnail(&conn, person_id, cover_face_id) {
-                let _ = conn.execute(
+                if let Err(error) = conn.execute(
                     "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
                     params![thumbnail, person_id],
-                );
+                ) {
+                    crate::t_log::lap_warn!("person thumbnail not stored for {person_id}: {error}");
+                }
             }
         }
 
@@ -10308,6 +10316,11 @@ fn update_column_statement(table: &str, column: &str) -> Result<String, String> 
 
 /// get connection to the db
 static CONN_POOL: Mutex<Vec<(String, Connection)>> = Mutex::new(Vec::new());
+/// The pool has no hard cap; it grows with peak worker concurrency. Warn once when
+/// idle connections pile up so a runaway worker count shows up in the log.
+const POOL_HIGH_WATER: usize = 32;
+static POOL_HIGH_WATER_REPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Path of the library db currently known to be corrupt. Corruption state is stored per-path
 /// (not a bare bool) so `is_database_corrupted()` is always relative to the *current* library:
 /// when the current library changes (switch / remove / hide), a stale mark for another path no
@@ -10408,6 +10421,11 @@ impl Drop for PooledConn {
         if let Some(entry) = self.0.take() {
             if let Ok(mut pool) = CONN_POOL.lock() {
                 pool.push(entry);
+                if pool.len() > POOL_HIGH_WATER
+                    && !POOL_HIGH_WATER_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    crate::t_log::lap_warn!("sqlite connection pool holds {} idle connections", pool.len());
+                }
             }
         }
     }

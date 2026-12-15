@@ -27,7 +27,7 @@
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
 | Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 65,485** |
-| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **492 / 0 / 11 ignored**（33.25 s） |
+| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **493 / 0 / 11 ignored**（31.28 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
 | cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138）；CI 数量锁口径 **251**（121+58+72，去重） |
@@ -51,7 +51,7 @@
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
-cargo test --bin Lap -- --test-threads=1                     → 492 passed / 0 failed / 11 ignored (33.25s)
+cargo test --bin Lap -- --test-threads=1                     → 493 passed / 0 failed / 11 ignored (31.28s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 136 个顶层 crate-version 条目（56 个重复包名）
@@ -74,7 +74,7 @@ pnpm audit --prod                                            → No known vulner
 
 | 指标 | 合并前 | 合并后 |
 |---|---|---|
-| Rust 源文件 / 行数 | 62 / 63,450 | **62 / 65,572**（上游 +2,035 行；query 限长与 dedup 回归用例 +87 行） |
+| Rust 源文件 / 行数 | 62 / 63,450 | **63 / 65,675**（上游 +2,035 行；query 限长、dedup 回归、`t_log` 与阶段 1 改动 +190 行） |
 | `#[tauri::command]` | 247 | **249**（新增 `edit_capture_metadata`、`search_geo_locations`） |
 | clippy pedantic+nursery | 4,802 | **4,843**（+41，去重后 2,428） |
 | cast 危险三类 | 452 | **458**（+6，全在 `cast_possible_truncation`） |
@@ -143,7 +143,9 @@ pnpm audit --prod                                            → No known vulner
 | V2 🟢 | `t_sqlite.rs:9590`、`9955` | 人物头像缓存 `UPDATE persons SET thumbnail` 被 `let _ =` 丢弃 | 头像缓存不更新，下次重新生成；自愈 |
 | V3 🟢 | `t_thumb_store.rs:208-212` | 缩略图 `DELETE` 被 `let _ =` 包裹，外层 `with_shard` 的 Result 也丢弃 | 删除失败会留旧缩略图；缓存按 mtime/哈希校验，不影响显示正确性 |
 
-三处都是「缓存/标志位」而非用户数据，属于**可观测性缺口**而不是正确性缺陷：失败时既无日志也无返回值，出问题时无法从日志判断。计划见 §9 T1。
+三处都是「缓存/标志位」而非用户数据，属于**可观测性缺口**而不是正确性缺陷：失败时既无日志也无返回值，出问题时无法从日志判断。
+
+> **已修（§9 T1）**：4 处失败现在都写 `WARN` 到 `<LOCALAPPDATA>\com.julyx10.lap\lap.log`（2 MiB 轮转一次）并同时 echo 到 stderr，由新增的 `t_log.rs` 提供；标志位与缓存的返回值语义未动，所以只增加可观测性。
 
 ### 1c.4 元数据写回：补偿事务成立，崩溃窗口仍在
 
@@ -165,12 +167,14 @@ pnpm audit --prod                                            → No known vulner
 | `unsafe` | **83 行**（66 个 `unsafe {}`，0 个 `unsafe fn/impl`） | 全部集中在 FFI/GPU 解码 |
 | `Command::new` | **19**（exiftool ×3、sips ×2、powershell ×2、open ×2、ffmpeg、gst-inspect-1.0、explorer、nice、reg 等） | 见下"已验证" |
 | `TODO/FIXME/HACK` | Rust **0**、前端 **1**（`components/Image.vue`） | 命中行数 |
-| 前端 `console.log(` | **61** | 见 V4 |
+| 前端 `console.log(` | **0**（清理前 61） | 见 V4 |
 | `v-html`/`innerHTML`/`dangerously` | **0 / 0 / 0** | 与四轮一致 |
 | 迁移与库结构 | 28 条迁移（版本 1–5、9–31，跳 6/7/8）、**28 个索引**（含 3 个唯一索引）、9 个触发器 | `t_migration.rs` |
 | 前端产物 | `dist` 3.56 MB / 101 个资源；最大 `Home` chunk **469.5 KB**、`Video` 282.4 KB、CSS 275.9 KB | `vite build` 产物 |
 
-**新增低危 V4 🟢**：`src-vite/src` 里有 **61 处 `console.log(`**，且 `vite.config` 没有 `esbuild.drop: ['console']` —— 生产包里会带着这些调试输出（压缩但未剔除）。不影响功能，但会在用户控制台刷日志、也可能把路径/文件名打进 devtools。计划见 §9 T14。
+**新增低危 V4 🟢**：`src-vite/src` 里有 **61 处 `console.log(`**，且 `vite.config` 没有 `esbuild.drop: ['console']` —— 生产包里会带着这些调试输出（压缩但未剔除）。不影响功能，但会在用户控制台刷日志、也可能把路径/文件名打进 devtools。
+
+> **已修（§9 T14）**：61 处拆成两类处理 —— **28 处纯调试输出删除**，**33 处 `catch` 里的失败上报从 `console.log` 升级为 `console.error`**（原来把错误当调试信息打，属于同一类可观测性缺陷）；`vite.config` 另加 `esbuild.pure: ['console.log','console.debug']` 兜底。实测构建产物 `console.log` = **0**、`console.error` = 19，`test:all` 仍 555/0（`thumbnail-scheduler.test.mjs` 的假 console 补了 `error` 收集）。
 
 **已验证（本轮核对，非缺陷）**：
 - 19 处子进程调用里唯一走 shell 的 2 处 PowerShell 都不拼接用户输入 —— `t_startup.rs:174-179` 的 URL 由编译期 `arch` 常量拼出；`t_utils.rs:1396-1400` 把路径走 `LAP_APP_PATH` 环境变量传给固定脚本。其余（exiftool/ffmpeg/sips…）都是 `Command` 参数数组，不经 shell。
@@ -181,7 +185,7 @@ pnpm audit --prod                                            → No known vulner
 
 - **0 个阻断项、0 个高危项**。
 - 新增 **4 项低危**（V1–V3 静默失败 + V4 `console.log` 残留），已并入 §9 阶段 1。
-- 静态度量与门禁数字见 §1 表格（本轮复跑结论：clippy 0、`cargo test` 492/0、unwrap 166、cast 锁 121/58/72、前端 `test:all` 555/0）。
+- 静态度量与门禁数字见 §1 表格（本轮复跑结论：clippy 0、`cargo test` 493/0、unwrap 166、cast 锁 121/58/72、前端 `test:all` 555/0）。
 
 ---
 
@@ -548,7 +552,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ## 8. 结论与建议优先级
 
-**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 492/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 493/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
 第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 4 项低危（V1–V3 静默失败、V4 `console.log` 残留），不改变可发布判定。修复与优化路线见 **§9**。
 
@@ -558,7 +562,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 优先级 | 项 | 动作 | 成本 |
 |---|---|---|---|
-| P1 | V1–V4（五轮） | 4 处静默失败加 `log::warn!`（不改变语义）、`metadata_pending` 失败后只重试一次、清 61 处 `console.log` —— §9 T1/T2/T14 | 小 |
+| ✅ 已完成 | V1–V4（五轮） | 4 处静默失败写 `WARN`（`t_log.rs`，2 MiB 轮转）、连接池高水位告警、61 处 `console.log` 拆分处理（28 删 / 33 升 `console.error`）+ `esbuild.pure` 兜底 —— §9 T1/T4/T14 | 小 |
 | P1 | §1c.1 观察 | 连接池加高水位告警；迁移 31 的 FTS 重建改后台执行 + 进度事件 —— §9 T3/T4 | 中 |
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
@@ -585,11 +589,11 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
-| T1 | 4 处静默失败加 `log::warn!`，**不改变返回值语义** | `t_sqlite.rs:4784`（metadata_pending）、`:9590`/`:9955`（人物头像）、`t_thumb_store.rs:208` | 4 处均有日志；`cargo test` 492 不变；无新增 `unwrap` |
-| T2 | `metadata_pending` 清理失败改为「保留标志 + 记 warn」，并让启动扫描只对 pending 行重试 | `t_sqlite.rs:4782-4789`、扫描入口 | 新增注入失败的用例，断言失败后标志仍为 1 且只重试一次 |
-| T3 | 迁移 31 的 FTS 重建改为**后台执行 + 进度事件**，首启不阻塞主线程 | `t_migration.rs`（迁移 31）、`t_cmds.rs` 启动序列 | `tests/startup.test.mjs` 仍绿；大库（构造 5 万行）重建期间 UI 可响应 |
-| T4 | 连接池高水位告警：`pool.len() > 32` 时 warn 一次 | `t_sqlite.rs:10493` | 并发压测下只告警一次，不重复刷日志 |
-| T14 | 清掉 61 处 `console.log`（保留 `console.error/warn`），并在 `vite.config` 加 `build.esbuild.drop: ['console']` 兜底 | `src-vite/src/**`、`vite.config.js` | 生产产物中 `console.log` 字符串为 0；`test:all` 555 不变 |
+| ✅ T1 | 4 处静默失败加日志，**不改变返回值语义** | 新增 `t_log.rs`；`t_sqlite.rs:4782`（metadata_pending）、`:9592`/`:9958`（人物头像）、`t_thumb_store.rs:208` | 已完成：4 处均写 `WARN`；`cargo test` **493**；unwrap 仍 166；cast 锁 121/58/72 未变 |
+| T2 | `metadata_pending` 清理失败时保留标志（已随 T1 生效，标志天然不清）+ 记录文件 id；「只重试一次」需要新增计数列，暂缓 | `t_sqlite.rs:4782-4793` | 日志已含 file id；计数列待 schema 变更再评估 |
+| T3 | 迁移 31 的 FTS 重建：**改成分块重建 + 进度事件，仍同步完成**（原计划的「后台执行」放弃） | `t_migration.rs` 迁移 31 | 未开始。放弃后台化的理由：索引未建完时搜索会静默返回空，必须先有「索引状态位」才谈后台 |
+| ✅ T4 | 连接池高水位告警：`pool.len() > 32` 时 warn 一次 | `t_sqlite.rs:10317-10323`、`:10416-10425` | 已完成：`POOL_HIGH_WATER=32` + `AtomicBool` 只报一次 |
+| ✅ T14 | 61 处 `console.log`：28 处删除、33 处 `catch` 里的失败上报升级为 `console.error`；并加 `esbuild.pure` 兜底 | `src-vite/src/**`、`vite.config.js`、`tests/thumbnail-scheduler.test.mjs` | 已完成：产物 `console.log` = 0、`console.error` = 19；`test:all` 555/0 |
 
 ### 阶段 2：把门禁覆盖率抬上来（对应 §4 R1/R2/R6/R7）
 

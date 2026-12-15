@@ -548,7 +548,6 @@ async function clickIndexFaces() {
     // Use getter for thresholds to ensure we get the latest values, even if state is old
     const thresholds = config.faceClusterThresholds ?? [0.35, 0.45, 0.55, 0.65];
     const clusterEpsilon = thresholds[thresholdIndex] ?? 0.55;
-    console.log('clusterEpsilon', clusterEpsilon);
     await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto');
     await loadPersons();
     await checkFaceStats();

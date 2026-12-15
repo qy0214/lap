@@ -21,6 +21,11 @@ export default defineConfig(({ mode }) => ({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  // The sources keep their console.log calls for `tauri dev`; `pure` lets the
+  // production build drop them instead of shipping 61 debug lines to the webview.
+  esbuild: {
+    pure: ['console.log', 'console.debug'],
+  },
   build: {
     outDir: './dist',
     emptyOutDir: true,

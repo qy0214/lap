@@ -108,7 +108,6 @@ const isMaximized = ref(false);
 const showDesktopWindowControls = isWin || isLinux;
 
 watch(() => searchValue.value, (newValue) => { 
-  console.log('searchValue:', newValue);
   emit('message-from-titlebar', { message: 'search', search: searchValue.value });
 });
 

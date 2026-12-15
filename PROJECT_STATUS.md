@@ -66,6 +66,8 @@
 | cast 危险三类数量锁 | `d26b3d02` 后 | `scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72，按 lint+文件+行+消息去重）；新增 truncation/sign/wrap 转换即红 |
 | 位置搜索 query 限长 | `59c5e5d2` 后 | `search_geo_locations` 超 120 字符（按 `chars()` 计）直接报错，空白串返回空且不进 `spawn_blocking`；前端该调用点已有 try/catch |
 | dedup 忽略 JPEG 元数据回归 | `2c6f5805` 后 | Rust：开关关闭只按整文件哈希、开启只多一个 `jpeg:{content_hash}` 组、非 JPEG 分组不变；前端：`ignoreJpegMetadata` 默认值必须为 `false`（棘轮） |
+| 运行期日志（第五轮 T1/T4） | 本轮 | 新增 `t_log.rs`：写 `%LOCALAPPDATA%\com.julyx10.lap\lap.log`（2 MiB 轮转）+ stderr；接入 4 处静默失败与连接池 >32 告警 |
+| 调试输出清理（第五轮 T14） | 本轮 | 61 处 `console.log`：28 删除、33 处 catch 失败上报升级为 `console.error`；`vite.config` 加 `esbuild.pure` 兜底，产物 `console.log` = 0 |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
 
@@ -85,7 +87,7 @@
 - 语言缺口棘轮 `localeKeys` 基线从 ar:74 / 其余:110 / tr:124 收紧到 **全部 37**（`7ede9a4c`）。
 - **本机 git 配置**：`core.autocrlf` 由全局的 `true` 改为仓库级 `false`。autocrlf=true 时 `git am`/`checkout` 会把工作区写成 CRLF，而仓库里存的是 LF，直接让 `cullingPersistence.test.mjs` 这类按 `\n}\n` 切源码的测试红掉（本次合并就踩了）。
 
-合并后门禁：clippy 0、`cargo test` **492/0/11 ignored**、`count_unwraps` 166≤166、cast 数量锁 121/58/72、typecheck 0、`test:all` **555/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
+合并后门禁：clippy 0、`cargo test` **493/0/11 ignored**、`count_unwraps` 166≤166、cast 数量锁 121/58/72、typecheck 0、`test:all` **555/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
 
 ## 4. 关键实测数字（可复现）
 
@@ -105,7 +107,7 @@
 ## 5. 已知待办（按优先级）
 
 > 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮修复与优化计划**。
-> 阶段 1（P1，可观测性）：静默失败加日志、`metadata_pending` 只重试一次、迁移 31 的 FTS 重建后台化、连接池高水位告警、清 61 处 `console.log` —— §9 T1–T4/T14。
+> 阶段 1（P1，可观测性）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`；T2 的「只重试一次」需计数列暂缓；T3 迁移 31 的 FTS 重建改为「分块 + 进度、仍同步」，未开始 —— §9。
 > 阶段 2（P2，门禁覆盖）：`checkJs` 三步走（696 → 0）、cast 收敛（121 → ≤80）、补 3 个高危组件用例、`t_sqlite.rs` 第二刀 —— §9 T5–T8。
 > 阶段 3（长期）：cargo-fuzz、Playwright、机械修 `uninlined_format_args`、R4/R5 周快照 —— §9 T9–T13。
 

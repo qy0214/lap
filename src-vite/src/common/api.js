@@ -349,7 +349,6 @@ export async function getAllAlbums(refreshAccessibility = false) {
     const fetchedAlbums = await invoke('get_all_albums', { refreshAccessibility });
     if (libraryId !== libConfig._libraryId) return null;
     for (const album of fetchedAlbums || []) setAlbumAccessibility(album.id, album.is_accessible);
-    console.log('get_all_albums', fetchedAlbums);
     if (fetchedAlbums) {
       albums = fetchedAlbums.map(album => ({
         ...album, 
@@ -401,7 +400,6 @@ export async function getAlbum(albumId) {
   }
   try {
     const album = await invoke('get_album', { albumId });
-    console.log('get_album', album);
     if (album) {
       return album;
     }
@@ -462,7 +460,6 @@ export async function addAlbum(folderPath, name, description, filters, scanImmed
   try {
     const { fileTypes, smallImageFilter, excludedFolders } = filters;
     const newAlbum = await invoke('add_album', { folderPath, name, description, fileTypes, smallImageFilter, excludedFolders, scanImmediately });
-    console.log('add_album', newAlbum);
     if(newAlbum) {
       return {
         ...newAlbum,
@@ -471,7 +468,7 @@ export async function addAlbum(folderPath, name, description, filters, scanImmed
       };
     };
   } catch (error) {
-    console.log('Failed to add album:', error);
+    console.error('Failed to add album:', error);
   }
   return null;
 }
@@ -481,12 +478,11 @@ export async function editAlbum(albumId, newName, newDescription, filters) {
   try {
     const { fileTypes, smallImageFilter, excludedFolders } = filters;
     const album = await invoke('edit_album', { id: albumId, name: newName, description: newDescription, fileTypes, smallImageFilter, excludedFolders });
-    console.log('edit_album', album);
     if (album) {
       return album;
     }
   } catch (error) {
-    console.log('Failed to edit album:', error);
+    console.error('Failed to edit album:', error);
   }
   return null;
 }
@@ -495,12 +491,11 @@ export async function editAlbum(albumId, newName, newDescription, filters) {
 export async function removeAlbum(albumId) {
   try {
     const removedAlbum = await invoke('remove_album', { id: albumId });
-    console.log('remove_album', removedAlbum);
     if (removedAlbum) {
       return removedAlbum;
     }
   } catch (error) {
-    console.log('Failed to remove album:', error);
+    console.error('Failed to remove album:', error);
   }
   return null;
 }
@@ -569,7 +564,7 @@ export async function setAlbumCover(albumId, fileId) {
       return result;
     }
   } catch (error) {
-    console.log('Failed to set album cover:', error);
+    console.error('Failed to set album cover:', error);
   }
   return null;
 }
@@ -585,7 +580,7 @@ export async function selectFolder(albumId, folderPath) {
       return selectedFolder;
     };
   } catch (error) {
-    console.log('Failed to select folder:', error);
+    console.error('Failed to select folder:', error);
   }
   return null;
 }
@@ -598,7 +593,7 @@ export async function fetchFolder(path, isRecursive, sort = 0) {
       return folder;
     };
   } catch (error) {
-    console.log('Failed to fetch folder:', error);
+    console.error('Failed to fetch folder:', error);
   }
   return null;
 }
@@ -684,7 +679,7 @@ export async function createFolder(path, folderName) {
       return newFolder;
     };
   } catch (error) {
-    console.log('Failed to create folder:', error);
+    console.error('Failed to create folder:', error);
   }
   return null;
 }
@@ -697,7 +692,7 @@ export async function renameFolder(folderPath, newFolderName) {
       return renamedFolder;
     };
   } catch (error) {
-    console.log('Failed to rename folder:', error);
+    console.error('Failed to rename folder:', error);
   }
   return null;
 }
@@ -710,7 +705,7 @@ export async function moveFolder(folderPath, newAlbumId, newFolderPath, conflict
       return result;
     };
   } catch (error) {
-    console.log('Failed to move folder:', error);
+    console.error('Failed to move folder:', error);
   }
   return null;
 }
@@ -719,7 +714,7 @@ export async function moveFolderOutsideLibrary(folderPath, newFolderPath, confli
   try {
     return await invoke('move_folder_outside_library', { folderPath, newFolderPath, conflictPolicy });
   } catch (error) {
-    console.log('Failed to move folder outside library:', error);
+    console.error('Failed to move folder outside library:', error);
   }
   return null;
 }
@@ -732,7 +727,7 @@ export async function copyFolder(folderPath, newFolderPath, newAlbumId = 0, conf
       return result;
     };
   } catch (error) {
-    console.log('Failed to copy folder:', error);
+    console.error('Failed to copy folder:', error);
   }
   return null;
 }
@@ -747,7 +742,7 @@ export async function deleteFolder(folderPath, libraryId, expectedIdentity) {
     const result = await invoke('delete_folder', { folderPath, libraryId, expectedIdentity });
     return result;
   } catch (error) {
-    console.log('Failed to delete folder:', error);
+    console.error('Failed to delete folder:', error);
     throw error;
   }
 };
@@ -1141,7 +1136,7 @@ export async function editImage(params) {
   try {
     return await invoke('edit_image', { params });
   } catch (error) {
-    console.log('Failed to edit image:', error);
+    console.error('Failed to edit image:', error);
     return false;
   }
 }
@@ -1156,7 +1151,7 @@ export async function copyEditedImage(params) {
   try {
     return await invoke('copy_edited_image', { params });
   } catch (error) {
-    console.log('Failed to copy edited image to clipboard:', error);
+    console.error('Failed to copy edited image to clipboard:', error);
     return false;
   }
 }
@@ -1214,7 +1209,7 @@ export async function moveFile(fileId, filePath, newFolderId, newFolderPath, con
       return result;
     };
   } catch (error) {
-    console.log('Failed to move file:', error);
+    console.error('Failed to move file:', error);
   }
   return null;
 }
@@ -1223,7 +1218,7 @@ export async function moveFileOutsideLibrary(fileId, filePath, newFolderPath, co
   try {
     return await invoke('move_file_outside_library', { fileId, filePath, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
   } catch (error) {
-    console.log('Failed to move file outside library:', error);
+    console.error('Failed to move file outside library:', error);
   }
   return null;
 }
@@ -1236,7 +1231,7 @@ export async function copyFile(filePath, newFolderPath, conflictPolicy = 'keep_b
       return result;
     };
   } catch (error) {
-    console.log('Failed to copy file:', error);
+    console.error('Failed to copy file:', error);
   }
   return null;
 }
@@ -1307,7 +1302,7 @@ export async function getFileThumb(fileId, filePath, fileType, orientation, thum
       return result;
     };
   } catch (error) {
-    console.log('Failed to get file thumb:', error);
+    console.error('Failed to get file thumb:', error);
   }
   return null;
 }
@@ -1347,7 +1342,7 @@ export async function getFileThumbById(fileId, thumbnailSize, forceRegenerate = 
       return result;
     }
   } catch (error) {
-    console.log('Failed to get file thumb by id:', error);
+    console.error('Failed to get file thumb by id:', error);
   }
   return null;
 }
@@ -1368,7 +1363,7 @@ export async function getFileInfo(fileId) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to get file info:', error);
+    console.error('Failed to get file info:', error);
   }
   return null;
 }
@@ -1386,7 +1381,7 @@ export async function updateFileInfo(fileId, filePath) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to update file info:', error);
+    console.error('Failed to update file info:', error);
   }
   return null;
 }
@@ -1401,7 +1396,7 @@ export async function refreshFileInfo(libraryId, fileId) {
   try {
     return await invoke('refresh_selected_file_info', { libraryId, fileId, thumbnailSize: config.settings.thumbnailSize, rawDisplayOptions: getRawDisplayOptions() });
   } catch (error) {
-    console.log('Failed to refresh file info:', error);
+    console.error('Failed to refresh file info:', error);
   }
   return null;
 }
@@ -1507,7 +1502,7 @@ export async function addFileToDb(folderId, filePath) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to add file to db:', error);
+    console.error('Failed to add file to db:', error);
   }
   return null;
 }
@@ -1539,7 +1534,7 @@ export async function setFileRotate(fileId, fileRotate) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to set file rotate:', error);
+    console.error('Failed to set file rotate:', error);
   }
   return null;
 }
@@ -1582,7 +1577,7 @@ export async function getFolderFavorite(folderPath) {
       return is_favorite;
     };
   } catch (error) {
-    console.log('Failed to get folder favorite:', error);
+    console.error('Failed to get folder favorite:', error);
   }
   return false;
 }
@@ -1595,7 +1590,7 @@ export async function setFolderFavorite(folderId, isFavorite) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to set folder favorite:', error);
+    console.error('Failed to set folder favorite:', error);
   }
   return null;
 }
@@ -1608,7 +1603,7 @@ export async function getFolderSearchExcluded(folderPath) {
       return isExcluded;
     };
   } catch (error) {
-    console.log('Failed to get folder search exclusion:', error);
+    console.error('Failed to get folder search exclusion:', error);
   }
   return false;
 }
@@ -1621,7 +1616,7 @@ export async function setFolderSearchExcluded(albumId, folderPath, isExcluded) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to set folder search exclusion:', error);
+    console.error('Failed to set folder search exclusion:', error);
   }
   return null;
 }
@@ -1635,7 +1630,7 @@ export async function setFileFavorite(fileId, isFavorite) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to set file favorite:', error);
+    console.error('Failed to set file favorite:', error);
   }
   return null;
 }
@@ -1649,7 +1644,7 @@ export async function setFileRating(fileId, rating) {
       return result;
     };
   } catch (error) {
-    console.log('Failed to set file rating:', error);
+    console.error('Failed to set file rating:', error);
   }
   return null;
 }
@@ -1665,7 +1660,7 @@ export async function setFileCullingFlag(fileId, cullingFlag) {
       return result;
     }
   } catch (error) {
-    console.log('Failed to set file culling flag:', error);
+    console.error('Failed to set file culling flag:', error);
   }
   return null;
 }
@@ -1693,7 +1688,6 @@ export async function moveTag(tagId, parentId = null) {
 export async function getAllTags(sort = 0) {
   try {
     const tags = await invoke('get_all_tags', { sort });
-    console.log('getAllTags:', tags);
     if (tags) {
       return tags;
     }
