@@ -137,7 +137,7 @@ fn drop_pool_under(dir: &Path) {
 fn now_ts() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| crate::t_utils::sql_i64(d.as_secs()))
         .unwrap_or(0)
 }
 
@@ -185,7 +185,7 @@ pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), St
         .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
         // Checking the file size is one syscall; the old code aggregated the whole
         // shard on every insert.
-        let bytes = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let bytes = std::fs::metadata(&path).map(|m| crate::t_utils::sql_i64(m.len())).unwrap_or(0);
         if bytes > DEFAULT_SHARD_BUDGET + DEFAULT_SHARD_BUDGET / 4 {
             trim_shard(conn, DEFAULT_SHARD_BUDGET);
         }

@@ -151,8 +151,8 @@ pub fn get_image_dimensions(file_path: &str) -> Result<(u32, u32), String> {
 
     match result {
         Ok(Ok(dimensions)) => {
-            let width = dimensions.width as u32;
-            let height = dimensions.height as u32;
+            let width = t_utils::sql_u32(dimensions.width);
+            let height = t_utils::sql_u32(dimensions.height);
 
             if crate::t_libraw::is_tiff_path(file_path) {
                 if let Ok((raw_width, raw_height)) = crate::t_libraw::get_raw_dimensions(file_path)
@@ -330,7 +330,7 @@ pub fn read_exif_permissive(file_path: &str) -> Option<exif::Exif> {
                 }
             } else {
                 if file
-                    .seek(std::io::SeekFrom::Current(segment_len as i64))
+                    .seek(std::io::SeekFrom::Current(t_utils::sql_i64_usize(segment_len)))
                     .is_err()
                 {
                     break;
@@ -368,7 +368,7 @@ pub fn get_image_orientation(file_path: &str) -> i32 {
             .get_field(Tag::Orientation, In::PRIMARY)
             .or_else(|| exif.fields().find(|f| f.tag == Tag::Orientation))
             .and_then(|field| field.value.get_uint(0))
-            .map(|value| value as i32);
+            .map(|value| i32::try_from(value).unwrap_or(0));
 
         if let Some(o) = orient {
             return o;
@@ -418,8 +418,8 @@ fn compute_thumbnail_dimensions(width: u32, height: u32, thumbnail_size: u32) ->
     } else {
         fit_scale
     };
-    let dst_w = ((width as f32) * scale).round().max(1.0) as u32;
-    let dst_h = ((height as f32) * scale).round().max(1.0) as u32;
+    let dst_w = t_utils::px_u32(((width as f32) * scale).round().max(1.0));
+    let dst_h = t_utils::px_u32(((height as f32) * scale).round().max(1.0));
     (dst_w, dst_h)
 }
 
@@ -1224,7 +1224,7 @@ fn write_jpeg_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), 
     }
 
     // Prepare APP1 segment: FF E1 + Length + "Exif\0\0" + TIFF data
-    let app1_length = (2 + 6 + exif_tiff_data.len()) as u16;
+    let app1_length = u16::try_from(2 + 6 + exif_tiff_data.len()).unwrap_or(u16::MAX);
     let mut app1_segment = Vec::with_capacity(2 + 2 + 6 + exif_tiff_data.len());
     app1_segment.extend_from_slice(&[0xFF, 0xE1]);
     app1_segment.extend_from_slice(&app1_length.to_be_bytes());
@@ -1438,8 +1438,8 @@ pub(crate) fn rotate_arbitrary(img: DynamicImage, angle_deg: f32) -> DynamicImag
     let (sw, sh) = (src.width() as f32, src.height() as f32);
     let cos = angle.cos().abs();
     let sin = angle.sin().abs();
-    let bb_w = (sw * cos + sh * sin).ceil() as u32;
-    let bb_h = (sh * cos + sw * sin).ceil() as u32;
+    let bb_w = t_utils::px_u32((sw * cos + sh * sin).ceil());
+    let bb_h = t_utils::px_u32((sh * cos + sw * sin).ceil());
 
     let (dw, dh) = (bb_w as f32, bb_h as f32);
     let cos_a = angle.cos();
@@ -1464,8 +1464,8 @@ pub(crate) fn rotate_arbitrary(img: DynamicImage, angle_deg: f32) -> DynamicImag
         let sx = sx.clamp(0.0, sw - 1.0);
         let sy = sy.clamp(0.0, sh - 1.0);
 
-        let x0 = sx.floor() as u32;
-        let y0 = sy.floor() as u32;
+        let x0 = t_utils::px_u32(sx.floor());
+        let y0 = t_utils::px_u32(sy.floor());
         let x1 = (x0 + 1).min(src.width() - 1);
         let y1 = (y0 + 1).min(src.height() - 1);
         let fx = sx - x0 as f32;
@@ -1480,9 +1480,9 @@ pub(crate) fn rotate_arbitrary(img: DynamicImage, angle_deg: f32) -> DynamicImag
         for i in 0..4 {
             let top = p00[i] as f32 * (1.0 - fx) + p10[i] as f32 * fx;
             let bottom = p01[i] as f32 * (1.0 - fx) + p11[i] as f32 * fx;
-            out[i] = (top * (1.0 - fy) + bottom * fy).round() as u8;
+            out[i] = t_utils::px_u8((top * (1.0 - fy) + bottom * fy).round());
         }
-        out[3] = (out[3] as f32 * coverage).round() as u8;
+        out[3] = t_utils::px_u8((out[3] as f32 * coverage).round());
         *px = image::Rgba(out);
     }
 
@@ -1598,9 +1598,9 @@ async fn get_edited_image(params: &EditParams) -> Result<DynamicImage, String> {
             let factor = (100 + b) as f32 / 100.0;
             let mut rgba = img.to_rgba8();
             for pixel in rgba.pixels_mut() {
-                pixel[0] = (pixel[0] as f32 * factor).clamp(0.0, 255.0) as u8;
-                pixel[1] = (pixel[1] as f32 * factor).clamp(0.0, 255.0) as u8;
-                pixel[2] = (pixel[2] as f32 * factor).clamp(0.0, 255.0) as u8;
+                pixel[0] = t_utils::px_u8((pixel[0] as f32 * factor).clamp(0.0, 255.0));
+                pixel[1] = t_utils::px_u8((pixel[1] as f32 * factor).clamp(0.0, 255.0));
+                pixel[2] = t_utils::px_u8((pixel[2] as f32 * factor).clamp(0.0, 255.0));
             }
             img = DynamicImage::ImageRgba8(rgba);
         }
@@ -1613,9 +1613,9 @@ async fn get_edited_image(params: &EditParams) -> Result<DynamicImage, String> {
             let factor = (100.0 + c) / 100.0;
             let mut rgba = img.to_rgba8();
             for pixel in rgba.pixels_mut() {
-                pixel[0] = ((pixel[0] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0) as u8;
-                pixel[1] = ((pixel[1] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0) as u8;
-                pixel[2] = ((pixel[2] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0) as u8;
+                pixel[0] = t_utils::px_u8(((pixel[0] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0));
+                pixel[1] = t_utils::px_u8(((pixel[1] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0));
+                pixel[2] = t_utils::px_u8(((pixel[2] as f32 - 128.0) * factor + 128.0).clamp(0.0, 255.0));
             }
             img = DynamicImage::ImageRgba8(rgba);
         }
@@ -1648,9 +1648,9 @@ async fn get_edited_image(params: &EditParams) -> Result<DynamicImage, String> {
                 // Luma = 0.299 * R + 0.587 * G + 0.114 * B
                 let luma = 0.299 * r + 0.587 * g + 0.114 * b;
 
-                let new_r = (luma + saturation * (r - luma)).clamp(0.0, 255.0) as u8;
-                let new_g = (luma + saturation * (g - luma)).clamp(0.0, 255.0) as u8;
-                let new_b = (luma + saturation * (b - luma)).clamp(0.0, 255.0) as u8;
+                let new_r = t_utils::px_u8((luma + saturation * (r - luma)).clamp(0.0, 255.0));
+                let new_g = t_utils::px_u8((luma + saturation * (g - luma)).clamp(0.0, 255.0));
+                let new_b = t_utils::px_u8((luma + saturation * (b - luma)).clamp(0.0, 255.0));
 
                 pixel[0] = new_r;
                 pixel[1] = new_g;
@@ -1681,9 +1681,9 @@ async fn get_edited_image(params: &EditParams) -> Result<DynamicImage, String> {
                     let g = pixel[1] as f32;
                     let b = pixel[2] as f32;
 
-                    let new_r = (r * 0.393 + g * 0.769 + b * 0.189).min(255.0) as u8;
-                    let new_g = (r * 0.349 + g * 0.686 + b * 0.168).min(255.0) as u8;
-                    let new_b = (r * 0.272 + g * 0.534 + b * 0.131).min(255.0) as u8;
+                    let new_r = t_utils::px_u8((r * 0.393 + g * 0.769 + b * 0.189).min(255.0));
+                    let new_g = t_utils::px_u8((r * 0.349 + g * 0.686 + b * 0.168).min(255.0));
+                    let new_b = t_utils::px_u8((r * 0.272 + g * 0.534 + b * 0.131).min(255.0));
 
                     pixel[0] = new_r;
                     pixel[1] = new_g;

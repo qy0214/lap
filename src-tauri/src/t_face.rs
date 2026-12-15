@@ -2,7 +2,7 @@
  * Face Recognition module
  * Handles face detection (RetinaFace) and embedding (MobileFaceNet) using ONNX Runtime.
  */
-use crate::{t_cluster, t_common, t_sqlite};
+use crate::{t_cluster, t_common, t_sqlite, t_utils};
 use image::DynamicImage;
 use ndarray::Array;
 use ort::{
@@ -184,8 +184,8 @@ fn sample_bilinear(rgb: &image::RgbImage, x: f32, y: f32) -> [f32; 3] {
     let max_y = rgb.height().saturating_sub(1) as f32;
     let x = x.clamp(0.0, max_x);
     let y = y.clamp(0.0, max_y);
-    let x0 = x.floor() as u32;
-    let y0 = y.floor() as u32;
+    let x0 = t_utils::px_u32(x.floor());
+    let y0 = t_utils::px_u32(y.floor());
     let x1 = (x0 + 1).min(rgb.width().saturating_sub(1));
     let y1 = (y0 + 1).min(rgb.height().saturating_sub(1));
     let fx = x - x0 as f32;
@@ -232,9 +232,9 @@ fn align_face_to_template(img: &DynamicImage, bbox: &FaceBox) -> Option<image::R
                 dx,
                 dy,
                 image::Rgb([
-                    px[0].round().clamp(0.0, 255.0) as u8,
-                    px[1].round().clamp(0.0, 255.0) as u8,
-                    px[2].round().clamp(0.0, 255.0) as u8,
+                    t_utils::px_u8(px[0].round().clamp(0.0, 255.0)),
+                    t_utils::px_u8(px[1].round().clamp(0.0, 255.0)),
+                    t_utils::px_u8(px[2].round().clamp(0.0, 255.0)),
                 ]),
             );
         }
@@ -245,10 +245,10 @@ fn align_face_to_template(img: &DynamicImage, bbox: &FaceBox) -> Option<image::R
 /// Legacy padded box crop resized to 112x112 (no alignment).
 fn box_crop_face(img: &DynamicImage, bbox: &FaceBox) -> image::RgbImage {
     let padding = 0.2;
-    let x = (bbox.x - bbox.width * padding).max(0.0) as u32;
-    let y = (bbox.y - bbox.height * padding).max(0.0) as u32;
-    let w = (bbox.width * (1.0 + 2.0 * padding)) as u32;
-    let h = (bbox.height * (1.0 + 2.0 * padding)) as u32;
+    let x = t_utils::px_u32((bbox.x - bbox.width * padding).max(0.0));
+    let y = t_utils::px_u32((bbox.y - bbox.height * padding).max(0.0));
+    let w = t_utils::px_u32(bbox.width * (1.0 + 2.0 * padding));
+    let h = t_utils::px_u32(bbox.height * (1.0 + 2.0 * padding));
     let max_x = (x + w).min(img.width());
     let max_y = (y + h).min(img.height());
     let crop = img.crop_imm(x, y, max_x.saturating_sub(x), max_y.saturating_sub(y));
@@ -504,7 +504,7 @@ pub(crate) fn available_memory_mb() -> Option<u64> {
     }
 
     let mut status = MemoryStatusEx {
-        dwLength: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dwLength: t_utils::sql_u32(std::mem::size_of::<MemoryStatusEx>()),
         dwMemoryLoad: 0,
         ullTotalPhys: 0,
         ullAvailPhys: 0,
@@ -753,7 +753,7 @@ pub(crate) fn list_dxgi_adapters() -> Vec<GpuAdapter> {
 fn adapter_label(id: i32) -> String {
     list_dxgi_adapters()
         .into_iter()
-        .find(|adapter| adapter.id == id as u32)
+        .find(|adapter| adapter.id == u32::try_from(id).unwrap_or(u32::MAX))
         .map(|adapter| {
             if adapter.dedicated_vram_mb > 0 {
                 format!("{} ({} MB)", adapter.name, adapter.dedicated_vram_mb)
@@ -806,7 +806,7 @@ fn probe_order(adapters: &[GpuAdapter], max_devices: i32) -> Vec<i32> {
     });
     ranked
         .iter()
-        .map(|adapter| adapter.id as i32)
+        .map(|adapter| i32::try_from(adapter.id).unwrap_or(i32::MAX))
         .filter(|id| (0..max_devices).contains(id))
         .collect()
 }
@@ -1050,7 +1050,7 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
         // Software adapters (WARP / Basic Render Driver) are never a win.
         if adapters
             .iter()
-            .any(|adapter| adapter.id == device_id as u32 && adapter.software)
+            .any(|adapter| adapter.id == u32::try_from(device_id).unwrap_or(u32::MAX) && adapter.software)
         {
             println!(
                 "[face-index] DML device {device_id} is a software adapter; skipped"
@@ -1205,7 +1205,7 @@ impl FaceEngine {
         let max_dim = original_width.max(original_height);
         let target_size = if max_dim < 640.0 {
             // Round up to nearest multiple of 32
-            (max_dim as u32).div_ceil(32) * 32
+            t_utils::px_u32(max_dim).div_ceil(32) * 32
         } else {
             640
         };
@@ -1213,8 +1213,8 @@ impl FaceEngine {
         // Use max dimension to fit within target
         let scale = (target_size as f32) / original_width.max(original_height);
         // Use round() to minimize truncation error
-        let new_w = (original_width * scale).round() as u32;
-        let new_h = (original_height * scale).round() as u32;
+        let new_w = t_utils::px_u32((original_width * scale).round());
+        let new_h = t_utils::px_u32((original_height * scale).round());
 
         let rgb_buf; // Owned buffer if needed
         let rgb_img = if new_w == img.width() && new_h == img.height() {
@@ -1427,7 +1427,7 @@ impl FaceEngine {
         feature_h: u32,
     ) -> Vec<Anchor> {
         let mut anchors =
-            Vec::with_capacity((feature_w * feature_h * min_sizes.len() as u32) as usize);
+            Vec::with_capacity((feature_w * feature_h * t_utils::sql_u32(min_sizes.len())) as usize);
 
         for y in 0..feature_h {
             for x in 0..feature_w {
@@ -1559,7 +1559,7 @@ impl FaceEngine {
         let decode_start = Instant::now();
         let img = image::load_from_memory(image_bytes)
             .map_err(|e| format!("Failed to load image from memory: {}", e))?;
-        timings.decode_ns += decode_start.elapsed().as_nanos() as u64;
+        timings.decode_ns += t_utils::nanos_u64(decode_start.elapsed().as_nanos());
         self.process_dynamic_image_timed(&img, Some(timings))
     }
 
@@ -1577,7 +1577,7 @@ impl FaceEngine {
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let detect_start = Instant::now();
         let faces = self.detect_faces(img)?;
-        let detect_ns = detect_start.elapsed().as_nanos() as u64;
+        let detect_ns = t_utils::nanos_u64(detect_start.elapsed().as_nanos());
         if let Some(timings) = timings.as_deref_mut() {
             timings.detect_ns += detect_ns;
         }
@@ -1606,7 +1606,7 @@ impl FaceEngine {
             // Filter 4: Skip blurry faces
             let blur_start = Instant::now();
             let blur_score = self.calculate_blur_score(img, &face);
-            let blur_ns = blur_start.elapsed().as_nanos() as u64;
+            let blur_ns = t_utils::nanos_u64(blur_start.elapsed().as_nanos());
             if blur_score < t_common::MIN_BLUR_SCORE {
                 if let Some(timings) = timings.as_deref_mut() {
                     timings.embed_ns += blur_ns;
@@ -1617,7 +1617,7 @@ impl FaceEngine {
             // Get embedding for quality face
             let embed_start = Instant::now();
             let embedding = self.get_face_embedding(img, &face)?;
-            let embed_ns = embed_start.elapsed().as_nanos() as u64 + blur_ns;
+            let embed_ns = t_utils::nanos_u64(embed_start.elapsed().as_nanos()) + blur_ns;
             if let Some(timings) = timings.as_deref_mut() {
                 timings.embed_ns += embed_ns;
             }
@@ -1633,11 +1633,11 @@ impl FaceEngine {
     /// Calculate blur score using Variance of Laplacian
     /// Optimized: Uses Welford's online algorithm to avoid allocating a large vector
     fn calculate_blur_score(&self, img: &DynamicImage, bbox: &FaceBox) -> f32 {
-        let x = bbox.x.max(0.0) as u32;
-        let y = bbox.y.max(0.0) as u32;
+        let x = t_utils::px_u32(bbox.x.max(0.0));
+        let y = t_utils::px_u32(bbox.y.max(0.0));
         // Check bounds to ensure we don't crash on cropping
-        let w = bbox.width.min(img.width() as f32 - bbox.x) as u32;
-        let h = bbox.height.min(img.height() as f32 - bbox.y) as u32;
+        let w = t_utils::px_u32(bbox.width.min(img.width() as f32 - bbox.x));
+        let h = t_utils::px_u32(bbox.height.min(img.height() as f32 - bbox.y));
 
         if w < 3 || h < 3 {
             return 0.0;

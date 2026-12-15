@@ -5723,6 +5723,66 @@ pub async fn index_album_worker(
     Ok(())
 }
 
+// --- Explicit numeric conversions -------------------------------------------
+// The image pipelines turn floats into pixels and counters into SQLite integers
+// in many places. These helpers spell the saturation rule out once, so a call
+// site reads as an intent instead of a bare cast.
+
+/// `f32` → `u32` for pixel geometry: NaN/±inf/negatives saturate to 0, values
+/// above `u32::MAX` saturate to `u32::MAX`, the rest truncate like `as u32`.
+pub(crate) fn px_u32(value: f32) -> u32 {
+    // Clamped to the representable pixel range first, so the cast saturates.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixels = value.clamp(0.0, u32::MAX as f32) as u32;
+    pixels
+}
+
+/// `f64` variant of [`px_u32`], for geometry computed in double precision.
+pub(crate) fn px_u32_f64(value: f64) -> u32 {
+    // Clamped to the representable pixel range first, so the cast saturates.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixels = value.clamp(0.0, u32::MAX as f64) as u32;
+    pixels
+}
+
+/// `f32` → `u8` channel value: NaN/negatives saturate to 0, values above 255
+/// saturate to 255, the rest truncate like `as u8`.
+pub(crate) fn px_u8(value: f32) -> u8 {
+    // Clamped to the representable channel range first, so the cast saturates.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let channel = value.clamp(0.0, 255.0) as u8;
+    channel
+}
+
+/// `f32` → `i64` for canvas offsets (a photo may be drawn partly off the page):
+/// callers pass whole pixels, out-of-range inputs saturate like `as i64`.
+pub(crate) fn px_i64(value: f32) -> i64 {
+    // Whole pixels already; the cast only truncates what the caller rounded.
+    #[allow(clippy::cast_possible_truncation)]
+    let offset = value as i64;
+    offset
+}
+
+/// `u64` → `i64` for SQLite INTEGER columns (byte counts, timestamps).
+pub(crate) fn sql_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// `usize` → `i64` for SQLite INTEGER columns (sizes, offsets).
+pub(crate) fn sql_i64_usize(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// `usize` → `u32` for lengths and dimensions: saturates instead of truncating.
+pub(crate) fn sql_u32(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// `u128` → `u64` for nanosecond timings: saturates instead of truncating.
+pub(crate) fn nanos_u64(value: u128) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod album_scan_filter_tests {
     use super::*;

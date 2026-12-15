@@ -11,6 +11,7 @@ use std::io::BufWriter;
 use std::path::Path;
 
 use crate::t_image;
+use crate::t_utils;
 
 const MAX_PAGE_SIDE: u32 = 12000;
 // drop shadow, relative to the page width (same values as the preview in Montage.vue)
@@ -84,9 +85,9 @@ fn resize_photo(img: DynamicImage, dst_w: u32, dst_h: u32, part: (u32, u32, u32,
     let (crop_w, crop_h) = if !crop {
         (src_w, src_h)
     } else if src_w as f64 / src_h as f64 > dst_ratio {
-        (((src_h as f64 * dst_ratio).round() as u32).clamp(1, src_w), src_h)
+        (t_utils::px_u32_f64((src_h as f64 * dst_ratio).round()).clamp(1, src_w), src_h)
     } else {
-        (src_w, ((src_w as f64 / dst_ratio).round() as u32).clamp(1, src_h))
+        (src_w, t_utils::px_u32_f64((src_w as f64 / dst_ratio).round()).clamp(1, src_h))
     };
     let (scale_x, scale_y) = (crop_w as f64 / dst_w as f64, crop_h as f64 / dst_h as f64);
     let (x, y, w, h) = part;
@@ -134,10 +135,10 @@ fn draw_shadow(canvas: &mut RgbaImage, center_x: f32, center_y: f32, frame_w: f3
     // bounding box of the rotated frame, widened by 3 sigma, on the page
     let reach_x = half_w * cos.abs() + half_h * sin.abs() + 3.0 * sigma;
     let reach_y = half_w * sin.abs() + half_h * cos.abs() + 3.0 * sigma;
-    let x0 = (cx - reach_x).floor().clamp(0.0, page_w) as u32;
-    let x1 = (cx + reach_x).ceil().clamp(0.0, page_w) as u32;
-    let y0 = (cy - reach_y).floor().clamp(0.0, page_h) as u32;
-    let y1 = (cy + reach_y).ceil().clamp(0.0, page_h) as u32;
+    let x0 = t_utils::px_u32((cx - reach_x).floor().clamp(0.0, page_w));
+    let x1 = t_utils::px_u32((cx + reach_x).ceil().clamp(0.0, page_w));
+    let y0 = t_utils::px_u32((cy - reach_y).floor().clamp(0.0, page_h));
+    let y1 = t_utils::px_u32((cy + reach_y).ceil().clamp(0.0, page_h));
     // the shadow's center, in the frame's own axes, relative to the frame's center
     let (shift_u, shift_v) = (offset * (cos + sin), offset * (cos - sin));
     for y in y0..y1 {
@@ -154,7 +155,7 @@ fn draw_shadow(canvas: &mut RgbaImage, center_x: f32, center_y: f32, frame_w: f3
             if alpha > 0.001 {
                 let px = canvas.get_pixel_mut(x, y);
                 for c in 0..3 {
-                    px[c] = (px[c] as f32 * (1.0 - alpha)).round() as u8;
+                    px[c] = t_utils::px_u8((px[c] as f32 * (1.0 - alpha)).round());
                 }
             }
         }
@@ -173,10 +174,10 @@ fn draw_item(
     shadow: bool,
 ) -> Result<(), String> {
     let (page_w, page_h) = (canvas.width() as f32, canvas.height() as f32);
-    let frame_w = (item.w * page_w).round().max(1.0) as u32;
-    let frame_h = (item.h * page_h).round().max(1.0) as u32;
-    let border = ((item.border * page_w).round() as u32).min((frame_w.min(frame_h) - 1) / 2);
-    let caption_height = ((item.caption_height * page_w).round().max(0.0) as u32)
+    let frame_w = t_utils::px_u32((item.w * page_w).round().max(1.0));
+    let frame_h = t_utils::px_u32((item.h * page_h).round().max(1.0));
+    let border = t_utils::px_u32((item.border * page_w).round()).min((frame_w.min(frame_h) - 1) / 2);
+    let caption_height = t_utils::px_u32((item.caption_height * page_w).round().max(0.0))
         .min(frame_h - 2 * border - 1);
     let center_x = (item.x + item.w / 2.0) * page_w;
     let center_y = (item.y + item.h / 2.0) * page_h;
@@ -196,10 +197,10 @@ fn draw_item(
         let fy = -dx * sin + dy * cos + frame_h as f32 / 2.0;
         (min_x, min_y, max_x, max_y) = (min_x.min(fx), min_y.min(fy), max_x.max(fx), max_y.max(fy));
     }
-    let left = min_x.floor().clamp(0.0, frame_w as f32) as u32;
-    let top = min_y.floor().clamp(0.0, frame_h as f32) as u32;
-    let right = max_x.ceil().clamp(0.0, frame_w as f32) as u32;
-    let bottom = max_y.ceil().clamp(0.0, frame_h as f32) as u32;
+    let left = t_utils::px_u32(min_x.floor().clamp(0.0, frame_w as f32));
+    let top = t_utils::px_u32(min_y.floor().clamp(0.0, frame_h as f32));
+    let right = t_utils::px_u32(max_x.ceil().clamp(0.0, frame_w as f32));
+    let bottom = t_utils::px_u32(max_y.ceil().clamp(0.0, frame_h as f32));
     if left >= right || top >= bottom {
         return Ok(()); // entirely off the page
     }
@@ -209,8 +210,8 @@ fn draw_item(
     let (mut photo_w, mut photo_h) = (frame_w - 2 * border, frame_h - 2 * border - caption_height);
     if item.scaling == Some(0) {
         let scale = (photo_w as f64 / img.width() as f64).min(photo_h as f64 / img.height() as f64);
-        photo_w = (img.width() as f64 * scale).round().clamp(1.0, photo_w as f64) as u32;
-        photo_h = (img.height() as f64 * scale).round().clamp(1.0, photo_h as f64) as u32;
+        photo_w = t_utils::px_u32_f64((img.width() as f64 * scale).round().clamp(1.0, photo_w as f64));
+        photo_h = t_utils::px_u32_f64((img.height() as f64 * scale).round().clamp(1.0, photo_h as f64));
     }
     let photo_x = (frame_w - photo_w) / 2;
     let photo_y = border + (frame_h - 2 * border - caption_height - photo_h) / 2;
@@ -240,8 +241,8 @@ fn draw_item(
     // the part's center, rotated around the frame's center, places it on the page
     let dx = (left + right) as f32 / 2.0 - frame_w as f32 / 2.0;
     let dy = (top + bottom) as f32 / 2.0 - frame_h as f32 / 2.0;
-    let left = (center_x + dx * cos - dy * sin - tile.width() as f32 / 2.0).round() as i64;
-    let top = (center_y + dx * sin + dy * cos - tile.height() as f32 / 2.0).round() as i64;
+    let left = t_utils::px_i64((center_x + dx * cos - dy * sin - tile.width() as f32 / 2.0).round());
+    let top = t_utils::px_i64((center_y + dx * sin + dy * cos - tile.height() as f32 / 2.0).round());
     image::imageops::overlay(canvas, &tile, left, top);
     Ok(())
 }
@@ -283,10 +284,10 @@ fn write_montage(canvas: RgbaImage, dest: &Path, format: &str, quality: u8) -> R
 }
 
 fn thumbnail_is_sufficient(img: &DynamicImage, item: &MontageItem, width: u32, height: u32) -> bool {
-    let w = (item.w * width as f32).round().max(1.0) as u32;
-    let h = (item.h * height as f32).round().max(1.0) as u32;
-    let border = ((item.border * width as f32).round() as u32).min((w.min(h) - 1) / 2);
-    let caption = ((item.caption_height * width as f32).round().max(0.0) as u32).min(h - 2 * border - 1);
+    let w = t_utils::px_u32((item.w * width as f32).round().max(1.0));
+    let h = t_utils::px_u32((item.h * height as f32).round().max(1.0));
+    let border = t_utils::px_u32((item.border * width as f32).round()).min((w.min(h) - 1) / 2);
+    let caption = t_utils::px_u32((item.caption_height * width as f32).round().max(0.0)).min(h - 2 * border - 1);
     let sx = (w - 2 * border) as f64 / img.width() as f64;
     let sy = (h - 2 * border - caption) as f64 / img.height() as f64;
     if item.scaling == Some(0) { sx.min(sy) <= 1.0 } else { sx.max(sy) <= 1.0 }
@@ -342,7 +343,14 @@ pub async fn render_montage(params: MontageParams) -> Result<Option<String>, Str
         .map_err(|e| format!("Failed to join montage task: {}", e))?
 }
 
+// Fixture maths stays as written; the production paths above go through the
+// `t_utils` conversion helpers.
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 mod tests {
     use super::*;
 
