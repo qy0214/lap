@@ -7,6 +7,10 @@ use tokio::net::TcpStream;
 
 static ORIGINAL_MEDIA_BASE_URL: OnceCell<String> = OnceCell::new();
 
+/// Upper bound on concurrent streams; one viewer needs only a handful, and the
+/// loopback port is reachable by any local process.
+const MAX_MEDIA_CONNECTIONS: usize = 64;
+
 pub fn init_original_media_server(app: &tauri::AppHandle) -> io::Result<()> {
     let runtime = tauri::async_runtime::handle();
     let _runtime = runtime.inner().enter();
@@ -17,13 +21,29 @@ pub fn init_original_media_server(app: &tauri::AppHandle) -> io::Result<()> {
     let scope = app.asset_protocol_scope();
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let _ = ORIGINAL_MEDIA_BASE_URL.set(format!("http://{addr}{route}"));
+    let connections = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_MEDIA_CONNECTIONS));
 
     tauri::async_runtime::spawn(async move {
         let route: std::sync::Arc<str> = route.into();
-        while let Ok((stream, _)) = listener.accept().await {
+        loop {
+            let (stream, _) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    // One aborted connection must not end the server for the rest
+                    // of the session; keep accepting after a short pause.
+                    eprintln!("original media server accept failed: {error}");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = connections.clone().try_acquire_owned() else {
+                // Too many open streams: drop this one instead of queueing work.
+                continue;
+            };
             let scope = scope.clone();
             let route = route.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = handle_connection(stream, &route, move |path| scope.is_allowed(path)).await;
             });
         }
