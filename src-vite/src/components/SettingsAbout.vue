@@ -92,7 +92,7 @@
       <div class="ui-section-row gap-4">
         <div class="min-w-0 flex-1 flex flex-col gap-0.5 text-sm leading-5">
           <div>{{ updateStatusText }}</div>
-          <div class="text-xs opacity-70">{{ updateChannelHint }}</div>
+          <div class="text-xs" :class="updateChannel === 'upstream' ? 'text-warning' : 'opacity-70'">{{ updateChannelHint }}</div>
           <progress
             v-if="isDownloadingUpdate"
             class="progress progress-primary mt-1 h-1.5 w-full"

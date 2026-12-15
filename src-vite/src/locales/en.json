@@ -1918,7 +1918,7 @@
         "channel_experiment": "Performance experiment (manual download)",
         "channel_upstream": "Upstream official release (auto install)",
         "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
-        "channel_hint_upstream": "Checks julyx10/lap releases and can install the official build directly.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "platform_unavailable": "The update is not available for your platform yet. Please try again later.",
