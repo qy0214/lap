@@ -1,11 +1,11 @@
 # LAP Performance Experiment — 审计总报告（四轮合并 + 全项目复核）
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `ff3be38d`
-最后更新：2026-12-16（记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `030efa20`（修复轮）
+最后更新：2026-12-16（修复轮 `7472030d`→`030efa20` 做完 §5 剩余 7 项；记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
 合并来源：`AUDIT_REPORT.md`（第一轮，`de97694d`）、`AUDIT_REPORT_2.md`（第二轮，`9b4fbe40`）、`AUDIT_REPORT_3.md`（第三轮，`eec8c939`）、`AUDIT_REPORT_4.md`（第四轮 + 收尾轮，`fad425b6`→`521dd24b`）
-合并后：分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。`521dd24b` 之后的修复轮（`ca5ec8cf` 合并报告、`52076c55`+`e5e35288` 让 CI 真阻断并接线 47 个测试文件、`16f8bba2`→`ff3be38d` 和解最后 13 个测试文件）已全部回填进本报告。
+合并后：分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。`521dd24b` 之后的修复轮（`ca5ec8cf` 合并报告、`52076c55`+`e5e35288` 让 CI 真阻断并接线 47 个测试文件、`16f8bba2`→`ff3be38d` 和解最后 13 个测试文件、`7472030d`→`030efa20` 做掉 N4–N12）已全部回填进本报告。
 
-本报告 = **四轮结论去重合并** + **以 HEAD `ff3be38d` 为基准的复核**。凡"已修"条目都给出当前代码位置或实测数字；凡"未修"条目给出为什么还没修、卡在哪。
+本报告 = **四轮结论去重合并** + **以 HEAD `030efa20` 为基准的复核**。凡"已修"条目都给出当前代码位置或实测数字；凡"未修"条目给出为什么还没修、卡在哪。
 
 状态图例：
 
@@ -18,9 +18,9 @@
 
 ---
 
-## 1. 基线快照（2026-12-16，HEAD `ff3be38d`）
+## 1. 基线快照（2026-12-16，HEAD `030efa20`）
 
-> `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。
+> `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。修复轮（`7472030d`→`030efa20`）动了 `.rs`（`t_utils::authorize_directory_scope`）、`tauri.conf.json`、capabilities、CI 与依赖，因此 Rust 三套门禁与前端五套在该 HEAD 上重跑，结果见下表与下方命令块。
 
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
@@ -42,20 +42,23 @@
 | 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **60 / 61 文件**（`test:all` 59 文件 / 537 用例 + `test:locales` 1 文件 / 2 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主） |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
+| CSP（`app.security.csp`） | 无 | 无 | 无 | 无 | **有**：`default-src 'self'`，只放开 thumb/preview/asset 自定义协议、`127.0.0.1:*` 回环媒流、`blob:`/`data:`、三家地图瓦片域名、`api.github.com`、`ipc:`；`withGlobalTauri` 已关 |
+| capabilities 授予面 | 未审 | 未审 | 未审 | 未审 | **fs/shell 整插件移除**（Cargo 依赖 + `init()` + 全部权限），`process` 收窄为 `allow-restart`；asset scope = `$APPCACHE/**` + 运行时注册的相册根 |
 
-本轮实跑命令与结果（Rust 与依赖审计为 `521dd24b` 实测；前端四行为 `ff3be38d` 重跑）：
+本轮实跑命令与结果（Rust 为 `030efa20` 实测，前端为同一 HEAD 重跑）：
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
-cargo test --bin Lap -- --test-threads=1                     → 476 passed / 0 failed / 11 ignored (35.91s)
+cargo test --bin Lap -- --test-threads=1                     → 476 passed / 0 failed / 11 ignored (28.89s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 139 个 crate-version 条目
+pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
-pnpm run test:component                                      → 3 files / 8 tests passed (2.36s)
-pnpm run test:all                                            → 537 passed / 0 failed（59 个文件，3.18s）
+pnpm run test:component                                      → 3 files / 8 tests passed (2.40s)
+pnpm run test:all                                            → 537 passed / 0 failed（59 个文件，3.28s）
 pnpm run test:locales                                        → 2 passed / 0 failed
-pnpm run build                                               → 通过（1.52s）
+pnpm run build                                               → 通过（1.55s）
 pnpm audit --prod                                            → No known vulnerabilities
 ```
 
@@ -72,8 +75,9 @@ pnpm audit --prod                                            → No known vulner
 | 收尾轮 | `521dd24b` | 把剩余项逐条做掉（L2/N7/M1/C1/M2/M3/F4 + M6 第一刀 + M8） | 阻断项清零 | — |
 | **本次复核** | `521dd24b` | 四轮合并 + 全项目文件复查（含此前未覆盖的 CI/权限/i18n/测试接线） | 阻断项 0；新增 12 项非阻断缺陷 | **N1–N12（见 §5）** |
 | **本次复核（续）** | `ff3be38d` | 和解 N2 遗留的 13 个测试文件，并在该 HEAD 上重跑前端四套门禁 | 阻断项 0；N1/N2/N3 全部闭环 | —（未新增；1 处产品小修：`fileMenu.ts`） |
+| **N4–N12 修复轮** | `030efa20` | 逐项取证后按「配置/CI/文档」三类落刀（`7472030d` 安全面、`5c4d98e8` 更新通道、`030efa20` CI） | 阻断项 0；N4–N7/N9/N11/N12 全部闭环 | — |
 
-四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：N1/N2/N3 已修复，N8/N10 随本轮文档与清理完成，其余 7 项（N4–N7、N9、N11、N12）列在 §8 待办。
+四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。
 
 ---
 
@@ -263,30 +267,43 @@ pnpm audit --prod                                            → No known vulner
 - 修复：补齐 `zh-CN`（显示侧边栏 / 隐藏侧边栏 / 不筛选）与 `zh-TW`（顯示側邊欄 / 隱藏側邊欄 / 不篩選），两者现在与英文键集合完全一致；新增 `tests/localeKeys.test.mjs`（`pnpm run test:locales`，0.2 s）做两件事：① 中文必须完整；② 其余语言缺失数不得超过记录的基线（只能变好，不能变差）。
 - 仍未做：其余 16 个语言的 1,700 余条文案未翻译（`fallbackLocale: 'en'` 保证不会出现裸键），需要人工翻译，不在自动修复范围。
 
-### N4 🔵 打包配置没有 CSP
+### N4 🔵 打包配置没有 CSP（**已修复**：`7472030d`）
 
 - 证据：[tauri.conf.json](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/tauri.conf.json) 的 `app.security` 只有 `capabilities` 与 `assetProtocol`，**没有 `csp` 键**；同时 `withGlobalTauri: true`。
 - 影响：Tauri 不再注入任何内容安全策略，`script-src`/`connect-src` 全开。当前 XSS 面为 0（v-html/innerHTML/eval 均 0），所以这是「纵深防御缺失」而非可利用漏洞；但任何一次第三方渲染缺陷都会直接获得 `window.__TAURI__` 的全部能力。
 - 建议：至少指定 `default-src 'self'; img-src 'self' asset: http://asset.localhost blob: data:; connect-src ipc: http://ipc.localhost`，再按实际需要放开。
+- 修复：按「代码里实际出现的 scheme」逐条放开，而不是照抄建议值——`thumb`（`utils.ts:646`）、`preview`（`utils.ts:665`）与 `asset` 三条自定义协议（Windows 上是 `http://*.localhost` 形态）、回环媒流 `http://127.0.0.1:*`（`t_http` 随机端口，视频/原图都走它）、`blob:`/`data:`（直方图、`URL.createObjectURL`、缩略图 data URL）、三家地图瓦片域名（`mapProviders.js`）、`https://api.github.com`（更新检查）、`ipc:`（`invoke`）。`script-src` 只留 `'self'`（Tauri 注入的引导脚本由构建期 nonce/哈希放行），`style-src` 保留 `'unsafe-inline'` 因为 Vue 的 `:style` 与打印时动态插入的 `<style>` 需要；`frame-src` 为 `'none'`（打印走 `window.print()`，没有 iframe），`object-src 'none'`，`base-uri 'self'`。
+- 同时关闭 `withGlobalTauri`（`src-vite/src` 全文无 `window.__TAURI__` 引用），少一个「一次渲染缺陷即可拿到全部命令」的原语。
+- 开发态单独给 `devCsp`（`script-src` 加 `'unsafe-inline' 'unsafe-eval'`、`connect-src` 加 `ws://localhost:3580`），否则 Vite HMR 会被主 CSP 掐掉。
+- 验证口径：`cargo clippy`/`cargo test` 通过说明 `tauri-build` 接受了该配置（配置与能力集在构建期解析），加上上面的 scheme 清单逐项对照；本报告不声称做过 GUI 目视验收。
 
-### N5 🔵 capabilities 过度授权：4 个插件权限前端完全没用
+### N5 🔵 capabilities 过度授权：4 个插件权限前端完全没用（**已修复**：`7472030d`，含一处口径更正）
 
 - 证据：`src-tauri/capabilities/default.json` 授予 `fs:default`、`fs:scope`、`shell:default`、`process:default`、`process:allow-restart`。
 - 实际使用（`src-vite/src` 全量 grep）：只有 `@tauri-apps/plugin-os`（1 处）与 `@tauri-apps/plugin-dialog`（1 处）；`plugin-fs`、`plugin-shell`、`plugin-process` 零导入（后端用的是 `std::process::Command`）。
 - 影响：最小权限原则未落实；若将来出现 XSS，这些权限是可直接利用的原语。
 - 建议：删掉未使用的插件初始化（`main.rs:388-392`）与对应权限，或先确认 `fs` 是否被 `assetProtocol` 之外的功能依赖。
+- 口径更正：`process` **不是**零使用——`updater.ts:4` 从 `@tauri-apps/plugin-process` 导入 `relaunch()`，更新装完后靠它重启。所以这一项的实际处置是「删两个、收一个」而不是「删三个」。
+- 修复：`tauri-plugin-fs`、`tauri-plugin-shell` 从 `Cargo.toml`、`main.rs` 的 `init()`、`capabilities/default.json`（`fs:default`、`fs:scope`、`shell:default`、`shell:allow-open`）与 `src-vite/package.json` 一并删除（`Cargo.lock` 少 151 行、`pnpm-lock` 少 2 个依赖）；`process:default` + `process:allow-restart` 收窄为只留 `process:allow-restart`（`allow-exit` 前端没用到）。
+- 为什么不需要 shell 权限：打开外链走的是 Rust 命令 `open_external_url`（`common/api.js:509`），外部程序启动走 `std::process::Command`，都不经过插件 ACL。
+- 验证：`cargo clippy --all-targets -D warnings` 通过（能力集缺失/多写会在 `tauri-build` 阶段报错），`cargo test` 476/0。
 
-### N6 🔵 asset 协议 scope 覆盖整个用户目录
+### N6 🔵 asset 协议 scope 覆盖整个用户目录（**已修复**：`7472030d`）
 
 - 证据：`tauri.conf.json` `assetProtocol.scope` 含 `$HOME/**`、`$PICTURES/**`、`/Volumes/**`、`/media/**`、`/mnt/**`、`/run/media/**`。
 - 影响：`asset://` 可读取范围内的任意文件（不限于图片库）。与 N4/N5 叠加后，一次渲染层缺陷即可把家目录内的任意文件读进 WebView。
 - 建议：库目录是运行时注册的，可按「已注册相册根」动态加入 scope，去掉 `$HOME/**` 这类兜底。
+- 修复：`assetProtocol.scope` 从 11 条 glob 收成 1 条 `$APPCACHE/**`。动态注册本来就有，只是被宽 glob 掩盖了：`t_utils::restore_album_scopes`（启动时按 `Album::get_all_albums()` 逐个注册，`main.rs:506`）与 `add_album`/`relink`/`rename` 三处 `authorize_directory_scope`（`t_cmds.rs:688`/`898`/`918`、`t_utils.rs:1173`）。保留 `$APPCACHE/**` 是因为两类「应用自产、但也要经 `asset` 播放」的文件在缓存里：转码后的 `video_cache/*.mp4`（`t_video.rs:1233`）与从动图抽出的 `motion/*.mp4`（`t_cmds.rs:4650`），它们同样受这个 scope 约束（`t_http.rs:47` 用 `scope.is_allowed` 做回环媒流的白名单）。
+- 加固：`authorize_directory_scope` 现在同时注册 `canonicalize()` 之后的路径。原因是 `Scope::is_allowed` 先把请求路径规范化再匹配（`tauri/scope/fs.rs:420`），而 `allow_directory` 存的是调用方给的字符串——盘符大小写或软链接与磁盘真实形态不一致时，原来只靠 `$HOME/**` 兜过去。
+- 残余风险：库根若是 `$HOME` 本身（用户把整个家目录加成相册），等价于回到旧行为；这是用户显式选择，不再有隐式兜底。
 
-### N7 🔵 实验版二进制里带着上游自动更新通道与上游公钥
+### N7 🔵 实验版二进制里带着上游自动更新通道与上游公钥（**已修复**：`5c4d98e8`）
 
 - 证据：`tauri.conf.json` `plugins.updater.endpoints = https://github.com/julyx10/lap/releases/latest/download/latest.json`（上游仓库），`pubkey` 为上游 minisign 公钥；前端 `updater.ts:266-289` 在 `experiment` 通道改为「比 tag、手动下载」，但 `upstream` 通道仍走 `check()` + `install`。
 - 影响：用户若在设置里选「上游正式版」，本实验分支会被上游 0.0.4/更高版本覆盖安装（签名可验通过），实验功能全部消失。
 - 判定：可能是有意保留（分支定位写明「上游只会前进」），但当前 UI 没有说明后果。建议在通道切换处加一条显式提示，或在实验版构建中禁用 `installAvailableUpdate` 的上游分支。
+- 修复：选择「加显式提示」而不是砍功能（上游通道是本分支定位里写明的能力，静默删掉等于产品缩水）。`en`/`zh-CN`/`zh-TW` 的 `channel_hint_upstream` 改写为「会就地安装官方版本，装完后当前实验版被覆盖、本实验版独有功能将不再存在」，并在 `SettingsAbout.vue:95` 用 `text-warning` 高亮（选中上游通道时即变红）。
+- 为什么不开新键：`tests/localeKeys.test.mjs` 的棘轮是「每种语言的缺失键数不得超过基线」，新增英文键会让 16 种语言的差距 +1 而全部变红；改现有键的文案不影响键集合。
 
 ### N8 🔵 报告口径错误（已在本报告更正）
 
@@ -294,11 +311,12 @@ pnpm audit --prod                                            → No known vulner
 - 「前端 59 个 node --test 文件」（第二轮 §2）实际是 60 个文件、其中只有 19 个接线（见 N2）。
 - 影响：不影响结论方向，但会让后来者按错误前提评估工作量。
 
-### N9 🔵 `PROJECT_STATUS.md` 已落后 30 个提交
+### N9 🔵 `PROJECT_STATUS.md` 已落后 30 个提交（**已修复**）
 
 - 证据：文档头部写「最近更新：2026-12-15 00:15（HEAD `64d881d8`）」，而 `git log 64d881d8..HEAD` 已有 36 个提交；当前 HEAD `ff3be38d`。
 - 影响：这是给「下一个接手的人」看的交接文档，过期会让接手者误判进度（例如它仍把 `t_sqlite.rs` 拆分列为未开始、把组件测试列为空）。
 - 建议：把状态段落的数字改为引用本报告 §1 的基线表，避免两处各写一份。
+- 修复：`PROJECT_STATUS.md` 头部改为「数字口径只保留一份」并指向本报告 §1/§8；§2 的「还剩长期项（`t_sqlite.rs` 拆分、生产 `unwrap` 清理、FFI 真实语料）」改成当前事实（`t_sqlite.rs` 已拆出分页与只读查询三块、60 个前端测试文件与组件测试已进门禁），不再重复写一份会过期的统计。
 
 ### N10 🔵 「垃圾文件」清单（本轮清理的对象）
 
@@ -310,16 +328,21 @@ pnpm audit --prod                                            → No known vulner
 | `.tools/*.log`（23 个） | 数 MB | 本地构建/测试/安装的临时日志 |
 | `.verify/*.log`（9 个，`rel3.log` 144 KB） | ~0.2 MB | 审计过程中的临时日志 |
 
-### N11 🔵 工具链版本未钉死
+### N11 🔵 工具链版本未钉死（**已修复**：`030efa20`）
 
 - CI 用 `pnpm/action-setup@v4 version: 9`、`node-version: 20`；本地实际 pnpm 10 / Node 24（`pnpm-lock.yaml` 为 `lockfileVersion 9.0`，两边都能读）。
 - `package.json` 没有 `packageManager` 字段，也没有 `engines`，所以「本地能装、CI 装不上」这类问题只能靠运气避开。
 - 建议：加 `"packageManager": "pnpm@10.x"` 并把 CI 改成 `corepack enable`。
+- 修复：实测本机 corepack 激活的是 **pnpm 12.29.0**（不是先前记录的 10.x），故钉 `"packageManager": "pnpm@12.29.0"`，另加 `"engines": { "node": ">=20", "pnpm": ">=12" }`；CI 删掉 `pnpm/action-setup@v4 version: 9`，改为 `corepack enable` + 作业级 `COREPACK_ENABLE_DOWNLOAD_PROMPT: 0`。
+- 顺带发现：CI 里原来钉的 pnpm 9 **根本装不上**——`src-vite/pnpm-workspace.yaml` 只有 `overrides` 没有 `packages`，pnpm 9 直接报 `ERR_PNPM_INVALID_WORKSPACE_CONFIGURATION`，pnpm 12 才容忍这种写法。也就是说 N1 的作业级开关不只是掩盖红灯，它掩盖的是「依赖安装就失败」。
+- 已验证：`pnpm install --frozen-lockfile`（corepack → 12.29.0）通过；`pnpm-lock.yaml` 由同一版本重新生成。
 
-### N12 🔵 CI 依赖 `HF_TOKEN` 才下载模型，失败被作业级开关吞掉
+### N12 🔵 CI 依赖 `HF_TOKEN` 才下载模型，失败被作业级开关吞掉（**已修复**：`030efa20`）
 
 - 证据：`ci-tests.yml:73-77` `Download AI models` 用 `secrets.HF_TOKEN`；若 secret 缺失该步失败，但由于 N1 的作业级开关，运行仍显示绿色，后续测试跑在「无模型」状态。
 - 建议：把模型下载改为「缓存命中则跳过，未命中且无 token 则显式 skip 并标注」，避免静默降级。
+- 修复：`Cache AI models` 加了 `id: model-cache`，下载步骤改为 `if: steps.model-cache.outputs.cache-hit != 'true'`，缓存命中不再空跑一遍网络。
+- 对建议的一处偏离（有意）：`scripts/download_models.ps1:38` 只在 `$env:HF_TOKEN` 存在时加 `Authorization` 头，**没有 token 也能下**（这些是公开权重），所以「无 token 就 skip」反而是把测试降级成「无模型跑」。现在的做法是：无 token 时 `::warning::` 明确写出「匿名下载、可能被限流、失败就是真失败」，下载失败直接让作业红（N1 修完后不再被吞），既不静默降级也不假装跳过。
 
 ---
 
@@ -399,7 +422,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 **总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 476/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（59 文件 / 537 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。
+本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（59 文件 / 537 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。
 
 建议动作（按收益/成本比排序）：
 
@@ -409,12 +432,12 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
 | ✅ 已完成 | N2 | `test:all` 覆盖 59/61 文件（537 用例）+ `test:locales` 1 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性 | 中 |
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
-| P2 | N4/N5/N6 | 加 CSP；删除未使用的 `fs`/`shell`/`process` 权限；收窄 asset scope | 中 |
+| ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
 | P2 | R7 | 把 cast 危险三类 452 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
-| P3 | N7 | 上游通道加显式风险提示，或实验版禁用上游安装分支 | 小 |
-| P3 | N11/N12 | 钉死 `packageManager`/`engines`；模型下载步骤显式 skip 而不是静默失败 | 小 |
-| P3 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |
+| ✅ 已完成 | N7 | 上游通道在通道切换处显式写出「会覆盖实验版」并用警示色显示 | 小 |
+| ✅ 已完成 | N11/N12 | 钉死 `packageManager: pnpm@12.29.0` + `engines`，CI 改 corepack（顺带修掉 pnpm 9 装不上 workspace 的真实故障）；模型下载缓存命中即跳过，缺 token 显式 `::warning::` | 小 |
+| ✅ 已完成 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |
 | 持续 | R1 | `t_sqlite.rs` 按「只读查询」分批拆分（下一刀：`get_page`/`query_files`） | 大 |
 | 持续 | R3 | FFI fuzz 目标 + 真实 heif/libraw 语料 | 大 |
 | 跟踪 | R4/R5 | `windows-sys` 代际分裂、`little_exif → quick-xml` 上游公告 | 等上游 |
