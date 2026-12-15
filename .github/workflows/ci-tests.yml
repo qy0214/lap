@@ -2,9 +2,10 @@ name: Tests
 
 # Windows-only test run for this branch (macOS/Linux are not built here).
 #
-# Test steps are continue-on-error on purpose: the upstream suite carries
-# platform-specific failures (Windows filesystem semantics, temp-dir reuse) that
-# predate this branch, so a red job is information, not a release gate.
+# The job blocks on purpose: typecheck, component tests, the unwrap baseline,
+# clippy and the Rust suite are all gates. Steps that still tolerate known
+# platform-specific noise (the legacy node --test suites) carry their own
+# step-level continue-on-error, which is the narrowest possible exemption.
 
 on:
   workflow_dispatch:
@@ -23,7 +24,6 @@ concurrency:
 jobs:
   test-windows:
     runs-on: windows-2022
-    continue-on-error: true
 
     steps:
       - name: Checkout repository
@@ -99,19 +99,15 @@ jobs:
         working-directory: src-vite
         run: pnpm run test:component
 
-      - name: Frontend tests
+      # One invocation over every test file that is known green, so a file cannot
+      # silently drop out of the suite when only a subset of scripts runs it.
+      # Thirteen files still encode pre-refactor behaviour (see AUDIT_REPORT.md §5
+      # N2) and are intentionally absent from test:all until they are reconciled.
+      - name: Frontend unit tests
         working-directory: src-vite
-        continue-on-error: true
         run: |
-          pnpm run test:thumbnails
-          pnpm run test:drop
-          pnpm run test:dedup
-          pnpm run test:file-actions
-          pnpm run test:image-viewer-ui
-          pnpm run test:tags
-          pnpm run test:xmp
-          pnpm run test:file-info
-          pnpm run test:shortcuts
+          pnpm run test:all
+          pnpm run test:locales
 
       # Production code only (test modules are stripped): the number is small and
       # tracked so a new unwrap/expect/panic in a hot path shows up in the diff.
@@ -136,4 +132,4 @@ jobs:
         shell: bash
         run: |
           echo "### windows-x64" >> "$GITHUB_STEP_SUMMARY"
-          echo "Test steps are non-blocking; inspect the logs above for details." >> "$GITHUB_STEP_SUMMARY"
+          echo "Typecheck, component tests, unwrap baseline, clippy and Rust tests gate this job." >> "$GITHUB_STEP_SUMMARY"

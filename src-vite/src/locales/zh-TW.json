@@ -1,5 +1,7 @@
 {
   "sidebar": {
+    "show_sidebar": "顯示側邊欄",
+    "hide_sidebar": "隱藏側邊欄",
     "library": "媒體庫",
     "album": "相簿",
     "tag": "標籤",
@@ -486,6 +488,7 @@
       "tagged": "有標籤",
       "untagged": "無標籤",
       "reset": "重設篩選",
+      "no_filter": "不篩選",
       "rated": "已評分",
       "remove": "移除篩選",
       "clear_all": "清除全部",

@@ -24,7 +24,9 @@
     "test:file-actions": "node --test tests/fileActions.test.mjs",
     "test:image-viewer-ui": "node --test tests/imageViewerUi.test.mjs",
     "test:update-channel": "node --test tests/updateChannel.test.ts",
-    "test:component": "vitest run --config vitest.config.js"
+    "test:component": "vitest run --config vitest.config.js",
+    "test:locales": "node --test tests/localeKeys.test.mjs",
+    "test:all": "node --experimental-vm-modules --test tests/afAreaOverlay.test.mjs tests/afAreaPersistence.test.mjs tests/albumRecovery.test.mjs tests/appearance.test.mjs tests/batchRename.test.mjs tests/browserFilterScope.test.mjs tests/captureMetadata.test.mjs tests/cloudFileRefresh.test.mjs tests/cullingPersistence.test.mjs tests/datePicker.test.mjs tests/dedupKeep.test.mjs tests/dialogTitle.test.mjs tests/dragMoveReconcile.test.mjs tests/excludedFoldersTree.test.mjs tests/external-drag.test.mjs tests/external-drop.test.mjs tests/fileActions.test.mjs tests/fileInfoMetadata.test.mjs tests/filePreviewToggle.test.mjs tests/folderRefresh.test.mjs tests/hoverInfoTooltip.test.mjs tests/imageEditorPersistence.test.mjs tests/imageNavigator.test.ts tests/imageViewerUi.test.mjs tests/importPairing.test.mjs tests/libraryPanelVisibility.test.mjs tests/locationBreadcrumb.test.mjs tests/map-clusters.test.mjs tests/montageLayout.test.ts tests/montagePersistence.test.mjs tests/nativeDrag.test.mjs tests/nativeJxl.test.mjs tests/previewWindow.test.mjs tests/searchableOptions.test.mjs tests/searchableSelectState.test.mjs tests/selectionPanel.test.mjs tests/shortcutsLayout.test.mjs tests/smartAlbumRules.test.mjs tests/startup.test.mjs tests/systemLocale.test.mjs tests/tagTree.test.mjs tests/themes.test.mjs tests/thumbnail-scheduler.test.mjs tests/thumbnailSpacing.test.mjs tests/updateChannel.test.ts tests/videoDirectStream.test.mjs tests/xmpWriteback.test.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

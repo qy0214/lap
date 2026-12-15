@@ -1,5 +1,7 @@
 {
   "sidebar": {
+    "show_sidebar": "显示侧边栏",
+    "hide_sidebar": "隐藏侧边栏",
     "library": "资料库",
     "album": "相册",
     "tag": "标签",
@@ -486,6 +488,7 @@
       "tagged": "有标签",
       "untagged": "无标签",
       "reset": "重置筛选",
+      "no_filter": "不筛选",
       "rated": "已评分",
       "remove": "移除筛选",
       "clear_all": "清除全部",

@@ -13,7 +13,7 @@ const fieldsSource = readFileSync(
 const { defaultFileInfoFields } = await import(
   `data:text/javascript;base64,${Buffer.from(ts.transpile(fieldsSource, { module: ts.ModuleKind.ESNext })).toString('base64')}`
 );
-const storeSource = readFileSync(new URL('../src/stores/configStore.js', import.meta.url), 'utf8');
+const storeSource = readFileSync(new URL('../src/stores/configStore.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const useConfig = new Function(
   'defineStore',
   'SIDEBAR',
