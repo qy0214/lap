@@ -427,6 +427,11 @@ pub fn edit_library(id: &str, name: &str) -> Result<(), String> {
 pub async fn remove_library(id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = FILE_REFRESH_LIBRARY_LOCK.write().map_err(|e| e.to_string())?;
+        // The pool keeps the active library's catalog open; on Windows that
+        // makes unlinking it fail with a sharing violation.
+        if t_config::current_library_id().as_deref() == Ok(id.as_str()) {
+            t_sqlite::clear_conn_pool();
+        }
         t_config::remove_library(&id)
     }).await.map_err(|e| e.to_string())?
 }
@@ -1082,6 +1087,7 @@ pub fn copy_folder(
 // Resolve the recorded folder's owning album before any filesystem mutation.
 // Never allow deleting an album root (or a directory containing another root).
 fn validate_folder_delete(folder_path: &str, library_id: &str) -> Result<(), String> {
+    t_utils::validate_destructive_target(folder_path)?;
     let path = Path::new(folder_path);
     if !path.is_absolute() || path.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
         return Err("Invalid folder deletion path".into());
@@ -1273,7 +1279,7 @@ mod folder_trash_failure_tests {
 
 #[tauri::command]
 pub fn delete_folder(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<FolderTrashResult, String> {
-    with_current_library(library_id, || {
+    t_utils::guard_command("delete_folder", || with_current_library(library_id, || {
         let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
         validate_folder_delete(folder_path, library_id)?;
         verify_folder_delete_identity(folder_path, expected_identity)?;
@@ -1306,13 +1312,13 @@ pub fn delete_folder(folder_path: &str, library_id: &str, expected_identity: &st
         let deleted_count = AFolder::delete_folder(folder_path)
             .map_err(|e| format!("Error while deleting folder from DB: {}", e))?;
         Ok(FolderTrashResult { deleted_count, can_delete_permanently: false, may_have_partially_completed: false, error: None })
-    })
+    }))
 }
 
 /// permanently delete a folder (skip trash)
 #[tauri::command]
 pub fn delete_folder_permanently(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<usize, String> {
-    with_current_library(library_id, || {
+    t_utils::guard_command("delete_folder_permanently", || with_current_library(library_id, || {
         let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
         validate_folder_delete(folder_path, library_id)?;
         verify_folder_delete_identity(folder_path, expected_identity)?;
@@ -1320,7 +1326,7 @@ pub fn delete_folder_permanently(folder_path: &str, library_id: &str, expected_i
 
         AFolder::delete_folder(folder_path)
             .map_err(|e| format!("Error while deleting folder from DB: {}", e))
-    })
+    }))
 }
 
 /// reveal a file or folder in the file explorer (or finder)
@@ -2109,6 +2115,10 @@ pub async fn batch_rename_files(
 /// rename a file
 #[tauri::command]
 pub fn rename_file(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
+    t_utils::guard_command("rename_file", || rename_file_impl(file_id, file_path, new_name))
+}
+
+fn rename_file_impl(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
     // Audit item N4: destructive targets go through the same guard.
     t_utils::validate_destructive_target(file_path)?;
     let sidecar_rename_plan = build_apple_sidecar_rename_plan(file_id, file_path, new_name)?;
@@ -2185,10 +2195,12 @@ pub fn move_file(
     batch_id: Option<u64>,
     group_raw_pairs: bool,
 ) -> Result<String, String> {
-    t_utils::validate_destructive_target(file_path)?;
-    t_utils::validate_destructive_target(new_folder_path)?;
-    crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
-        move_file_with_cache(file_id, file_path, new_folder_id, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
+    t_utils::guard_command("move_file", || {
+        t_utils::validate_destructive_target(file_path)?;
+        t_utils::validate_destructive_target(new_folder_path)?;
+        crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
+            move_file_with_cache(file_id, file_path, new_folder_id, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
+        })
     })
 }
 
@@ -2333,11 +2345,13 @@ pub fn move_file_outside_library(
     batch_id: Option<u64>,
     group_raw_pairs: bool,
 ) -> Result<String, String> {
-    t_utils::validate_destructive_target(file_path)?;
-    t_utils::validate_destructive_target(new_folder_path)?;
-    crate::metadata::xmp::writeback::flush_path(Path::new(file_path), group_raw_pairs)?;
-    crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
-        move_file_outside_library_with_cache(file_id, file_path, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
+    t_utils::guard_command("move_file_outside_library", || {
+        t_utils::validate_destructive_target(file_path)?;
+        t_utils::validate_destructive_target(new_folder_path)?;
+        crate::metadata::xmp::writeback::flush_path(Path::new(file_path), group_raw_pairs)?;
+        crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
+            move_file_outside_library_with_cache(file_id, file_path, new_folder_path, conflict_policy, group_raw_pairs, xmp_cache)
+        })
     })
 }
 
@@ -3491,7 +3505,7 @@ pub async fn import_clipboard(
 /// delete a file
 #[tauri::command]
 pub fn delete_file(file_id: i64, file_path: &str, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
-    delete_file_group(file_id, file_path, false, group_raw_pairs)
+    t_utils::guard_command("delete_file", || delete_file_group(file_id, file_path, false, group_raw_pairs))
 }
 
 /// delete a file permanently
@@ -3501,7 +3515,9 @@ pub fn delete_file_permanently(
     file_path: &str,
     group_raw_pairs: bool,
 ) -> Result<BatchDeleteResult, String> {
-    delete_file_group(file_id, file_path, true, group_raw_pairs)
+    t_utils::guard_command("delete_file_permanently", || {
+        delete_file_group(file_id, file_path, true, group_raw_pairs)
+    })
 }
 
 fn delete_file_group(
@@ -3522,6 +3538,13 @@ pub(crate) fn delete_file_group_with(
     delete: impl Fn(&str) -> Result<(), String>,
 ) -> Result<BatchDeleteResult, String> {
     let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
+    // The renderer supplies the path that gets unlinked; accept it only when it
+    // still is the catalog path for this id, the same check the batch-delete
+    // selection goes through.
+    match AFile::get_file_info(file_id)? {
+        Some(primary) if primary.file_path.as_deref() == Some(file_path) => {}
+        _ => return Err("File deletion selection changed".into()),
+    }
     let component_files = AFile::grouped_component_files(file_id, group_raw_pairs)?;
     for component in &component_files {
         if let Some(path) = component.file_path.as_deref()
@@ -4006,6 +4029,9 @@ fn delete_resolved_files(
         if !t_utils::file_accessible(&file.file_path) {
             return Err(format!("original_unavailable: {}", file.file_path));
         }
+        // Audit item M1: every unlink goes through the shared guard, including
+        // the batch path where the renderer supplied the paths.
+        t_utils::validate_destructive_target(&file.file_path)?;
         let components = if let Some(resolved) = &mut resolved_components {
             resolved.remove(&file.file_id).unwrap_or_default()
         } else {
@@ -4019,6 +4045,7 @@ fn delete_resolved_files(
             if !t_utils::file_accessible(&path) {
                 return Err(format!("original_unavailable: {}", path));
             }
+            t_utils::validate_destructive_target(&path)?;
             if seen_ids.insert(id) {
                 component_targets.push((id, path));
             }

@@ -49,6 +49,29 @@ pub fn directory_accessible(path: &str) -> bool {
     }
 }
 
+/// Run a synchronous command body with panic isolation (audit item C1).
+///
+/// A panic inside a synchronous `#[tauri::command]` surfaces to the renderer as
+/// an opaque invocation failure, and Tauri's generated dispatch cannot be
+/// wrapped from the outside. Converting the unwind into a normal `Err` keeps the
+/// message actionable while the existing panic hook still writes `crash.log`.
+pub fn guard_command<T>(name: &str, body: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match panic::catch_unwind(AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let detail = if let Some(text) = payload.downcast_ref::<&str>() {
+                (*text).to_string()
+            } else if let Some(text) = payload.downcast_ref::<String>() {
+                text.clone()
+            } else {
+                "unknown panic payload".to_string()
+            };
+            eprintln!("Command '{name}' panicked: {detail}");
+            Err(format!("Internal error in {name}: {detail}"))
+        }
+    }
+}
+
 pub fn trash_path(path: &str) -> Result<(), String> {
     if !path_exists(path) {
         return Err(format!("Path does not exist: {}", path));
@@ -680,6 +703,33 @@ pub fn is_visible_or_root(entry: &walkdir::DirEntry) -> bool {
 /// a filesystem root, or a Windows system directory. Legitimate user paths under
 /// any drive or profile keep working.
 pub fn validate_destructive_target(path: &str) -> Result<(), String> {
+    validate_destructive_shape(path)?;
+    // The lexical pass cannot see through `..`, symlinks, junctions or 8.3
+    // aliases, so repeat it against the canonical parent and the unchanged
+    // final component. The target itself may already be gone (retry after a
+    // partial delete), which is why only the parent is canonicalized.
+    let candidate = Path::new(path);
+    if let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name())
+        && let Ok(canonical_parent) = parent.canonicalize()
+    {
+        let canonical = strip_verbatim_prefix(canonical_parent.join(name).to_string_lossy().as_ref());
+        if canonical != path {
+            validate_destructive_shape(&canonical)?;
+        }
+    }
+    Ok(())
+}
+
+/// `fs::canonicalize` returns `\\?\C:\...` (or `\\?\UNC\server\...`) on Windows.
+/// The protected-directory comparison works on plain paths, so drop the prefix.
+fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!("\\\\{}", rest);
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
+fn validate_destructive_shape(path: &str) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("refusing an empty path".to_string());
     }
@@ -6333,7 +6383,7 @@ mod relink_comparison_tests {
 
 #[cfg(test)]
 mod path_guard_tests {
-    use super::validate_destructive_target;
+    use super::{guard_command, validate_destructive_target};
 
     #[test]
     fn rejects_empty_relative_and_root_paths() {
@@ -6345,6 +6395,24 @@ mod path_guard_tests {
             assert!(validate_destructive_target("C:\\Windows\\System32").is_err());
             assert!(validate_destructive_target("C:\\Program Files\\Lap").is_err());
         }
+    }
+
+    #[test]
+    fn resolves_traversal_before_accepting_a_protected_directory() {
+        #[cfg(windows)]
+        if std::path::Path::new("C:\\Users").is_dir() {
+            // Lexically this is not under c:\windows; canonically it is.
+            assert!(validate_destructive_target("C:\\Users\\..\\Windows\\System32\\a.dll").is_err());
+        }
+    }
+
+    #[test]
+    fn command_guard_turns_a_panic_into_an_error() {
+        let failed = guard_command::<()>("panic_case", || panic!("boom"));
+        assert!(failed.unwrap_err().contains("boom"));
+        let returned = guard_command::<()>("plain_error", || Err("kept".to_string()));
+        assert_eq!(returned.unwrap_err(), "kept");
+        assert_eq!(guard_command("ok_case", || Ok(7)).unwrap(), 7);
     }
 
     #[test]
