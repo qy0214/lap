@@ -587,6 +587,52 @@ mod resume_tests {
     }
 }
 #[cfg(test)]
+mod extract_tests {
+    use super::extract_dlls;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn add<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, name: &str, bytes: &[u8]) {
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file(name, options).expect("start entry");
+        zip.write_all(bytes).expect("write entry");
+    }
+
+    #[test]
+    fn only_dlls_are_extracted_and_subfolders_are_flattened() {
+        let dir = std::env::temp_dir().join(format!("lap-gpu-pack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let archive = dir.join("pack.zip");
+        {
+            let file = std::fs::File::create(&archive).expect("create archive");
+            let mut zip = zip::ZipWriter::new(file);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zip.add_directory("bin/", options).expect("dir entry");
+            add(&mut zip, "bin/onnxruntime.dll", b"runtime");
+            add(&mut zip, "bin/onnxruntime_providers_cuda.DLL", b"provider");
+            // Headers and import libraries must not land in the loader directory.
+            add(&mut zip, "include/onnxruntime_c_api.h", b"header");
+            add(&mut zip, "lib/onnxruntime.lib", b"static");
+            zip.finish().expect("finish archive");
+        }
+
+        let dest = dir.join("bin");
+        let extracted = extract_dlls(&archive, &dest).expect("extract");
+        assert_eq!(extracted, 2);
+        assert_eq!(std::fs::read(dest.join("onnxruntime.dll")).expect("runtime"), b"runtime");
+        assert_eq!(
+            std::fs::read(dest.join("onnxruntime_providers_cuda.DLL")).expect("provider"),
+            b"provider"
+        );
+        assert!(!dest.join("onnxruntime_c_api.h").exists());
+        assert!(!dest.join("onnxruntime.lib").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod ort_library_tests {
     use super::ort_library_candidates;
 
