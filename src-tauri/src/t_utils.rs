@@ -102,7 +102,7 @@ pub(crate) fn move_to_trash(path: &str) -> Result<(), trash::Error> {
     fallback.delete(path)
 }
 
-#[cfg(all(not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn move_to_trash(path: &str) -> Result<(), trash::Error> {
     trash::delete(path)
 }
@@ -293,10 +293,10 @@ impl ReverseGeocoder {
             return None;
         }
         let query = lat_lon_to_xyz(loc.0, loc.1);
-        // rstar 0.12 has an internal unwrap that can panic on certain tree states;
-        // catch_unwind ensures the app survives even if the R-tree is corrupted.
+        // Guard against panics inside the R-tree's internal unwraps; the geocoder
+        // must never take the app down when the index is corrupted.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.tree.nearest_neighbor(&query)
+            self.tree.nearest_neighbor(query)
         }));
         match result {
             Ok(Some(nearest)) => Some(SearchResult {
@@ -653,7 +653,7 @@ pub fn is_hidden(entry: &walkdir::DirEntry) -> bool {
         || entry
             .metadata()
             .ok()
-            .map_or(false, |m| has_hidden_attribute(&m))
+            .is_some_and(|m| has_hidden_attribute(&m))
 }
 
 /// Predicate for `WalkDir::filter_entry`. Always keeps the walk root (depth 0)
@@ -733,7 +733,7 @@ pub fn is_fs_entry_hidden(entry: &std::fs::DirEntry) -> bool {
         || entry
             .metadata()
             .ok()
-            .map_or(false, |m| has_hidden_attribute(&m))
+            .is_some_and(|m| has_hidden_attribute(&m))
 }
 
 /// Detect whether a directory contains a visible direct subdirectory.
@@ -843,10 +843,10 @@ pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
 mod win32_imports {
     #![allow(non_camel_case_types, non_snake_case, unused)]
 
-    pub type HANDLE = isize;
+    pub type FileHandle = isize;
 
     #[repr(C)]
-    pub struct FILETIME {
+    pub struct FileTime {
         pub dwLowDateTime: u32,
         pub dwHighDateTime: u32,
     }
@@ -854,9 +854,9 @@ mod win32_imports {
     #[repr(C)]
     pub struct BY_HANDLE_FILE_INFORMATION {
         pub dwFileAttributes: u32,
-        pub ftCreationTime: FILETIME,
-        pub ftLastAccessTime: FILETIME,
-        pub ftLastWriteTime: FILETIME,
+        pub ftCreationTime: FileTime,
+        pub ftLastAccessTime: FileTime,
+        pub ftLastWriteTime: FileTime,
         pub dwVolumeSerialNumber: u32,
         pub nFileSizeHigh: u32,
         pub nFileSizeLow: u32,
@@ -865,7 +865,7 @@ mod win32_imports {
         pub nFileIndexLow: u32,
     }
 
-    pub const INVALID_HANDLE_VALUE: HANDLE = -1isize;
+    pub const INVALID_HANDLE_VALUE: FileHandle = -1isize;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -877,14 +877,14 @@ mod win32_imports {
             dwCreationDisposition: u32,
             dwFlagsAndAttributes: u32,
             hTemplateFile: *mut core::ffi::c_void,
-        ) -> HANDLE;
+        ) -> FileHandle;
 
         pub fn GetFileInformationByHandle(
-            hFile: HANDLE,
+            hFile: FileHandle,
             lpFileInformation: *mut BY_HANDLE_FILE_INFORMATION,
         ) -> i32;
 
-        pub fn CloseHandle(hObject: HANDLE) -> i32;
+        pub fn CloseHandle(hObject: FileHandle) -> i32;
 
     }
 }
@@ -1689,22 +1689,22 @@ pub fn move_file_to_path_with_policy(
     }
 
     if policy != FileConflictPolicy::Replace || !destination.exists() {
-        if fs::rename(source, &destination).is_ok() {
+        if fs::rename(source, destination).is_ok() {
             println!("File moved successfully: {}", destination.display());
-            return Ok(TransferResult::new(&destination, None));
+            return Ok(TransferResult::new(destination, None));
         }
     }
 
-    let staged = transfer_temp_path(&destination, "move");
+    let staged = transfer_temp_path(destination, "move");
     if let Err(copy_error) = copy_file_to_path(source, &staged) {
         return Err(format!("Failed to stage file move: {}", copy_error));
     }
-    let backup = replace_path_with_staged(&staged, &destination).map_err(|replace_error| {
+    let backup = replace_path_with_staged(&staged, destination).map_err(|replace_error| {
         let _ = fs::remove_file(&staged);
         format!("Failed to finalize file move: {}", replace_error)
     })?;
     if let Err(remove_error) = fs::remove_file(source) {
-        let rollback_error = TransferResult::new(&destination, backup)
+        let rollback_error = TransferResult::new(destination, backup)
             .rollback_move(source)
             .err();
         return Err(match rollback_error {
@@ -1720,7 +1720,7 @@ pub fn move_file_to_path_with_policy(
     }
 
     println!("File moved successfully: {}", destination.display());
-    Ok(TransferResult::new(&destination, backup))
+    Ok(TransferResult::new(destination, backup))
 }
 
 pub fn copy_file_to_path_with_policy(
@@ -1738,17 +1738,17 @@ pub fn copy_file_to_path_with_policy(
             destination.display()
         ));
     }
-    let staged = transfer_temp_path(&destination, "copy");
+    let staged = transfer_temp_path(destination, "copy");
     if let Err(copy_error) = copy_file_to_path(source, &staged) {
         return Err(format!("Failed to copy file: {}", copy_error));
     }
-    let backup = replace_path_with_staged(&staged, &destination).map_err(|replace_error| {
+    let backup = replace_path_with_staged(&staged, destination).map_err(|replace_error| {
         let _ = fs::remove_file(&staged);
         format!("Failed to finalize file copy: {}", replace_error)
     })?;
 
     println!("File copied successfully: {}", destination.display());
-    Ok(TransferResult::new(&destination, backup))
+    Ok(TransferResult::new(destination, backup))
 }
 
 /// Import a file into a destination folder preserving the original file name.
@@ -1968,7 +1968,7 @@ where
             continue;
         }
         if !content_readable(&path_string)
-            || companion.as_deref().is_some_and(|component| !content_readable(&component.to_string_lossy()))
+            || companion.is_some_and(|component| !content_readable(&component.to_string_lossy()))
         {
             eprintln!("Skipping online-only import source: {}", path_string);
             failed += 1;
@@ -2189,7 +2189,7 @@ where
             let copied_sidecars = match apple_sidecar::copy_apple_aae_paths_for_import(
                 &path_string,
                 &destination,
-                aae_cache.paths(&path),
+                aae_cache.paths(path),
             ) {
                 Ok(sidecars) => sidecars,
                 Err(error) => {
@@ -3096,7 +3096,7 @@ fn scan_new_child_folders(
 
     let mut new_folders = Vec::new();
     for child_path in &seen_paths {
-        if AFolder::fetch(&child_path)?.is_some() {
+        if AFolder::fetch(child_path)?.is_some() {
             continue;
         }
         let inode = FileInfo::new(child_path)
@@ -3110,7 +3110,7 @@ fn scan_new_child_folders(
                 new_path: child_path.clone(),
             });
         }
-        if AFolder::fetch(&child_path)?.is_some() {
+        if AFolder::fetch(child_path)?.is_some() {
             continue;
         }
         new_folders.push(AFolder::add_to_db(album_id, child_path)?);
@@ -3318,12 +3318,12 @@ fn sync_folder_direct_files(
                 if is_cancelled() {
                     return Ok(FolderSyncOutcome::default());
                 }
-                match {
+                let res = {
                     let t = Instant::now();
                     let r = AFile::add_to_db(folder_id, file_path_str, ftype, scan_time);
                     catalog_us += t.elapsed().as_micros() as u64;
                     r
-                } {
+                }; match res {
                     Ok((file, status)) => {
                         if status == 1 {
                             new_count += 1;
@@ -4452,9 +4452,9 @@ pub(crate) fn detect_label_from_header(header: &[u8], file_type: i64) -> Option<
     }
     // JPEG XL container
     if header.len() >= 12
-        && &header[0..4] == [0x00, 0x00, 0x00, 0x0C]
+        && header[0..4] == [0x00, 0x00, 0x00, 0x0C]
         && &header[4..8] == b"JXL "
-        && &header[8..12] == [0x0D, 0x0A, 0x87, 0x0A]
+        && header[8..12] == [0x0D, 0x0A, 0x87, 0x0A]
     {
         return Some("JXL".to_string());
     }
@@ -5298,8 +5298,8 @@ pub async fn index_album_worker(
     // Generate a unique scan time for this session (current timestamp)
     let current_scan_time = Utc::now().timestamp_millis();
     let processing_budget = ProcessingBudget::new();
-    let previous_indexed = album.indexed.unwrap_or(0).max(0) as u64;
-    let previous_total = album.total.unwrap_or(0).max(0) as u64;
+    let previous_indexed = album.indexed.unwrap_or(0);
+    let previous_total = album.total.unwrap_or(0);
     if !directory_accessible(&album.path) {
         app_handle
             .emit(
@@ -5660,7 +5660,7 @@ pub async fn index_album_worker(
     // Record the final indexed count after recounting the visible files.
     if scan_complete {
         if let Ok(album) = Album::get_album_by_id(album_id) {
-            let total = album.total.unwrap_or(0) as u64;
+            let total = album.total.unwrap_or(0);
             let _ = Album::update_progress(album_id, total, total);
         }
     }

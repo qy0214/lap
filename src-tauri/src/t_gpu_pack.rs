@@ -380,7 +380,7 @@ fn extract_dlls(archive: &Path, dest: &Path) -> Result<usize, String> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| e.to_string())?.to_string();
         let is_dll = name.to_ascii_lowercase().ends_with(".dll");
         if !is_dll {
             continue;

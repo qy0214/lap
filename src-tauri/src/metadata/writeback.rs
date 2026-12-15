@@ -22,27 +22,33 @@ pub(crate) struct QueueNotification {
 
 /// Hooks only record changes. Notification happens when the pooled connection
 /// is returned, after SQLite has actually finished committing the transaction.
-pub(crate) fn observe_queue(conn: &Connection) -> Arc<QueueNotification> {
+pub(crate) fn observe_queue(conn: &mut Connection) -> Arc<QueueNotification> {
     let changes = Arc::new(QueueNotification::default());
     let updated = changes.clone();
-    conn.update_hook(Some(
+    if let Err(error) = conn.update_hook(Some(
         move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
             if table == "axmp_write_queue" {
                 updated.pending.store(true, Ordering::Relaxed);
             }
         },
-    ));
+    )) {
+        eprintln!("XMP queue: update hook unavailable: {error}");
+    }
     let committed = changes.clone();
-    conn.commit_hook(Some(move || {
+    if let Err(error) = conn.commit_hook(Some(move || {
         if committed.pending.swap(false, Ordering::Relaxed) {
             committed.committed.store(true, Ordering::Relaxed);
         }
         false
-    }));
+    })) {
+        eprintln!("XMP queue: commit hook unavailable: {error}");
+    }
     let rolled_back = changes.clone();
-    conn.rollback_hook(Some(move || {
+    if let Err(error) = conn.rollback_hook(Some(move || {
         rolled_back.pending.store(false, Ordering::Relaxed);
-    }));
+    })) {
+        eprintln!("XMP queue: rollback hook unavailable: {error}");
+    }
     changes
 }
 
@@ -711,10 +717,8 @@ fn drain_locked(conn: &Connection, flush: bool, deadline: Instant, cache: &mut E
         if let Err(error) = write_one(conn, id, cache, Some((revision, mask))) {
             let conflict = error.starts_with("XMP conflict:");
             conn.execute(
-                &format!(
-                    "UPDATE axmp_write_queue SET error=?3,conflict=?4,retry_at=0
-                WHERE file_id=?1 AND revision=?2"
-                ),
+                "UPDATE axmp_write_queue SET error=?3,conflict=?4,retry_at=0
+                WHERE file_id=?1 AND revision=?2",
                 params![id, revision, error, conflict],
             )
             .map_err(|e| e.to_string())?;
@@ -1321,9 +1325,9 @@ mod tests {
 
     #[test]
     fn queue_notifications_follow_commits_and_ignore_imports_and_rollbacks() {
-        let lib = Library::new();
+        let mut lib = Library::new();
         lib.enable();
-        let notification = observe_queue(&lib.conn);
+        let notification = observe_queue(&mut lib.conn);
         {
             let tx = lib.conn.unchecked_transaction().unwrap();
             tx.execute("UPDATE afiles SET rating=1", []).unwrap();

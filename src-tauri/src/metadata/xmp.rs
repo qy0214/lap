@@ -295,7 +295,16 @@ fn capture_overrides(fingerprint: &str) -> (bool, bool) {
         })
 }
 
-fn parse_xmp_with_source_text(content: &str) -> Result<(XmpMetadata, super::model::SourceText, Option<Gps>, Option<i64>, bool), String> {
+/// Everything `parse_xmp_with_source_text` reports about one sidecar.
+type ParsedXmp = (
+    XmpMetadata,
+    super::model::SourceText,
+    Option<Gps>,
+    Option<i64>,
+    bool,
+);
+
+fn parse_xmp_with_source_text(content: &str) -> Result<ParsedXmp, String> {
     let root = parse_xml(content)?;
     let mut properties = Vec::new();
     collect_properties(&root, &mut properties);
@@ -405,10 +414,12 @@ fn metadata_from_properties_with_raw(properties: &[&XmlNode]) -> (XmpMetadata, b
             .find(|node| node.uri == uri && node.name == name)
             .map(|n| n.value())
     };
-    let mut meta = XmpMetadata::default();
-    meta.favorite = value(schema::FAVORITE.uri, schema::FAVORITE.name)
-        .as_deref()
-        .and_then(parse_favorite);
+    let mut meta = XmpMetadata {
+        favorite: value(schema::FAVORITE.uri, schema::FAVORITE.name)
+            .as_deref()
+            .and_then(parse_favorite),
+        ..Default::default()
+    };
     let mut rejected = false;
     if let Some(v) = value(schema::RATING.uri, schema::RATING.name) {
         if v.trim().is_empty() {
@@ -1055,14 +1066,22 @@ fn collect_properties<'a>(node: &'a XmlNode, out: &mut Vec<&'a XmlNode>) {
 }
 fn resolved_name(result: quick_xml::name::ResolveResult<'_>) -> Result<String, String> {
     match result {
-        quick_xml::name::ResolveResult::Bound(ns) => {
-            String::from_utf8(ns.as_ref().to_vec()).map_err(|e| e.to_string())
-        }
+        quick_xml::name::ResolveResult::Bound(ns) => Ok(ns.as_ref().to_string()),
         quick_xml::name::ResolveResult::Unbound => Ok(String::new()),
         quick_xml::name::ResolveResult::Unknown(prefix) => {
             Err(format!("Unbound XML prefix: {:?}", prefix))
         }
     }
+}
+/// Resolve an entity reference event (`&amp;`, `&#233;`) to its text value.
+/// Unknown entities are rejected so malformed XMP stays an error.
+fn resolve_entity(e: &quick_xml::events::BytesRef<'_>) -> Result<String, String> {
+    if let Some(ch) = e.resolve_char_ref().map_err(|err| err.to_string())? {
+        return Ok(ch.to_string());
+    }
+    quick_xml::escape::resolve_predefined_entity(e)
+        .map(str::to_string)
+        .ok_or_else(|| format!("Unknown XML entity: &{};", e.as_ref()))
 }
 pub(crate) fn parse_xml(content: &str) -> Result<XmlNode, String> {
     use quick_xml::{events::Event, reader::NsReader};
@@ -1084,10 +1103,10 @@ pub(crate) fn parse_xml(content: &str) -> Result<XmlNode, String> {
                 if nodes > MAX_XML_NODES {
                     return Err("XMP node limit exceeded".into());
                 }
-                let (ns, local) = reader.resolve_element(e.name());
+                let (ns, local) = reader.resolver().resolve_element(e.name());
                 let mut node = XmlNode {
                     uri: resolved_name(ns)?,
-                    name: String::from_utf8_lossy(local.as_ref()).into_owned(),
+                    name: local.as_ref().to_string(),
                     ..Default::default()
                 };
                 expanded += node.uri.len() + node.name.len();
@@ -1100,14 +1119,14 @@ pub(crate) fn parse_xml(content: &str) -> Result<XmlNode, String> {
                     if nodes > MAX_XML_NODES {
                         return Err("XMP node limit exceeded".into());
                     }
-                    if attr.key.as_ref() == b"xmlns" || attr.key.as_ref().starts_with(b"xmlns:") {
+                    if attr.key.as_ref() == "xmlns" || attr.key.as_ref().starts_with("xmlns:") {
                         continue;
                     }
-                    let (ns, local) = reader.resolve_attribute(attr.key);
+                    let (ns, local) = reader.resolver().resolve_attribute(attr.key);
                     let uri = resolved_name(ns)?;
-                    let name = String::from_utf8_lossy(local.as_ref()).into_owned();
+                    let name = local.as_ref().to_string();
                     let text = attr
-                        .decode_and_unescape_value(reader.decoder())
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map_err(|e| e.to_string())?
                         .into_owned();
                     expanded += uri.len() + name.len() + text.len();
@@ -1138,7 +1157,8 @@ pub(crate) fn parse_xml(content: &str) -> Result<XmlNode, String> {
                 stack.last_mut().unwrap().children.push(node);
             }
             Event::Text(e) => {
-                let text = e.unescape().map_err(|e| e.to_string())?;
+                let content = e.xml10_content();
+                let text = quick_xml::escape::unescape(&content).map_err(|e| e.to_string())?;
                 if stack.len() == 1 && !text.trim().is_empty() {
                     return Err("Text outside XML root".into());
                 }
@@ -1149,12 +1169,25 @@ pub(crate) fn parse_xml(content: &str) -> Result<XmlNode, String> {
                 stack.last_mut().unwrap().text.push_str(&text);
             }
             Event::CData(e) => {
-                let text = e.decode().map_err(|e| e.to_string())?;
+                let text = e.xml10_content();
                 expanded += text.len();
                 if expanded > MAX_XML_EXPANDED_BYTES {
                     return Err("XMP expanded text limit exceeded".into());
                 }
                 stack.last_mut().unwrap().text.push_str(&text);
+            }
+            Event::GeneralRef(e) => {
+                // quick-xml 0.42 emits entity references as their own event
+                // instead of folding them into the surrounding text.
+                let resolved = resolve_entity(&e)?;
+                if stack.len() == 1 && !resolved.trim().is_empty() {
+                    return Err("Text outside XML root".into());
+                }
+                expanded += resolved.len();
+                if expanded > MAX_XML_EXPANDED_BYTES {
+                    return Err("XMP expanded text limit exceeded".into());
+                }
+                stack.last_mut().unwrap().text.push_str(&resolved);
             }
             Event::DocType(_) => return Err("DTD is not supported in XMP".into()),
             Event::Eof => break,
@@ -1207,7 +1240,7 @@ fn remove_legacy_auto_writeback(conn: &Connection) -> Result<(), String> {
 
 fn namespace(result: ResolveResult<'_>) -> Result<String, String> {
     match result {
-        ResolveResult::Bound(n) => Ok(String::from_utf8_lossy(n.as_ref()).into()),
+        ResolveResult::Bound(n) => Ok(n.as_ref().to_string()),
         ResolveResult::Unbound => Ok(String::new()),
         ResolveResult::Unknown(_) => Err("Unbound XML namespace".into()),
     }
@@ -1229,12 +1262,11 @@ fn escape(s: &str) -> String {
 }
 
 /// Patch owned properties while preserving unrelated elements and language variants.
-fn culling_property(uri: &str, name: &[u8], value: &str) -> bool {
-    let name = String::from_utf8_lossy(name);
-    (schema::PICK.matches(uri, &name) || schema::GOOD.matches(uri, &name))
-        || (schema::REJECTED.matches(uri, &name))
-        || schema::DIGIKAM_PICK.matches(uri, &name)
-        || (schema::LABEL.matches(uri, &name)
+fn culling_property(uri: &str, name: &str, value: &str) -> bool {
+    (schema::PICK.matches(uri, name) || schema::GOOD.matches(uri, name))
+        || (schema::REJECTED.matches(uri, name))
+        || schema::DIGIKAM_PICK.matches(uri, name)
+        || (schema::LABEL.matches(uri, name)
             && matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "pick" | "select" | "reject" | "rejected"
@@ -1251,8 +1283,12 @@ fn property_text(xml: &str, node: &Node) -> Result<String, String> {
     let mut text = String::new();
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Text(e) => text.push_str(&e.unescape().map_err(|e| e.to_string())?),
-            Event::CData(e) => text.push_str(&e.decode().map_err(|e| e.to_string())?),
+            Event::Text(e) => {
+                let content = e.xml10_content();
+                text.push_str(&quick_xml::escape::unescape(&content).map_err(|e| e.to_string())?);
+            }
+            Event::CData(e) => text.push_str(&e.xml10_content()),
+            Event::GeneralRef(e) => text.push_str(&resolve_entity(&e)?),
             Event::Eof => break,
             _ => {}
         }
@@ -1344,10 +1380,10 @@ fn merge_with_capture(
         let end = reader.buffer_position() as usize;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
-                let (ns, local) = reader.resolve_element(e.name());
+                let (ns, local) = reader.resolver().resolve_element(e.name());
                 let mut node = Node {
                     uri: namespace(ns)?,
-                    name: String::from_utf8_lossy(local.as_ref()).into(),
+                    name: local.as_ref().to_string(),
                     start,
                     open_end: end,
                     close: start,
@@ -1361,19 +1397,19 @@ fn merge_with_capture(
                 let mut retained_property = false;
                 for a in e.attributes() {
                     let a = a.map_err(|e| e.to_string())?;
-                    let (ns, local) = reader.resolve_attribute(a.key);
+                    let (ns, local) = reader.resolver().resolve_attribute(a.key);
                     let uri = namespace(ns)?;
-                    let name = String::from_utf8_lossy(local.as_ref());
+                    let name = local.as_ref().to_string();
                     if uri == NS_RDF && name == "about" {
                         node.about = Some(
-                            a.decode_and_unescape_value(reader.decoder())
+                            a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map_err(|e| e.to_string())?
                                 .into_owned(),
                         );
                     }
                     if uri == "http://www.w3.org/XML/1998/namespace" && name == "lang" {
                         node.lang = Some(
-                            a.decode_and_unescape_value(reader.decoder())
+                            a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map_err(|e| e.to_string())?
                                 .into_owned(),
                         );
@@ -1390,14 +1426,14 @@ fn merge_with_capture(
                     filtered.clear_attributes();
                     for a in e.attributes() {
                         let a = a.map_err(|e| e.to_string())?;
-                        let (ns, local) = reader.resolve_attribute(a.key);
+                        let (ns, local) = reader.resolver().resolve_attribute(a.key);
                         let uri = namespace(ns)?;
-                        let local_name = String::from_utf8_lossy(local.as_ref());
+                        let local_name = local.as_ref().to_string();
                         let is_culling = mask & CatalogField::Culling.mask() != 0
                             && culling_property(
                                 &uri,
                                 local.as_ref(),
-                                &a.decode_and_unescape_value(reader.decoder())
+                                &a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                     .map_err(|e| e.to_string())?,
                             );
                         let is_date = mask & schema::CAPTURE_DATE_BIT != 0
@@ -1420,17 +1456,22 @@ fn merge_with_capture(
                             had_darktable_rejected |=
                                 schema::REJECTED.matches(&uri, local_name.as_ref());
                             had_photoshop_date_created |=
-                                uri == NS_PHOTOSHOP && local_name.as_ref() == "DateCreated";
+                                uri == NS_PHOTOSHOP && local_name == "DateCreated";
                             if schema::DIGIKAM_PICK.matches(&uri, local_name.as_ref()) {
-                                digikam_pick = Some(a.decode_and_unescape_value(reader.decoder()).map_err(|e| e.to_string())?.trim() == "2");
+                                digikam_pick = Some(
+                                    a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                        .map_err(|e| e.to_string())?
+                                        .trim()
+                                        == "2",
+                                );
                             }
                             changed = true;
                         } else {
                             // Attribute already contains validated, escaped source bytes.
                             // Preserve those bytes, including namespace declarations.
-                            retained_property |= !(a.key.as_ref() == b"xmlns"
-                                || a.key.as_ref().starts_with(b"xmlns:")
-                                || (uri == NS_RDF && local.as_ref() == b"about"));
+                            retained_property |= !(a.key.as_ref() == "xmlns"
+                                || a.key.as_ref().starts_with("xmlns:")
+                                || (uri == NS_RDF && local.as_ref() == "about"));
                             filtered.push_attribute(a);
                         }
                     }
@@ -1465,14 +1506,14 @@ fn merge_with_capture(
                 nodes[index].close = start;
                 nodes[index].end = end;
             }
-            Event::PI(ref e) if e.target() == b"xpacket" => {
-                let content = std::str::from_utf8(e.content()).map_err(|e| e.to_string())?;
+            Event::PI(ref e) if e.target() == "xpacket" => {
+                let content = e.content();
                 let pseudo = format!("<packet {content}/>");
                 let mut pi_reader = quick_xml::Reader::from_str(&pseudo);
                 if let Event::Empty(packet) = pi_reader.read_event().map_err(|e| e.to_string())? {
                     for attr in packet.attributes() {
                         let attr = attr.map_err(|e| e.to_string())?;
-                        if attr.key.as_ref() == b"end" && attr.value.as_ref() == b"r" {
+                        if attr.key.as_ref() == "end" && attr.value.as_ref() == "r" {
                             return Err("XMP packet is marked read-only".into());
                         }
                     }
@@ -1513,12 +1554,12 @@ fn merge_with_capture(
             continue;
         }
         let is_culling = mask & CatalogField::Culling.mask() != 0
-            && culling_property(&n.uri, n.name.as_bytes(), &property_text(xml, n)?);
+            && culling_property(&n.uri, &n.name, &property_text(xml, n)?);
         let is_date = mask & schema::CAPTURE_DATE_BIT != 0 && capture_date_property(&n.uri, &n.name);
         let is_gps = mask & schema::GPS_BIT != 0 && gps_property(&n.uri, &n.name);
         if (mask & CatalogField::Favorite.mask() != 0 && schema::FAVORITE.matches(&n.uri, &n.name))
             || (mask & CatalogField::Rating.mask() != 0 && schema::RATING.matches(&n.uri, &n.name))
-            || (mask & CatalogField::Tags.mask() != 0 && keywords::writable_property(&n.uri, n.name.as_bytes()))
+            || (mask & CatalogField::Tags.mask() != 0 && keywords::writable_property(&n.uri, &n.name))
             || is_culling
             || is_date
             || is_gps

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use zip::ZipWriter;
 use zip::read::ZipArchive;
-use zip::write::FileOptions;
+use zip::write::SimpleFileOptions;
 
 use crate::t_config::{self, AppConfig, Library, LibraryState};
 
@@ -397,8 +397,7 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
     let info_json = serde_json::to_string_pretty(&backup_info)
         .map_err(|e| format!("Failed to serialize backup info: {}", e))?;
 
-    let options =
-        FileOptions::<'_, ()>::default().compression_method(zip::CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("backup-info.json", options)
         .map_err(|e| format!("Failed to write backup-info.json to zip: {}", e))?;
     zip.write_all(info_json.as_bytes())
@@ -413,7 +412,7 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
             .map_err(|e| format!("Failed to read config file: {}", e))?;
 
         let options =
-            FileOptions::<'_, ()>::default().compression_method(zip::CompressionMethod::Deflated);
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         zip.start_file("app-config.json", options)
             .map_err(|e| format!("Failed to write app-config.json to zip: {}", e))?;
         zip.write_all(config_content.as_bytes())
@@ -438,7 +437,7 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
         let zip_path = format!("{}.db", safe_name);
 
         let options =
-            FileOptions::<'_, ()>::default().compression_method(zip::CompressionMethod::Deflated);
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         zip.start_file(&zip_path, options)
             .map_err(|e| format!("Failed to write {} to zip: {}", zip_path, e))?;
         zip.write_all(&db_content)
@@ -500,7 +499,7 @@ pub fn restore_databases(
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry: {}", e))?;
-        let entry_name = entry.name().to_string();
+        let entry_name = entry.name().map_err(|e| format!("Failed to read zip entry name: {}", e))?.to_string();
         if !entry_name.ends_with(".db") {
             continue;
         }

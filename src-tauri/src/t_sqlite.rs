@@ -878,6 +878,8 @@ impl Album {
             .map_err(|e| e.to_string())?;
 
         if let Some(cover_file_id) = cover_file_id.filter(|file_id| *file_id > 0) {
+            let displayable_filter =
+                format!("{}{}", AFile::live_photo_companion_exclusion_condition(), AFile::album_filter_sql("a"));
             let cover_query = format!(
                 "SELECT a.id
                      FROM afiles a
@@ -887,7 +889,7 @@ impl Album {
                        AND b.album_id = ?2
                        AND (a.file_type IN (1, 2, 3))
                        AND {}",
-                format!("{}{}", AFile::live_photo_companion_exclusion_condition(), AFile::album_filter_sql("a")),
+                displayable_filter,
             );
             let cover_is_available: Option<i64> = conn
                 .query_row(&cover_query, params![cover_file_id, id], |row| row.get(0))
@@ -900,6 +902,8 @@ impl Album {
 
         // Choose the first displayable file. A missing candidate intentionally
         // clears the stale cover so the UI uses its default album icon.
+        let displayable_filter =
+            format!("{}{}", AFile::live_photo_companion_exclusion_condition(), AFile::album_filter_sql("a"));
         let fallback_query = format!(
             "SELECT a.id
                 FROM afiles a
@@ -910,7 +914,7 @@ impl Album {
                   AND {}
                 ORDER BY a.taken_date ASC
                 LIMIT 1",
-            format!("{}{}", AFile::live_photo_companion_exclusion_condition(), AFile::album_filter_sql("a")),
+            displayable_filter,
         );
         let file_id: Option<i64> = conn
             .query_row(&fallback_query, params![id], |row| row.get(0))
@@ -1768,7 +1772,7 @@ impl AFolder {
     // get all favorite folders
     pub fn get_favorite_folders() -> Result<Vec<Self>, String> {
         let conn = open_conn()?;
-        let sep = std::path::MAIN_SEPARATOR.to_string().replace('\'', "''");
+        let sep = std::path::MAIN_SEPARATOR_STR.replace('\'', "''");
 
         let query = format!(
             "SELECT a.id, a.album_id, a.name, a.path, a.created_at, a.modified_at, a.is_favorite,
@@ -2648,6 +2652,9 @@ pub struct SmartRule {
     pub value: JsonValue,
 }
 
+/// Smart-query SQL pieces: joins, where clause, bound params, grouping flag.
+type SmartQueryParts = (String, String, Vec<Box<dyn ToSql>>, bool);
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartQueryParams {
@@ -2729,7 +2736,7 @@ pub enum GroupedQueryRow {
         row_id: String,
         group_id: String,
         file_index: i64,
-        file: AFile,
+        file: Box<AFile>,
     },
 }
 
@@ -2882,7 +2889,7 @@ impl AFile {
     /// Exclude files whose folder path is the excluded folder itself or one of its children.
     /// The caller must pass the alias for the file's joined afolders row.
     fn search_exclusion_condition(folder_alias: &str) -> String {
-        let sep = std::path::MAIN_SEPARATOR.to_string().replace('\'', "''");
+        let sep = std::path::MAIN_SEPARATOR_STR.replace('\'', "''");
         format!(
             "(CASE
                 WHEN NOT EXISTS (
@@ -3069,7 +3076,7 @@ impl AFile {
             t_utils::detect_file_format_label(file_path, file_type)
         };
 
-        let deep = if matches!(file_type, 1 | 2 | 3) {
+        let deep = if matches!(file_type, 1..=3) {
             crate::metadata::embedded::read(Path::new(file_path))
         } else { Default::default() };
 
@@ -3102,7 +3109,6 @@ impl AFile {
                     .get_field(CaptureField::Orientation.exif(), In::PRIMARY)
                     .or_else(|| exif_data.fields().find(|f| f.tag == CaptureField::Orientation.exif()))
                     .and_then(|field| field.value.get_uint(0))
-                    .map(|v| v as u32)
             });
 
             // 2. Binary Scan Fallback if still None or 1
@@ -3272,7 +3278,7 @@ impl AFile {
 
         // Deep metadata supplements missing fields without replacing values
         // already supplied by EXIF, video probing, or LibRaw.
-        if matches!(file_type, 1 | 2 | 3) {
+        if matches!(file_type, 1..=3) {
             icc_profile = deep.icc_profile;
             color_space = deep.color_space;
             bit_depth = deep.bit_depth;
@@ -3581,7 +3587,7 @@ impl AFile {
         Some(decimal)
     }
 
-    /// Formats DMS coordinates as a string (e.g., "40°42'45\"N").
+    // Formats DMS coordinates as a string (e.g., "40°42'45\"N").
     // fn format_dms(dms: &[exif::Rational], reference: &str) -> String {
     //     if dms.len() < 3 {
     //         return String::new();
@@ -3997,8 +4003,8 @@ impl AFile {
         Ok(updated)
     }
 
-    /// get all file IDs for a specific album
-    /// Returns a map of file path to file ID
+    // get all file IDs for a specific album
+    // Returns a map of file path to file ID
     // pub fn get_all_ids_in_album(album_id: i64) -> Result<HashMap<String, i64>, String> {
     //     let conn = open_conn()?;
     //     let mut stmt = conn
@@ -4196,9 +4202,6 @@ impl AFile {
 
         Ok(result)
     }
-
-    /// query files by sql
-    const BASE_FROM: &'static str = crate::t_sqlite_paging::BASE_FROM;
 
     /// See [`crate::t_sqlite_paging::defer_page_join`].
     fn defer_page_join(sql: &str) -> Option<String> {
@@ -4829,6 +4832,14 @@ impl AFile {
             new_file_struct.e_copyright.take(),
             new_file_struct.comments.take(),
         ]);
+        // XMP import is deferred to the background queue (knife 3): keep the
+        // row marked pending until the worker merges the text back, so a job
+        // lost to an app exit is re-run by the next folder scan through the
+        // CloudScanAction::ReadPending path instead of silently vanishing.
+        let xmp_deferred = embedded_text.is_some() || crate::metadata::xmp::is_xmp_import_enabled();
+        if xmp_deferred {
+            new_file_struct.metadata_pending = true;
+        }
         let inserted = new_file_struct.insert()?;
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::ConstructInsert,
@@ -4859,18 +4870,23 @@ impl AFile {
                 // pure metadata catch-up; it moves to the background queue so
                 // the catalog write path stays on the hot loop. The probe now
                 // measures the enqueue itself, which should stay near zero.
-                let xmp_start = Instant::now();
-                crate::t_xmp_queue::enqueue(
-                    &t_config::current_library_id().unwrap_or_else(|_| "default".to_string()),
-                    file_id,
-                    file_path.to_string(),
-                    Some(new_file_struct.e_software.clone()),
-                    embedded_text,
-                );
-                crate::t_scan_timing::add_catalog_phase(
-                    crate::t_scan_timing::CatalogPhase::Xmp,
-                    xmp_start.elapsed().as_micros() as u64,
-                );
+                // Jobs are only queued when XMP import is enabled; the row
+                // carries metadata_pending=1 until the worker merges the
+                // text back (self-healing on exit loss, see xmp_deferred).
+                if xmp_deferred {
+                    let xmp_start = Instant::now();
+                    crate::t_xmp_queue::enqueue(
+                        &t_config::current_library_id().unwrap_or_else(|_| "default".to_string()),
+                        file_id,
+                        file_path.to_string(),
+                        Some(new_file_struct.e_software.clone()),
+                        embedded_text,
+                    );
+                    crate::t_scan_timing::add_catalog_phase(
+                        crate::t_scan_timing::CatalogPhase::Xmp,
+                        xmp_start.elapsed().as_micros() as u64,
+                    );
+                }
                 new_file_struct.id = Some(file_id);
                 Some(new_file_struct)
             }
@@ -4879,6 +4895,17 @@ impl AFile {
         new_file
             .map(|f| (f, 1))
             .ok_or_else(|| format!("Inserted file missing from DB: {}", file_path))
+    }
+
+    /// Clear the deferred-XMP marker once the background worker has merged
+    /// the sidecar/embedded text into the row.
+    pub(crate) fn clear_metadata_pending(file_id: i64) {
+        if let Ok(conn) = open_conn() {
+            let _ = conn.execute(
+                "UPDATE afiles SET metadata_pending = 0 WHERE id = ?1",
+                params![file_id],
+            );
+        }
     }
 
     /// get a file info from db by file_id
@@ -6722,7 +6749,7 @@ impl AFile {
                         row_id: format!("item-row-{}", file_id),
                         group_id: group.id.clone(),
                         file_index,
-                        file,
+                        file: Box::new(file),
                     });
                 }
             }
@@ -7471,7 +7498,7 @@ impl AFile {
                 let mut conditions = Vec::new();
                 match field {
                     "camera" => {
-                        if let Some(make) = parts.get(0).filter(|v| !v.is_empty()) {
+                        if let Some(make) = parts.first().filter(|v| !v.is_empty()) {
                             conditions.push("UPPER(a.e_make) = UPPER(?)".to_string());
                             sql_params.push(Box::new((*make).to_string()));
                         }
@@ -7481,7 +7508,7 @@ impl AFile {
                         }
                     }
                     "lens" => {
-                        if let Some(make) = parts.get(0).filter(|v| !v.is_empty()) {
+                        if let Some(make) = parts.first().filter(|v| !v.is_empty()) {
                             conditions.push("UPPER(a.e_lens_make) = UPPER(?)".to_string());
                             sql_params.push(Box::new((*make).to_string()));
                         }
@@ -7491,7 +7518,7 @@ impl AFile {
                         }
                     }
                     "location" => {
-                        if let Some(cc) = parts.get(0).filter(|v| !v.is_empty()) {
+                        if let Some(cc) = parts.first().filter(|v| !v.is_empty()) {
                             conditions.push("a.geo_cc = ?".to_string());
                             sql_params.push(Box::new((*cc).to_string()));
                         }
@@ -7522,7 +7549,7 @@ impl AFile {
 
     fn build_smart_query_parts(
         params: &SmartQueryParams,
-    ) -> Result<(String, String, Vec<Box<dyn ToSql>>, bool), String> {
+    ) -> Result<SmartQueryParts, String> {
         if params.rules.is_empty() {
             return Err("Smart query requires at least one rule".to_string());
         }
@@ -8372,15 +8399,17 @@ impl AFile {
         let mut moved = 0usize;
         let mut failed = 0usize;
         let mut bytes = 0u64;
+        // One inline thumbnail row: (file_id, thumb_key, thumb_size, thumb_data).
+        type ThumbRow = (i64, Option<String>, Option<i64>, Vec<u8>);
         loop {
-            let batch: Vec<(i64, Option<String>, Option<i64>, Vec<u8>)> = {
-                let mut stmt = conn
+            let batch: Vec<ThumbRow> = {                let mut stmt = conn
                     .prepare(
                         "SELECT file_id, thumb_key, thumb_size, thumb_data
                          FROM athumbs WHERE thumb_data IS NOT NULL LIMIT 500",
                     )
                     .map_err(|e| e.to_string())?;
-                let rows = stmt
+                
+                stmt
                     .query_map([], |row| {
                         Ok((
                             row.get::<_, i64>(0)?,
@@ -8391,8 +8420,7 @@ impl AFile {
                     })
                     .map_err(|e| e.to_string())?
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?;
-                rows
+                    .map_err(|e| e.to_string())?
             };
             if batch.is_empty() {
                 break;
@@ -8497,7 +8525,7 @@ impl AFile {
             .ok_or_else(|| "Image embedding not found".to_string())?;
 
         let embedding: Vec<f32> = embeds_blob
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 
@@ -8599,7 +8627,7 @@ impl AFile {
     }
 
     fn cosine_similarity_blob(query: &[f32], query_norm: f32, blob: &[u8]) -> f32 {
-        if query_norm == 0.0 || blob.len() % 4 != 0 {
+        if query_norm == 0.0 || !blob.len().is_multiple_of(4) {
             return 0.0;
         }
 
@@ -8610,7 +8638,7 @@ impl AFile {
 
         let mut dot_product = 0.0_f32;
         let mut file_norm_squared = 0.0_f32;
-        for (index, chunk) in blob.chunks_exact(4).enumerate() {
+        for (index, chunk) in blob.as_chunks::<4>().0.iter().enumerate() {
             let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             dot_product += query[index] * value;
             file_norm_squared += value * value;
@@ -9097,7 +9125,8 @@ impl AThumb {
                     match ext.to_lowercase().as_str() {
                         "heic" | "heif" | "hif" => {
                             // heic/heif/hif
-                            let res = match crate::t_heif::get_heif_thumbnail(
+                            
+                            match crate::t_heif::get_heif_thumbnail(
                                 file_path,
                                 orientation,
                                 thumbnail_size,
@@ -9105,8 +9134,7 @@ impl AThumb {
                                 Ok(Some(data)) => (Some(data), 0),
                                 Ok(None) => (None, 1), // empty thumb
                                 Err(_) => (None, 1),   // error
-                            };
-                            res
+                            }
                         }
                         _ => {
                             // other images
@@ -9238,12 +9266,10 @@ impl AThumb {
             if let Some(key) = thumb.thumb_key.as_ref() {
                 if let Some(file) = AFile::get_file_info(thumb.file_id)? {
                     if let Some(album_id) = file.album_id {
-                        let extension = file
+                        let extension = if file
                             .file_path
                             .as_deref()
-                            .is_some_and(t_image::should_use_png_thumbnail)
-                            .then_some("png")
-                            .unwrap_or("jpg");
+                            .is_some_and(t_image::should_use_png_thumbnail) { "png" } else { "jpg" };
                         thumb.thumb_data =
                             Self::read_thumb_cache_bytes(library_id, album_id, key, extension)?;
                     }
@@ -9450,7 +9476,7 @@ impl AThumb {
                 if thumb.thumb_data.is_none() && thumb.error_code == 0 {
                     if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
                         thumb.thumb_data =
-                            crate::t_thumb_store::get(&library_id.to_string(), &key, size.max(0) as u32);
+                            crate::t_thumb_store::get(library_id, &key, size.max(0) as u32);
                     }
                 }
                 Self::hydrate_output_bytes_for_library(thumb, library_id)
@@ -9471,8 +9497,7 @@ impl AThumb {
             return Ok(HashMap::new());
         }
 
-        let placeholders = std::iter::repeat("?")
-            .take(file_ids.len())
+        let placeholders = std::iter::repeat_n("?", file_ids.len())
             .collect::<Vec<_>>()
             .join(",");
         let query = format!(
@@ -10547,6 +10572,16 @@ impl Person {
         };
 
         // 2. Get face info and file info
+        // face id, bbox JSON, original width/height, orientation, file name, folder path
+        type FaceFileRow = (
+            i64,
+            String,
+            Option<u32>,
+            Option<u32>,
+            Option<i32>,
+            String,
+            String,
+        );
         let query = "
             SELECT f.id, faces.bbox, f.width, f.height, f.e_orientation, f.name, fd.path
             FROM faces 
@@ -10555,18 +10590,7 @@ impl Person {
             WHERE faces.id = ?1
         ";
 
-        let row: Result<
-            (
-                i64,
-                String,
-                Option<u32>,
-                Option<u32>,
-                Option<i32>,
-                String,
-                String,
-            ),
-            _,
-        > = conn.query_row(query, params![face_id], |row| {
+        let row: Result<FaceFileRow, _> = conn.query_row(query, params![face_id], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -10631,9 +10655,7 @@ impl Person {
             (img_w, img_h)
         };
 
-        let transformed_bbox = if orig_w_opt.is_some() && orig_h_opt.is_some() {
-            let orig_w = orig_w_opt.unwrap();
-            let orig_h = orig_h_opt.unwrap();
+        let transformed_bbox = if let (Some(orig_w), Some(orig_h)) = (orig_w_opt, orig_h_opt) {
             match orientation {
                 6 => FaceBBox {
                     x: orig_h as f32 - bbox.y - bbox.height,
@@ -10930,6 +10952,7 @@ impl Face {
 
     /// Get slim face data for clustering: (face_id, file_id, embedding_bytes)
     /// Avoids loading full Face structs (bbox JSON, person_id, created_at) to reduce memory
+    #[allow(clippy::type_complexity)]
     pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
@@ -11469,8 +11492,8 @@ pub(crate) struct PooledConn(
 );
 
 impl PooledConn {
-    fn new(entry: (String, Connection), lease: t_storage::DbConnectionLease) -> Self {
-        let notification = crate::metadata::xmp::writeback::observe_queue(&entry.1);
+    fn new(mut entry: (String, Connection), lease: t_storage::DbConnectionLease) -> Self {
+        let notification = crate::metadata::xmp::writeback::observe_queue(&mut entry.1);
         Self(Some(entry), lease, notification)
     }
 }

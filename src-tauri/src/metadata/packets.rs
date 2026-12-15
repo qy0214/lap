@@ -8,32 +8,35 @@ pub(super) fn decode(bytes: &[u8]) -> Option<String> {
     let text = if bytes.starts_with(&[0xff, 0xfe, 0, 0]) || bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
         let le = bytes[0] == 0xff;
         let data = &bytes[4..];
-        if data.len() % 4 != 0 {
+        if !data.len().is_multiple_of(4) {
             return None;
         }
-        data.chunks_exact(4)
+        data.as_chunks::<4>()
+            .0
+            .iter()
             .map(|b| {
-                let b = b.try_into().ok()?;
                 char::from_u32(if le {
-                    u32::from_le_bytes(b)
+                    u32::from_le_bytes(*b)
                 } else {
-                    u32::from_be_bytes(b)
+                    u32::from_be_bytes(*b)
                 })
             })
             .collect::<Option<String>>()?
     } else if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let le = bytes[0] == 0xff;
         let data = &bytes[2..];
-        if data.len() % 2 != 0 {
+        if !data.len().is_multiple_of(2) {
             return None;
         }
         let words: Vec<_> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| {
                 if le {
-                    u16::from_le_bytes([b[0], b[1]])
+                    u16::from_le_bytes(*b)
                 } else {
-                    u16::from_be_bytes([b[0], b[1]])
+                    u16::from_be_bytes(*b)
                 }
             })
             .collect();
@@ -242,7 +245,7 @@ fn boxes(bytes: &[u8], depth: usize, out: &mut Vec<Vec<u8>>) {
 
 fn extended_guid(packet: &[u8]) -> Option<String> {
     use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
-    const NS: &[u8] = b"http://ns.adobe.com/xmp/note/";
+    const NS: &str = "http://ns.adobe.com/xmp/note/";
     let xml = decode(packet)?;
     let mut reader = NsReader::from_str(&xml);
     loop {
@@ -252,12 +255,12 @@ fn extended_guid(packet: &[u8]) -> Option<String> {
             Event::Start(e) | Event::Empty(e) => {
                 for attr in e.attributes() {
                     let attr = attr.ok()?;
-                    let (ns, name) = reader.resolve_attribute(attr.key);
+                    let (ns, name) = reader.resolver().resolve_attribute(attr.key);
                     if matches!(ns, ResolveResult::Bound(uri) if uri.as_ref() == NS)
-                        && name.as_ref() == b"HasExtendedXMP"
+                        && name.as_ref() == "HasExtendedXMP"
                     {
                         let value = attr
-                            .decode_and_unescape_value(reader.decoder())
+                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                             .ok()?
                             .into_owned();
                         if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -265,12 +268,13 @@ fn extended_guid(packet: &[u8]) -> Option<String> {
                         }
                     }
                 }
-                let (ns, name) = reader.resolve_element(e.name());
+                let (ns, name) = reader.resolver().resolve_element(e.name());
                 if is_start
                     && matches!(ns, ResolveResult::Bound(uri) if uri.as_ref() == NS)
-                    && name.as_ref() == b"HasExtendedXMP"
+                    && name.as_ref() == "HasExtendedXMP"
                 {
-                    let value = reader.read_text(e.name()).ok()?.trim().to_owned();
+                    let text = reader.read_text(e.name()).ok()?;
+                    let value = quick_xml::escape::unescape(&text.xml10_content()).ok()?.trim().to_owned();
                     if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Some(value);
                     }
@@ -329,7 +333,7 @@ mod tests {
             let mut v = kind.to_vec();
             v.extend((data.len() as u32).to_le_bytes());
             v.extend(data);
-            if data.len() % 2 != 0 {
+            if !data.len().is_multiple_of(2) {
                 v.push(0);
             }
             v
