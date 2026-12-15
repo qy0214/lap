@@ -1,167 +1,416 @@
-# LAP 性能实验分支 — 全面审计报告
+# LAP Performance Experiment — 审计总报告（四轮合并 + 全项目复核）
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（fork `qy0214/lap`，分支 `main`，HEAD `de97694d`）
-审计日期：2026-12-14
-审计框架：`code-review`（安全/性能/正确性/可维护性）、`tech-debt`（六类债务 + 优先级公式）、`testing-strategy`（测试金字塔）、`deploy-checklist`（发布前检查）
-审计方式：静态度量 + clippy 全量输出 + 测试套件实跑 + 真机数据（前序实测）+ 代码走查
+审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `521dd24b`
+合并日期：2026-12-16
+合并来源：`AUDIT_REPORT.md`（第一轮，`de97694d`）、`AUDIT_REPORT_2.md`（第二轮，`9b4fbe40`）、`AUDIT_REPORT_3.md`（第三轮，`eec8c939`）、`AUDIT_REPORT_4.md`（第四轮 + 收尾轮，`fad425b6`→`521dd24b`）
+合并后：前三份分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。
 
----
+本报告 = **四轮结论去重合并** + **以 HEAD `521dd24b` 为基准的全项目重新取证**。凡"已修"条目都给出当前代码位置或实测数字；凡"未修"条目给出为什么还没修、卡在哪。
 
-## 1. 度量快照
+状态图例：
 
-| 指标 | 数值 |
+| 标记 | 含义 |
 |---|---|
-| Rust 源文件 / 行数 | 57 个 / 61,801 行 |
-| 前端文件（vue/js/ts） | 146 个 |
-| 最大源文件 | `t_sqlite.rs` 588 KB、`t_utils.rs` 233 KB、`t_cmds.rs` 215 KB、`xmp.rs` 200 KB |
-| `#[tauri::command]` 命令数 | **246** |
-| `unsafe` 块 | **81**（t_libraw 19、t_pasteboard 17、t_heif 10、t_jpeg 7、t_face 5） |
-| `.unwrap()` / `.expect()` | 2,379 / 36（含测试） |
-| `panic!` | 15 |
-| TODO / FIXME / HACK | 0 |
-| 动态 SQL 拼装（`format!` 含 `{}` + SQL 关键字） | **56** 处 |
-| 外部进程调用 `Command::new` | 15 |
-| clippy 告警 | **324** 条（t_sqlite 71、t_utils 42、t_image 34、t_cmds 18、main 13） |
-| 重复依赖（同名多版本） | 129 个 crate 条目（base64 0.13/0.22、bitflags 1/2、brotli 等） |
-| `#[test]` | **477**（全量实跑：455–460 通过，1–3 失败） |
-| 前端 XSS 面 | `v-html` 0、`innerHTML` 0、`eval` 0 |
-| 硬编码密钥 | 0（扫描 api_key/secret/password/token 赋值模式） |
-| 发布配置 | `panic = "abort"`，Windows GUI 子系统（无控制台） |
+| ✅ | 已修复，且本轮在 HEAD 上复测/取证 |
+| 🟡 | 部分修复，剩余范围已量化 |
+| ⛔ | 未修（判定为跟踪项或已接受） |
+| 🔵 | 本轮新发现（四轮均未覆盖） |
 
 ---
 
-## 2. Critical（必须立即处理）
+## 1. 基线快照（本轮实测，2026-12-16，HEAD `521dd24b`）
 
-### C1. `panic = "abort"` + 无控制台 → 任何 panic 都是静默闪退
-- **证据**：2026-12-14 真实发生。`ndarray: could not broadcast array from shape [1,3,224,224] to [3,224,224]` 导致"添加图片库"每次必崩；Windows 事件日志里**没有任何** Application Error，WER 也没有报告。
-- **现状**：已装 panic hook 写 `%LOCALAPPDATA%\com.julyx10.lap\crash.log`（消息 + 位置 + backtrace），本次就是靠它定位的。**但崩溃机制未消除**：2,379 处 `unwrap`（含测试）与 15 处 `panic!` 仍在，abort 下任何一处命中就是进程消失。
-- **建议**：① 命令边界用 `catch_unwind` 转成错误返回；② 评估 release 用 `panic = "unwind"` + 进程级兜底（代价：二进制略大）；③ 在 CI 加"禁止新增裸 `unwrap`"的 lint 门禁。
-
-### C2. 缩略图缓存写进图库目录，被扫描器当成照片索引（已修，但期间已产生脏数据）
-- **证据**：`t_cache_storage.rs:18` `DIRECTORY_NAME = "lap-thumbnail-cache"`，而扫描器 `is_visible_or_root` 只跳过隐藏项 → 缓存目录里的 `.jpg` 会被当照片入库；生成缩略图又写新文件 → 扫描永不收敛。
-- **后果**：真库 `afiles` 有 **406,208 行**，磁盘实际只有 **146,055 个文件**（约 26 万行是死行），库涨到 1.74 GB。
-- **已修**：扫描器硬排除 `lap-thumbnail-cache`；默认缓存在 `%LOCALAPPDATA%`（库外）；缩略图移入 32 分片库；清理失效行命令带 50% 硬护栏。
-
-### C3. 目录库 1.74 GB（95% 是空页），缩略图 BLOB 存在目录库内
-- **证据**：`page_count 476191 / freelist 452994`，`athumbs.thumb_data BLOB`。
-- **影响**：所有列表查询、扫描比对、备份都被拖慢；清缓存 = 重写目录行（触发重扫）。
-- **已修**：`t_thumb_store`（分片 SQLite，8 KiB 页、INCREMENTAL auto_vacuum、每片 96 MB LRU、内容指纹键、`remove()` 随删图清理）；启动后台迁移 + `VACUUM`；`purge_thumbnail_cache` 只删缓存文件。
-
----
-
-## 3. High
-
-| # | 问题 | 证据 | 状态 |
-|---|---|---|---|
-| H1 | 深翻页 `OFFSET 300000` 耗时 **3,274 ms**（`OFFSET 400000` 4,324 ms） | 真库实测 `db_timing2.py` | ✅ 延迟连接后 15.4 ms / 19.2 ms，行序一致 |
-| H2 | 每文件任务整段持有相册互斥锁（含 15 ms 解码），12 并发退化单线程 | `t_utils.rs` 原 `schedule_synced_file_processing` | ✅ 锁只包"判定" |
-| H3 | 同步任务无准入控制：实测 **584 线程 / 845 MB** | 线程采样 | ✅ 许可上限（83 线程） |
-| H4 | 缓存键含 `file_id` → 重建库/移动后全部失效 | `build_thumb_key` | ✅ 改内容指纹（v2） |
-| H5 | 迁移 28 直接 `CREATE INDEX`，缺列时中断整条迁移链 | 测试夹具实跑 | ✅ 改为"列存在才建" |
-| H6 | 搜索用 7 列 `LIKE '%x%'`（无法走索引） | `build_search_query_parts` | ❌ **未修**（FTS5 计划在上轮被我误删，需重做） |
-| H7 | 更新通道切换不重置状态 → 实验通道显示上游 0.4.1 | 用户截图 | ✅ `watch(channel)` + 去重按钮 |
-| H8 | `count_folder` 每次递归遍历整库（1.5 s/次）+ 每文件解析扩展名两次 | 真库 1.5 s 实测 | ✅ 5 秒 TTL 缓存 + 只解析一次 |
-| H9 | 每文件一次 `AFolder::add_to_db`（15 万次重复查询） | `index_single_file` | ✅ 有界文件夹 id 缓存 |
-
----
-
-## 4. Medium（建议排期）
-
-| # | 问题 | 说明 |
-|---|---|---|
-| M1 | 246 个 Tauri 命令，攻击面大 | 大量命令接受任意路径；未见统一路径规范化/白名单层。建议统一 `canonicalize + 必须位于已注册相册根内` 的校验中间件 |
-| M2 | 56 处动态 SQL 拼装 | 抽查：值与占位符绑定（`?`），拼接的是内部列名/排序片段。风险在"将来有人把用户字符串拼进去"。建议集中到 builder 并加单测锁死 |
-| M3 | 81 处 `unsafe`（第三方解码 FFI） | libraw/heif/jpeg 解析恶意文件可能越界。建议 fuzz 或异常样本集回归 |
-| M4 | clippy 324 告警 | 多为风格类；建议 `cargo clippy --fix` 清一遍并设基线 |
-| M5 | 3 个既有失败测试 | `metadata::files::transfer_batch…`、`t_storage::migration_tests::copy_failure…`、`t_storage::…checkpoint_rejects_busy…`（偶发）→ CI 信号失真 |
-| M6 | 巨型文件 | `t_sqlite.rs` 588 KB / 61k 行 Rust 中单文件占 24%：阅读、合并冲突、测试隔离都受影响 |
-| M7 | 启动后台迁移与用户操作无互斥声明 | `main.rs` 后台线程跑 `migrate_thumbs_to_store` + `VACUUM`，未见与扫描/写入的锁协作 |
-| M8 | 前端无组件/交互测试 | 146 个前端文件只有 `test:thumbnails`（23 个用例） |
-
----
-
-## 5. Low
-
-- L1：129 个重复依赖版本（base64×2、bitflags×2、brotli×2 …），体积与审计成本增加。
-- L2：`panic!` 15 处、`expect` 36 处（非测试部分应逐一确认）。
-- L3：`t_face` / `t_ai` 之外的模块命名 `t_*` 前缀已不统一（可读性）。
-
----
-
-## 6. 技术债优先级（`tech-debt` 公式：(Impact + Risk) × (6 − Effort)）
-
-| 项 | I | R | E | 优先级 | 说明 |
+| 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
-| H6 搜索 FTS5 | 4 | 4 | 3 | **32** | 每次键入全表扫；Picaluma 同规模 3 ms |
-| C1 panic=abort 兜底 | 3 | 5 | 3 | **32** | 已发生一次真实闪退 |
-| M7 后台迁移互斥 | 3 | 4 | 2 | **28** | 启动期并发写风险 |
-| M5 修复 3 个失败测试 | 3 | 4 | 1 | **35** | 投入最低、收益最直接 |
-| M3 FFI 异常输入 | 2 | 4 | 4 | **12** | 需样本集 |
-| M4 clippy 清理 | 2 | 2 | 2 | **16** | 一次性 |
-| M1 命令路径校验层 | 3 | 4 | 4 | **14** | 架构级 |
-| M6 拆分 t_sqlite | 4 | 2 | 5 | **6** | 长期 |
-| L1 依赖去重 | 1 | 2 | 3 | **9** | 低优先 |
+| Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 63,450** |
+| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **476 / 0 / 11 ignored**（35.91 s） |
+| clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
+| clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,802**（JSON 口径）/ 2,517（short 口径） |
+| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **452**（198+116+138） |
+| 生产 `unwrap/expect/panic!` | 未测 | 未测 | 177 | 166 | **166 ≤ 166**（门禁绿） |
+| RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
+| 前端依赖漏洞 | 未测 | 未测 | 47（31 high） | 0 | **0**（`pnpm audit --prod`） |
+| 重复 crate 版本条目 | 129 | 未测 | 未测 | 193 | **139**（`cargo tree -d`） |
+| `#[tauri::command]` | 246 | 246 | 236 | 246 | **247** |
+| `unsafe` | 81 | 84 | 84 | 66 | **63**（`unsafe {` / `unsafe fn`） |
+| TODO / FIXME / HACK | 0 | 0 | 0 | 0 | **0** |
+| 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
+| release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
+| 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
+| 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 
-**分期建议**
-- 第 1 期（1 天内）：M5 → C1 兜底 → H6 FTS5。
-- 第 2 期（2–3 天）：M7 → M4 → M2 加固。
-- 第 3 期：M1 路径校验层 + M3 异常样本。
+本轮实跑命令与结果：
+
+```text
+cargo clippy --all-targets -- -D warnings                    → 0 警告
+cargo test --bin Lap -- --test-threads=1                     → 476 passed / 0 failed / 11 ignored (35.91s)
+python scripts/count_unwraps.py --check                      → ok: 166 <= 166
+cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
+cargo tree -d                                                → 139 个 crate-version 条目
+pnpm run typecheck                                           → 0 错误
+pnpm run test:component                                      → 3 files / 8 tests passed (5.11s)
+pnpm audit --prod                                            → No known vulnerabilities
+```
 
 ---
 
-## 7. 测试策略评估（`testing-strategy`）
+## 2. 四轮审计时间线
 
-现状：477 个单元测试（大量在 `t_utils`/`t_sqlite`/`t_face`），**金字塔底层厚、中层薄、顶层无**。
+| 轮次 | HEAD | 方法学增量 | 结论 | 该轮新增问题数 |
+|---|---|---|---|---|
+| 第一轮 | `de97694d` | 静态度量 + clippy + 全量测试 + 真机实测 | Request Changes（H6/M5/C1 阻断发布） | C1–C3、H1–H9、M1–M8、L1–L3 |
+| 第二轮 | `9b4fbe40` | 反向审计上一轮自己写的代码 | Request Changes（N1/N3 优先级高于上轮任何项） | N1–N7 |
+| 第三轮 | `eec8c939` | 首次引入 cargo-audit + pnpm audit + unwrap 剥离统计 | 良好，无阻断项 | F0–F6 |
+| 第四轮 | `fad425b6` | 许可证全量、`tree -d`、pedantic 全量、cast 定向、动态 SQL 溯源、执行面 | 无新增阻断项；只剩系统性上限 | F1–F8 + G1–G7 |
+| 收尾轮 | `521dd24b` | 把剩余项逐条做掉（L2/N7/M1/C1/M2/M3/F4 + M6 第一刀 + M8） | 阻断项清零 | — |
+| **本次复核** | `521dd24b` | 四轮合并 + 全项目文件复查（含此前未覆盖的 CI/权限/i18n/测试接线） | 阻断项 0；新增 12 项非阻断缺陷 | **N1–N12（见 §5）** |
 
-| 层 | 现状 | 缺口 |
+四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）。
+
+---
+
+## 3. 问题总账（按主题合并去重）
+
+### 3.1 崩溃与稳定性
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| C1 | `panic = "abort"` + 无控制台 → 任何 panic 静默闪退（真实发生过「添加图片库必崩」） | 一 | ✅ | `Cargo.toml` `panic = "unwind"`；`main.rs` panic hook 写 crash.log；`t_utils::guard_command`（`t_utils.rs:52-75`）把 7 个同步破坏性命令的 panic 转 `Err`，调用点 8 处 |
+| N6/L2 | 2,390 处 `unwrap()` 含测试，无门禁 | 二 | ✅ | `scripts/count_unwraps.py` 剥离测试模块后基线 166，CI `Production unwrap/expect/panic baseline` 步骤回退即红；脚本自身的 `#[cfg(all(test, …))]` 漏剥缺陷已修 |
+| F4（三轮） | 两个后台队列 worker panic 后不重生 → 队列静默停摆 | 三 | ✅ | `t_xmp_queue.rs:111`、`t_embed_queue.rs:139` 均 `catch_unwind`，行保持 `metadata_pending=1` |
+| G4 | 本机媒体服务 `accept` 一次 Err 即永久退出 | 四 | ✅ | `t_http.rs:26-50` 改为 `loop` + 记录后 50 ms 继续；64 许可 `Semaphore` 限并发 |
+| G5 | 两个队列 worker 起不来时静默停摆；AI 不可用整库「失败」无原因 | 四 | ✅ | spawn 失败落日志（`t_xmp_queue.rs:50-61`、`t_embed_queue.rs:80-88`）；`EmbeddingQueueStatus.failure` 记录首个原因 |
+| M7 | 启动后台迁移与用户操作无互斥 | 一 | ✅ | `FILE_REFRESH_LIBRARY_LOCK.try_write()` 等 10 s |
+
+### 3.2 数据正确性与破坏性操作
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| C2 | 缩略图缓存写进图库目录 → 被扫描器当照片索引，库内 26 万死行 | 一 | ✅ | 扫描器硬排除 `lap-thumbnail-cache`；缓存默认在 `%LOCALAPPDATA%`；清理失效行带 50% 硬护栏 |
+| C3 | 目录库 1.74 GB（95% 空页）+ 缩略图 BLOB 存库内 | 一 | ✅ | `t_thumb_store` 分片库（8 KiB 页、INCREMENTAL auto_vacuum、每片 96 MB LRU、内容指纹键）；启动迁移 + VACUUM |
+| F0（三轮） | 缩略图像素存储「主从颠倒」：模块宣称的主存储实际为空，写入断在层 3 | 三 | ✅ | 生成路径直写 thumbstore（`insert` 内置 `put` + 内联 BLOB 兜底）；层 3 写路径删除，读/删/清保留作 legacy 兼容 |
+| H5 | 迁移 28 直接 `CREATE INDEX`，缺列中断整条迁移链 | 一 | ✅ | 改「列存在才建」；`t_migration.rs` 每步幂等前置 |
+| G1 | 删除「当前库」时库文件在 Windows 删不掉且完全静默 | 四 | ✅ | `t_cmds.rs:427-437` 写锁内先判当前库并 `clear_conn_pool()`；`t_config.rs:790-853` 先删文件（4 次重试）再落配置，失败返回错误 |
+| G2 | 删除命令信任前端 `file_path`，不与 `file_id` 交叉校验 | 四 | ✅ | `t_cmds.rs:3528-3536` 用 `AFile::get_file_info` 比对路径，不一致返回 `File deletion selection changed` |
+| M1/N4 | 破坏性操作只护「删除文件」一条入口 | 一/二 | ✅ | `validate_destructive_target` 20 处引用（7 个命令入口 + 批量删除预检 + 文件夹删除）；词法检查后追加 `parent().canonicalize()` 复核并剥离 `\\?\` 前缀（`t_utils.rs:705-731`） |
+| G3 | GPU 加速包解压无 Zip Slip 防护、安装非原子 | 四 | ✅ | `dll_file_name`（`t_gpu_pack.rs:382-388`）只取末段并拒空/`.`/`..`/NUL；单文件 512 MiB、单次 4 GiB 上限；解压到 `bin.new` + `replace_dir` 失败回滚 |
+| G6 | DB 位置迁移「先删目标再 rename」，失败即丢唯一副本 | 四 | ✅ | `t_storage.rs:237-285` 改为 `.{id}.bak` 中转，发布失败自动回滚 |
+| F3（三轮） | XMP 后台队列退出丢任务 → 5 个文本字段永久为空 | 三 | ✅ | 延后 XMP 时置 `metadata_pending=1`，worker 成功 `clear_metadata_pending`，下次扫描 `CloudScanAction::ReadPending` 自愈 |
+
+### 3.3 性能与存储
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| H1 | 深翻页 `OFFSET 300000` 3,274 ms | 一 | ✅ | `defer_page_join`（6 处引用）延迟连接，实测 15.4 / 19.2 ms，行序一致 |
+| H2 | 每文件任务整段持有相册互斥锁（含 15 ms 解码） | 一 | ✅ | 锁只包「判定」 |
+| H3 | 同步任务无准入，实测 584 线程 / 845 MB | 一 | ✅ | 许可上限 83 线程 |
+| H4 | 缓存键含 `file_id`，重建库/移动后全失效 | 一 | ✅ | 改内容指纹（v2） |
+| H6 | 7 列 `LIKE '%x%'` 无法走索引 | 一 | ✅ | `afiles_fts`（17 处引用）+ 迁移 29/30 + 触发器 `AFTER UPDATE OF <可搜索列>`；<3 字符回落 LIKE |
+| H8 | `count_folder` 每次递归遍历整库 + 每文件解析扩展名两次 | 一 | ✅ | 5 秒 TTL 缓存 + 只解析一次 |
+| H9 | 每文件一次 `AFolder::add_to_db`（15 万次重复查询） | 一 | ✅ | 有界文件夹 id 缓存 |
+| N1/N1-2 | 缩略图写入每次开连接 + 每片 `SUM(LENGTH(data))` 全表聚合 | 二 | ✅ | `POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>>` + 进程内计数，仅超预算才 trim |
+| N2 | FTS 触发器对每次 `afiles` 更新重写索引 | 二 | ✅ | `AFTER UPDATE OF {columns}`（通用构造 + xmp 三处），新旧库均覆盖 |
+| N3 | 分片连接无 `busy_timeout`，并发写丢图 | 二 | ✅ | `t_thumb_store.rs:80` `busy_timeout(5s)` |
+| N7 | `search_index_available()` 每次搜索开连接查 `sqlite_master` | 二 | ✅ | 按当前库文件缓存，`clear_conn_pool()` 与迁移 29 建表后失效 |
+| N5 | 二进制约 +39%（abort→unwind 的代价） | 二 | ⛔ | 75.68 MiB（+2.0% vs 上轮 74.16 MiB）；判定可接受，仅为观察项 |
+
+### 3.4 安全面
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| M2 | 56 处动态 SQL 拼装，风险在「将来有人拼用户串」 | 一 | ✅ | 三个 `UPDATE … SET {column}` 助手统一走 `update_column_statement`（表/列名 `[a-z_][a-z0-9_]{0,63}` 白名单），值全走 `params!`；`update_column_sql_tests` 锁定拒注字样例 |
+| F5（四轮） | 39 处 `format!` 拼 SQL 的标识符来源逐条溯源 | 四 | ✅ | 全部来自内部字面量/常量表名，无 `#[tauri::command]` 暴露列名参数 → 注入面为零 |
+| F6（四轮） | 进程与外链执行面 | 四 | ✅（口径已更正） | 生产 `Command::new` **16 处**（非报告 4 所述 5 处）：`gst-inspect-1.0`/`gsettings`/`open`/`sips`/`mdls`/`explorer`/`nice`/`reg`/`powershell` 与用户选定程序路径；`exiftool` 3 处全部是 `LAP_TEST_EXIFTOOL=1` 门控的测试代码。无 `sh -c` 拼接 |
+| F1（三轮） | RustSec 44 项 / 62 公告 | 三 | 🟡 | 剩 **2 项同一上游**：`quick-xml 0.37.5` ← `little_exif 0.6.23`（RUSTSEC-2026-0194/0195），crates.io 已是最新，`catch_unwind` 兜底存在 |
+| F2（三轮） | 前端 47 漏洞（31 high） | 三 | ✅ | `pnpm audit --prod` = 0；overrides + 依赖升级 |
+| F7（四轮） | pedantic/nursery 5,047 | 四 | ⛔ | 本轮 4,802（JSON）；判定为风格噪声，不做批量修 |
+| F8（四轮） | 供应链与许可证（837 包） | 四 | ✅ | 0 无许可证、0 分发阻断（GPL 仅本项目与 `exiftool-rs`），MPL-2.0 的 10 个包为只读依赖 |
+
+### 3.5 结构与可维护性
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| M4 | clippy 324 告警 | 一 | ✅ | 0（`-D warnings` 进 CI） |
+| M6 | `t_sqlite.rs` 巨型文件（588 KB / 24% 的 Rust 代码） | 一 | 🟡 | 14,401 → **12,294 行**；已拆出 `t_sqlite_paging.rs` 与 `t_sqlite_query.rs`（1,151 行，20 个只读查询 + 4 个 facet） |
+| M8 | 前端无组件/交互测试 | 一 | 🟡 | vitest 5.1.2 + @vue/test-utils + jsdom，3 文件 / 8 用例进 CI 门禁 |
+| L1 | 重复依赖版本 | 一 | ⛔ | 139 个 crate-version 条目；`windows-sys ×6 / windows ×5` 由 Tauri 工具链代际决定 |
+| L3 | `t_*` 命名前缀不统一 | 一 | ⛔ | 未处理（纯可读性） |
+| F3（四轮） | `windows-sys ×6`、`windows ×5` 上游连锁 | 四 | ⛔ | 只能等上游统一 MSRV，不建议手工 pin 强拆 |
+
+### 3.6 测试与 CI
+
+| 编号 | 问题 | 首见 | 状态 | 当前取证 |
+|---|---|---|---|---|
+| M5 | 3 个既有失败测试导致 CI 信号失真 | 一 | ✅ | 476 / 0 |
+| F2（四轮） | 前端没有任何类型检查门禁（`strict` 只写不做） | 四 | 🟡 | `pnpm run typecheck` 已进 CI，但只覆盖 44 个 `.ts`（5,663 行）；见 R6 |
+| — | 前端 15 个 `test:*` 脚本中 3 个常红（CRLF/平台假设） | 四（附带） | ✅ | 行尾归一化 + 补 `"mac"` 断言 + 补土耳其语键；已加入 CI |
+| — | Rust 测试并行跑会有进程级脏状态 | 二起 | ✅ | `--test-threads=1` 且该步骤已从 `continue-on-error` 转门禁（但被作业级开关抵消，见 N1） |
+
+### 3.7 已验证安全（非缺陷，留作覆盖面证据）
+
+- 迁移链可重入：每步 `table_has_column` / `IF NOT EXISTS` / `DROP INDEX IF EXISTS`，20/22/23/25 在事务内推进 `user_version`。
+- 缓存迁移日志：`create_new` 发布 pending、`sync` 后 rename；恢复时拒 symlink、校验 stage 为 UUID、tree 必须两段 `Normal` 组件；遍历 `follow_links(false)`。
+- ffprobe/ffmpeg：`kill_on_drop` + 超时 + 有界 `probesize`/`analyzeduration`，release 下 stderr 不 pipe。
+- 本机媒体服务：随机路由 token + Origin 白名单 + `SafePathBuf` + asset scope 双重校验。
+- 原子写：配置（tmp + `sync_all` + rename + 目录 sync，Windows 重试）、侧车（staging `.tmp` + `SidecarLease`）。
+- DB 迁移与在途连接互斥：先置迁移标记再等 `ACTIVE_CONNECTIONS` 归零。
+- 下载完整性：Range 续传 + 完成校验 sha256 + 失败删 `.part`。
+- 连接池路径绑定：只复用路径匹配的连接，切库不会读旧库。
+- 目录遍历全部不跟随软链（`max_depth(1)` / `follow_links(false)` / `max_open(16)`）。
+
+---
+
+## 4. 仍未修复的问题（四轮遗留，本轮重新取证）
+
+以下 10 项在本轮 HEAD 上**仍然存在**，逐条给出证据与当前量级。
+
+### R1 🟡 M6：`t_sqlite.rs` 仍是 12,294 行的单文件
+
+- 现状：[t_sqlite.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite.rs) 546 KB / 12,294 行，占 Rust 总量 19.4%；`t_utils.rs` 5,937、`t_cmds.rs` 5,375 次之。
+- 已拆分：`t_sqlite_paging.rs`（分页）、`t_sqlite_query.rs`（1,151 行，20 个只读查询 + `ACamera`/`ALens`/`ALocation`/`AGpsMapPoint` 四个 facet）。
+- 未拆分（下一刀候选，按风险升序）：`get_page` / `query_files` 分页读取 → `ATag`/`Person` 装配 → `search_similar_images`。
+- 未修原因：一次性大拆的风险大于收益，需按「只读查询」分批，每刀以 476 测试为门槛。
+
+### R2 🟡 M8：组件测试只覆盖 87 个 `.vue` 中的 3 个
+
+- 现状：`src-vite/tests/components/` 3 个用例文件（`Content.vue` 空态、`FileInfo.vue` 字段可见性、`RefreshFileInfoDialog.vue` 批量刷新计数），8 个断言组。
+- 未覆盖的高风险组件：`ImageViewer`、`Montage`、`Settings`（1,600+ 行）、`Sidebar`（筛选/计数）、`BackupDialog`。
+- 未修原因：E2E（Playwright）打包与维护成本高于当前收益，已明确不引入；组件层按需补。
+
+### R3 🟡 M3：FFI 解码只有畸形样本，没有 fuzz 与真实语料
+
+- 现状：`t_heif.rs:345-370`、`t_libraw.rs:808-833` 的 `malformed_*_inputs_do_not_panic`，以及 JPEG 25/50/75/95% 截断样本（6 个用例）。
+- 缺口：heif/libraw 没有真实相机语料回归集；没有 cargo-fuzz / afl 目标。
+- 未修原因：需要样本集与长时间运行的 CI 预算，属专项工作。
+
+### R4 ⛔ L1/F3：依赖版本分裂（139 个 crate-version 条目）
+
+- 现状：`cargo tree -d` 输出 139 条（上一轮同口径为 193 条，`cargo update` 已收敛一部分）；`windows` 0.44/0.48/0.52/0.61/0.62、`windows-sys` ×6、`windows-core` ×3、`hashbrown` ×3、`getrandom` ×3、`base64` 0.13/0.22/0.23、`brotli` 8/9。
+- 判定：不是安全项，代价是编译时间与体积；来源是 Tauri 2.12 工具链与各系统 FFI crate 的代际差异，只能跟踪上游。
+
+### R5 ⛔ RustSec：`quick-xml 0.37.5` 两条公告（同一上游）
+
+- 公告：RUSTSEC-2026-0194（重复属性名检查的二次方时间）、RUSTSEC-2026-0195（`NsReader` 命名空间声明无界分配 → 内存耗尽）。
+- 路径：`little_exif 0.6.23 → quick-xml 0.37.5`；crates.io 上 `little_exif` 已是最新，无修复版本。
+- 缓解：XMP/EXIF 解析侧已有 `catch_unwind`（`t_image.rs:1039-1040`），单文件解析失败不会带崩进程。
+- 跟踪动作：上游发版后 `cargo update -p little_exif`。
+
+### R6 🟡 前端类型门禁只覆盖 9.6% 的代码
+
+- 现状：`package.json` `typecheck = tsc -p tsconfig.json`；`tsconfig.json` 的 `include` 只有 `src/**/*.ts`、`*.d.ts`、`*.tsx`、`*.vue`。
+- 实测规模：`.ts` 44 文件 / 5,663 行（被检查）、`.js` 16 文件 / 3,976 行（**未检查**：`allowJs` 为 true 但 `include` 不含 `*.js`）、`.vue` 87 文件 / 50,628 行（**未检查**：`tsc` 不解析 `.vue`，工程里也没有 `vue-tsc`）。
+- 结论：`strict: true` 实际只作用于 `.ts`；第四轮「F2 已修」的结论应下调为「门禁已建立、覆盖面 9.6%」。
+- 建议：加 `checkJs` + 把 `src/**/*.js` 纳入 `include`，或引入 `vue-tsc` 覆盖 `.vue` 的 `<script>` 块（先出基线再收敛）。
+
+### R7 ⛔ cast 仍有 452 处（危险三类）
+
+- 现状（pedantic JSON 口径）：`cast_possible_truncation` 198、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。
+- 第四轮的 731 → 452，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`。
+- 未修原因：剩余部分没有可复现的正确性缺陷，逐处论证成本高；当前无 CI 数量锁（建议把 452 写进断言防回退）。
+
+### R8 ⛔ pedantic/nursery 4,802 条（风格噪声）
+
+- Top：`uninlined_format_args` 1,341、`redundant_pub_crate` 348、`cast_lossless` 280、`cast_precision_loss` 247、`doc_markdown` 227、`map_unwrap_or` 203。
+- 热点文件：`t_sqlite.rs` 385、`t_utils.rs` 339、`t_cmds.rs` 302、`t_face.rs` 186、`t_image.rs` 132。
+- 判定：不是缺陷清单，只作为 R1 拆分工作的输入。
+
+### R9 ⛔ L3：`t_*` 命名前缀不统一
+
+- `t_ai.rs`、`t_face.rs` 有前缀，`metadata/*`、`t_startup.rs` 混用；纯可读性，未处理。
+
+### R10 ⛔ N5：release 体积 75.68 MiB（unwind 的代价）
+
+- 与第二轮 74.16 MiB 相比 +1.52 MiB / +2.0%（`cargo update` 的 patch 版本所致），非前端变化（前端不进可执行文件）。
+- 判定：为消除静默闪退而接受；若在意体积可改回 abort + `catch_unwind` 边界，工作量大。
+
+---
+
+## 5. 本轮新发现（四轮均未覆盖，本轮新增 12 项）
+
+### N1 🔵 CI 的「门禁」实际不阻断：作业级 `continue-on-error: true`
+
+- 证据：[ci-tests.yml](file:///C:/Users/Admin/Desktop/lap-dev/.github/workflows/ci-tests.yml#L26) 第 26 行 `continue-on-error: true` 写在 **job 级**。
+- 后果：尽管 `Frontend typecheck`、`Frontend component tests`、`Rust clippy -D warnings`、`Rust tests`、`Production unwrap baseline` 都已按「门禁」设计（第四轮 §8.3/§8.9 的表述），作业级开关会让整次运行始终显示成功。红的结果只体现在日志里，不会阻止合并或发布。
+- 建议：删掉第 26 行，只保留真正需要的步骤级 `continue-on-error`（现在只剩 `Frontend tests` 一步需要）。
+
+### N2 🔵 前端 41/60 个测试文件从未被任何入口执行
+
+- 证据：`src-vite/tests/` 共 60 个测试文件；`package.json` 的 16 个 `test:*` 脚本只引用 19 个文件；CI 只跑其中 10 个脚本。
+- 未接线清单（41 个）：`afAreaOverlay`、`afAreaPersistence`、`afAreaShortcut`、`albumRecovery`、`animatedHoverPreview`、`appearance`、`batchRename`、`browserFilterScope`、`captureMetadata`、`copyFilePaths`、`cullingPersistence`、`datePicker`、`dialogTitle`、`dragMoveReconcile`、`excludedFoldersTree`、`favoritesFilter`、`filterSelection`、`folderDeletion`、`folderRefresh`、`folderTempView`、`imageEditorPersistence`、`imageNavigator`、`imageNavigatorLifecycle`、`libraryPanelVisibility`、`map-clusters`、`montageLayout`、`montagePersistence`、`nativeDrag`、`nativeJxl`、`offlineCatalog`、`previewWindow`、`rawDisplay`、`selectionPanel`、`sidebarCounts`、`smartAlbumRules`、`systemLocale`、`tagFilter.browser`、`tagFilter`、`themes`、`thumbnailSpacing`、`videoDirectStream`。
+- 这些文件里 **5 个当前完全跑不起来**（逐个单独执行复测）：
+  - `montageLayout.test.ts` → `ERR_MODULE_NOT_FOUND: src/common/layout`（Node 原生 TS 不带扩展名的相对导入无法解析）
+  - `offlineCatalog.test.mjs` → `SyntaxError: Cannot use import statement outside a module`（`new Function` 剥离 import 的写法在 CRLF/多行场景下失效，与第四轮 §8.8 修过的 `test:xmp` 同类）
+  - `afAreaPersistence`、`filterSelection`、`libraryPanelVisibility` → 同类断言/加载失败
+- 影响：这不是产品回归，但意味着「有 41 个测试文件」这一说法在 CI 语义上不成立；其中若干是行为回归的第一道防线。
+
+### N3 🔵 18 个语言包里 17 个缺键，中文缺 3 个用户可见文案
+
+- 证据：以 `en.json`（1,428 个叶子键）为基准逐文件对比。
+- 缺口：`zh-CN` / `zh-TW` 各缺 3（`sidebar.show_sidebar`、`sidebar.hide_sidebar`、`toolbar.browser_filters.no_filter`）；`ar` 缺 74；`tr` 缺 124；其余 14 个语言各缺 110。
+- 表现：`i18n.js:6` 设了 `fallbackLocale: 'en'`，所以不会出现裸键，但中文界面这三处会显示英文。
+- 建议：把「locale 键集合 = en 的键集合」做成一个 node 单测（现在完全没有任何 i18n 完整性检查）。
+
+### N4 🔵 打包配置没有 CSP
+
+- 证据：[tauri.conf.json](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/tauri.conf.json) 的 `app.security` 只有 `capabilities` 与 `assetProtocol`，**没有 `csp` 键**；同时 `withGlobalTauri: true`。
+- 影响：Tauri 不再注入任何内容安全策略，`script-src`/`connect-src` 全开。当前 XSS 面为 0（v-html/innerHTML/eval 均 0），所以这是「纵深防御缺失」而非可利用漏洞；但任何一次第三方渲染缺陷都会直接获得 `window.__TAURI__` 的全部能力。
+- 建议：至少指定 `default-src 'self'; img-src 'self' asset: http://asset.localhost blob: data:; connect-src ipc: http://ipc.localhost`，再按实际需要放开。
+
+### N5 🔵 capabilities 过度授权：4 个插件权限前端完全没用
+
+- 证据：`src-tauri/capabilities/default.json` 授予 `fs:default`、`fs:scope`、`shell:default`、`process:default`、`process:allow-restart`。
+- 实际使用（`src-vite/src` 全量 grep）：只有 `@tauri-apps/plugin-os`（1 处）与 `@tauri-apps/plugin-dialog`（1 处）；`plugin-fs`、`plugin-shell`、`plugin-process` 零导入（后端用的是 `std::process::Command`）。
+- 影响：最小权限原则未落实；若将来出现 XSS，这些权限是可直接利用的原语。
+- 建议：删掉未使用的插件初始化（`main.rs:388-392`）与对应权限，或先确认 `fs` 是否被 `assetProtocol` 之外的功能依赖。
+
+### N6 🔵 asset 协议 scope 覆盖整个用户目录
+
+- 证据：`tauri.conf.json` `assetProtocol.scope` 含 `$HOME/**`、`$PICTURES/**`、`/Volumes/**`、`/media/**`、`/mnt/**`、`/run/media/**`。
+- 影响：`asset://` 可读取范围内的任意文件（不限于图片库）。与 N4/N5 叠加后，一次渲染层缺陷即可把家目录内的任意文件读进 WebView。
+- 建议：库目录是运行时注册的，可按「已注册相册根」动态加入 scope，去掉 `$HOME/**` 这类兜底。
+
+### N7 🔵 实验版二进制里带着上游自动更新通道与上游公钥
+
+- 证据：`tauri.conf.json` `plugins.updater.endpoints = https://github.com/julyx10/lap/releases/latest/download/latest.json`（上游仓库），`pubkey` 为上游 minisign 公钥；前端 `updater.ts:266-289` 在 `experiment` 通道改为「比 tag、手动下载」，但 `upstream` 通道仍走 `check()` + `install`。
+- 影响：用户若在设置里选「上游正式版」，本实验分支会被上游 0.0.4/更高版本覆盖安装（签名可验通过），实验功能全部消失。
+- 判定：可能是有意保留（分支定位写明「上游只会前进」），但当前 UI 没有说明后果。建议在通道切换处加一条显式提示，或在实验版构建中禁用 `installAvailableUpdate` 的上游分支。
+
+### N8 🔵 报告口径错误（已在本报告更正）
+
+- 「`Command::new` 仅 5 处」（第四轮 §F6）与「外部进程调用 15 处」（第一轮 §1）互相矛盾。本轮实测：生产代码 16 处（含 macOS/Linux 分支与用户选定程序），`exiftool` 3 处全部为环境变量门控的测试代码。
+- 「前端 59 个 node --test 文件」（第二轮 §2）实际是 60 个文件、其中只有 19 个接线（见 N2）。
+- 影响：不影响结论方向，但会让后来者按错误前提评估工作量。
+
+### N9 🔵 `PROJECT_STATUS.md` 已落后 30 个提交
+
+- 证据：文档头部写「最近更新：2026-12-15 00:15（HEAD `64d881d8`）」，而 `git log 64d881d8..HEAD` 有 30 个提交；当前 HEAD `521dd24b`。
+- 影响：这是给「下一个接手的人」看的交接文档，过期会让接手者误判进度（例如它仍把 `t_sqlite.rs` 拆分列为未开始、把组件测试列为空）。
+- 建议：把状态段落的数字改为引用本报告 §1 的基线表，避免两处各写一份。
+
+### N10 🔵 「垃圾文件」清单（本轮清理的对象）
+
+| 路径 | 规模 | 性质 |
 |---|---|---|
-| 单元 | 477 个，覆盖队列/迁移/缓存清理/人脸评估 | 缺"内容键命中""分页键集等价""FTS 查询等价"的显式用例 |
-| 集成 | 少量（`folder_refresh`、`t_storage` 迁移） | 缺"扫描→缩略图→缓存库→读回"整链 |
-| E2E | 无 | 前端 146 个文件无交互测试；无真实库冒烟脚本（现靠手工） |
-| 性能回归 | 无自动门禁 | `bench` / `face-eval` / `db_timing2.py` 均为手动；建议入 CI 阈值 |
+| `%SystemDrive%\ProgramData\Microsoft\Windows\Caches\`（4 层空目录） | 0 | 某次脚本未展开变量留下的空目录树 |
+| `scripts/__pycache__/*.pyc`（2 个，cpython-311/312） | 8 KB | Python 字节码缓存 |
+| `src-vite/tsc.log` | — | 一次性类型检查输出 |
+| `.tools/*.log`（23 个） | 数 MB | 本地构建/测试/安装的临时日志 |
+| `.verify/*.log`（9 个，`rel3.log` 144 KB） | ~0.2 MB | 审计过程中的临时日志 |
 
-**建议新增的 5 个关键测试**
-1. `thumb_key_is_content_addressed`：同 (size,mtime) 不同 file_id → 同键；改 mtime → 不同键。
-2. `deferred_page_matches_offset`：同一查询用 OFFSET 与延迟连接，返回 id 序列一致。
-3. `fts_search_matches_like`：24 组关键词，FTS 与 LIKE 结果集一致（≥3 字符）。
-4. `thumbnail_store_roundtrip`：写入→读取→清空→miss。
-5. `scan_pipeline_end_to_end`：临时库 200 张 → 扫描 → 缩略图命中率 / 目录库体积上界。
+### N11 🔵 工具链版本未钉死
 
----
+- CI 用 `pnpm/action-setup@v4 version: 9`、`node-version: 20`；本地实际 pnpm 10 / Node 24（`pnpm-lock.yaml` 为 `lockfileVersion 9.0`，两边都能读）。
+- `package.json` 没有 `packageManager` 字段，也没有 `engines`，所以「本地能装、CI 装不上」这类问题只能靠运气避开。
+- 建议：加 `"packageManager": "pnpm@10.x"` 并把 CI 改成 `corepack enable`。
 
-## 8. 发布前检查清单（`deploy-checklist`）
+### N12 🔵 CI 依赖 `HF_TOKEN` 才下载模型，失败被作业级开关吞掉
 
-**目标版本：0.0.5（尚未满足，暂不发布）**
-
-### Pre-Deploy
-- [ ] 全部测试绿（当前 3 个既有失败，需先清零或明确豁免）
-- [ ] FTS5 搜索已实现并做过 LIKE↔FTS 等价校验
-- [ ] 迁移 28/29 在**旧库副本**上实测（含最小夹具）
-- [ ] `cargo clippy` 基线下降并有记录
-- [ ] 真库冒烟：滚动 / 翻页 / 全库扫描 / 删缓存 / 全库移动
-- [ ] crash.log 无新增条目
-- [ ] 0.0.4 的 MSI 与绿色包保留作为回滚点
-
-### Deploy
-- [ ] 打 MSI + 绿色包，校验 `models/` 6 个、`ort/onnxruntime.dll`、`ffmpeg/`
-- [ ] 版本号与 `tauri.conf.json` / `package.json` 一致
-- [ ] 更新页两个通道各点一次：实验通道只显示本仓库版本、按钮不重复
-
-### Post-Deploy
-- [ ] 记录首屏/翻页/扫描实测数据到 `PERFORMANCE.md`
-- [ ] Release 说明按已实现功能重写（不上游功能、Windows-only 标注）
-
-### 回滚触发
-- 启动后 5 分钟内出现 crash.log 记录
-- 目录库启动后体积未下降（迁移失败）
-- 翻页/滚动出现秒级卡顿（回归 H1）
+- 证据：`ci-tests.yml:73-77` `Download AI models` 用 `secrets.HF_TOKEN`；若 secret 缺失该步失败，但由于 N1 的作业级开关，运行仍显示绿色，后续测试跑在「无模型」状态。
+- 建议：把模型下载改为「缓存命中则跳过，未命中且无 token 则显式 skip 并标注」，避免静默降级。
 
 ---
 
-## 9. 结论（`code-review` 判定）
+## 6. 本次清理清单（合并报告后执行）
 
-**Verdict：Request Changes（暂不建议发布）**
+### 6.1 已合并并删除的分轮报告
 
-- 已修复并实测：H1/H2/H3/H4/H5/H7/H8/H9 + C2/C3（共 11 项，均有实测数字）。
-- 阻断发布：H6（搜索未优化）、M5（3 个失败测试）、C1（panic 兜底未做）。
-- 值得肯定：无硬编码密钥、前端无 XSS 注入面、477 个测试、崩溃诊断链路建立、性能修复全部有前后对照数据。
+| 文件 | 处置 | 恢复方式 |
+|---|---|---|
+| `AUDIT_REPORT_2.md` | 内容并入本报告后 `git rm` | `git show 521dd24b:AUDIT_REPORT_2.md` |
+| `AUDIT_REPORT_3.md` | 同上 | `git show 521dd24b:AUDIT_REPORT_3.md` |
+| `AUDIT_REPORT_4.md` | 同上 | `git show 521dd24b:AUDIT_REPORT_4.md` |
+| `AUDIT_REPORT.md`（第一轮） | 被本文件整体取代（原文要点全部保留在 §3） | `git show 521dd24b:AUDIT_REPORT.md` |
+
+### 6.2 删除的无用文件（已被 git 忽略，删除不影响版本库）
+
+| 路径 | 原因 |
+|---|---|
+| `%SystemDrive%` 目录树 | 变量未展开产生的空目录 |
+| `scripts/__pycache__/` | Python 字节码缓存 |
+| `src-vite/tsc.log` | 一次性检查输出 |
+| `.tools/*.log`（23 个） | 本地临时日志 |
+| `.verify/*.log`（9 个） | 审计临时日志；**脚本与 eval json 保留**，文档里的复现命令仍然可用 |
+
+### 6.3 明确保留（不是「无用文件」）
+
+| 路径 | 规模 | 保留理由 |
+|---|---|---|
+| `src-tauri/target/` | 41 GB | 编译缓存，删除后需全量重编（含 LibRaw/libheif/libde265 子模块） |
+| `dist/` | 0.7 GB | 0.0.4 便携包，发布清单里的回滚点 |
+| `src-vite/node_modules/` | 327 MB | 依赖树 |
+| `src-tauri/resources/` | 387 MB | 模型 / ffmpeg 侧车，构建与打包需要 |
+| `.verify/*.py`、`.verify/*.json` | 0.2 MB | `PERFORMANCE_SCAN_FIX.md`、`FACE_ACCURACY.md` 引用的复现脚本与评测结果 |
+| `docs/`、`i18n/`、`contrib/` | 8.1 MB | `README.md` 直接引用（语言切换、截图、AUR 说明） |
+
+---
+
+## 7. 复现命令（全部在本报告中使用过）
+
+```powershell
+# Rust 基线
+. .tools\pcargo.ps1
+cargo clippy --all-targets -- -D warnings
+cargo test --bin Lap -- --test-threads=1
+python scripts/count_unwraps.py --check
+
+# 依赖与供应链
+cargo audit
+cargo tree -d
+cargo update --dry-run
+
+# lint 全量（口径：JSON 逐诊断；short 口径为 2,517 条主消息）
+cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery
+
+# 前端
+cd src-vite
+pnpm run typecheck
+pnpm run test:component
+pnpm audit --prod
+pnpm outdated
+
+# 前端测试接线（本轮用于发现 41 个未接线文件）
+$files = Get-ChildItem tests -File -Include *.test.mjs,*.test.ts |
+  Where-Object { $_.Name -notmatch 'browser' } | ForEach-Object { 'tests/' + $_.Name }
+node --experimental-vm-modules --test @files
+
+# i18n 键集合对比（本轮用于发现 N3）
+cd src-vite
+node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(const[k,v]of Object.entries(o)){const q=p?p+'.'+k:k;v&&typeof v==='object'&&!Array.isArray(v)?flat(v,q,r):r[q]=1}return r};const en=flat(JSON.parse(fs.readFileSync(d+'/en.json','utf8')));for(const f of fs.readdirSync(d).filter(f=>f.endsWith('.json')&&f!=='en.json')){const t=flat(JSON.parse(fs.readFileSync(d+'/'+f,'utf8')));const miss=Object.keys(en).filter(k=>!(k in t));if(miss.length)console.log(f,'missing',miss.length)}"
+```
+
+---
+
+## 8. 结论与建议优先级
+
+**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 476/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+
+但「CI 绿」目前不能作为证据，因为作业级 `continue-on-error` 把门禁变成了摆设（N1）。在修复 N1 之前，其余测试类结论都只能算「本地实测通过」。
+
+建议动作（按收益/成本比排序）：
+
+| 优先级 | 项 | 动作 | 成本 |
+|---|---|---|---|
+| P0 | N1 | 删掉 `ci-tests.yml:26` 的作业级 `continue-on-error`，确认 5 个门禁步骤真正阻断 | 1 行 |
+| P1 | N3 | 为 i18n 加「键集合一致性」单测，并补齐 `zh-CN`/`zh-TW` 缺的 3 个键 | 小 |
+| P1 | N2 | 把 41 个未接线测试分批接进 `test:*` + CI；先修 5 个跑不起来的（ESM 扩展名、import 剥离） | 中 |
+| P2 | N4/N5/N6 | 加 CSP；删除未使用的 `fs`/`shell`/`process` 权限；收窄 asset scope | 中 |
+| P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
+| P2 | R7 | 把 cast 危险三类 452 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
+| P3 | N7 | 上游通道加显式风险提示，或实验版禁用上游安装分支 | 小 |
+| P3 | N11/N12 | 钉死 `packageManager`/`engines`；模型下载步骤显式 skip 而不是静默失败 | 小 |
+| P3 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |
+| 持续 | R1 | `t_sqlite.rs` 按「只读查询」分批拆分（下一刀：`get_page`/`query_files`） | 大 |
+| 持续 | R3 | FFI fuzz 目标 + 真实 heif/libraw 语料 | 大 |
+| 跟踪 | R4/R5 | `windows-sys` 代际分裂、`little_exif → quick-xml` 上游公告 | 等上游 |
+
+---
+
+## 附录：与旧报告的对应关系
+
+| 旧编号 | 本报告位置 |
+|---|---|
+| C1–C3、H1–H9、M1–M8、L1–L3 | §3.1–§3.6（全部按主题重排） |
+| N1–N7（第二轮） | §3.3（N1/N1-2/N2/N3/N7 → ✅）、§4 R10（N5）、§3.1（N6/L2） |
+| F0–F6（第三轮） | §3.2（F0）、§3.4（F1/F2/F7）、§3.1（F4）、§3.2（F3）、§3.6（F6） |
+| F1–F8、G1–G7（第四轮） | §3.4（F1/F5/F6/F7/F8）、§4 R7（cast）、§3.2（G1–G3、G6）、§3.1（G4/G5）、§3.3（N5）、§3.7（G7） |
+| 第四轮 §8.1–§8.10（收尾轮） | §3.1（C1/L2）、§3.3（N7）、§3.2（M1）、§3.4（M2）、§4 R3（M3）、§4 R1（M6）、§4 R2（M8）、§3.6（F2） |
