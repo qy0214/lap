@@ -206,7 +206,7 @@
 
 <script setup lang="ts">
 import { loadNativeJxl, loadBrowserImage } from '@/common/nativeJxl';
-import { ref, shallowRef, triggerRef, watch, onMounted, onBeforeUnmount, computed, nextTick } from 'vue';
+import { ref, shallowRef, triggerRef, watch, onMounted, onBeforeUnmount, computed, nextTick, type CSSProperties } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { useUIStore } from '@/stores/uiStore';
 import { config, libConfig } from '@/common/config';
@@ -411,12 +411,12 @@ let wheelThreshold = 10;
 const gestureType = ref<'none' | 'zoom' | 'nav'>('none');
 let horizontalDeltaAccumulator = 0;
 let verticalDeltaAccumulator = 0;
-let gestureResetTimeout: NodeJS.Timeout | null = null;
+let gestureResetTimeout: ReturnType<typeof setTimeout> | null = null;
 let hasNavigatedThisGesture = false;
 let lastDeltaX = 0;
 
 const isWheelZooming = ref(false);
-let wheelZoomTimeout: NodeJS.Timeout | null = null;
+let wheelZoomTimeout: ReturnType<typeof setTimeout> | null = null;
 
 // Touchpad detection - sticky once detected
 let isTouchpadDevice = false;
@@ -457,7 +457,7 @@ const transitionName = computed(() => {
   return '';
 });
 
-const getImageStyle = (index: number) => ({
+const getImageStyle = (index: number): CSSProperties => ({
   position: 'absolute',
   // RAW placeholders and full previews can have different intrinsic sizes.
   // Use the same layout box as the centering, zoom and rotation calculations.
@@ -480,7 +480,7 @@ const isLoading = ref(false);
 const loadError = ref(false);
 const cloudLoadError = ref(false);
 const offlinePreview = ref(false);
-let loadingTimeout: NodeJS.Timeout | null = null;
+let loadingTimeout: ReturnType<typeof setTimeout> | null = null;
 
 // Show the RAW spinner only after loading has persisted for a moment, so fast
 // loads don't flash it. Resets immediately when loading finishes.
@@ -683,7 +683,7 @@ watch(() => [scale.value[activeImage.value], rawSource.value, rawRequestPending.
 
 let resizeObserver: ResizeObserver | null = null;
 const suppressViewportEmit = ref(false);
-let warmImageTimeout: NodeJS.Timeout | null = null;
+let warmImageTimeout: ReturnType<typeof setTimeout> | null = null;
 let warmImageIdleId: number | null = null;
 const resolvedThumbnailSrc = ref('');
 const resolvedThumbnailFileId = ref(0);
@@ -779,7 +779,7 @@ const adjustmentStyle = computed(() => (src: string) => {
   
   if (uiStore.activeAdjustments.filePath === props.filePath) {
      const adj = uiStore.activeAdjustments;
-     const parts = [];
+     const parts: string[] = [];
      if (adj.brightness !== 0) parts.push(`brightness(${100 + adj.brightness}%)`);
      if (adj.contrast !== 0) parts.push(`contrast(${100 + adj.contrast}%)`);
      if (adj.saturation !== 100) parts.push(`saturate(${adj.saturation}%)`);
@@ -794,7 +794,7 @@ const adjustmentStyle = computed(() => (src: string) => {
   return '';
 });
 
-function loadImageResource(filePath?: string) {
+function loadImageResource(filePath?: string): Promise<LoadedImage> {
   if (!filePath) {
     return Promise.reject(new Error('Missing file path'));
   }
@@ -1747,7 +1747,7 @@ watch(containerSize, (size) => {
 }, { flush: 'sync' });
 
 // Image loading retains its existing deferred layout update.
-let debounceTimeout: NodeJS.Timeout | null = null;
+let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
 watch(() => imageSize.value, () => {
   if (debounceTimeout) clearTimeout(debounceTimeout);
   debounceTimeout = setTimeout(() => {

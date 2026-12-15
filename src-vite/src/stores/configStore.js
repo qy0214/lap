@@ -8,9 +8,15 @@ let pendingUserLanguageRequest = 0;
 import { SIDEBAR, MAP_MARKER_SIZES } from '@/common/constants';
 import { defaultFileInfoFields } from '@/common/fileInfoFields';
 
+/** @typedef {{ defaultId: string | null, apps: Array<{ id: string, name: string, path: string }> }} ExternalAppGroup */
+
 export const useConfigStore = defineStore('configStore', {
   state: () => ({
     main: {
+      // Typed as the Sidebar union: `SIDEBAR.ALBUM` is a literal `1`, and an
+      // unannotated default would make every `sidebarIndex === SIDEBAR.X`
+      // comparison in the SFCs a "no overlap" error.
+      /** @type {import('@/common/constants').Sidebar} */
       sidebarIndex: SIDEBAR.ALBUM, // toolbar index
       maxLibraryCount: 20,        // max library count
       maxCollectionCount: 100,    // max collection count
@@ -162,6 +168,7 @@ export const useConfigStore = defineStore('configStore', {
       customThemes: {},           // per-theme color overrides keyed by built-in theme id
       scale: 1,                   // root font-size scale
       showToolTip: true,          // show button tooltip
+      /** @type {import('@/common/statusBarFields').StatusBarField[] | null} */
       statusBarFields: null,
       showStatusBar: true,        // show status bar
       autoCheckUpdates: true,      // automatically check for updates
@@ -218,6 +225,7 @@ export const useConfigStore = defineStore('configStore', {
       autoPlayVideo: true,       // auto play video
       loopVideo: false,          // loop video (only effective when autoPlayVideo is off)
       // showComment: false,        // show comment
+      /** @type {{ image: ExternalAppGroup, video: ExternalAppGroup }} */
       externalApps: {
         image: { defaultId: null, apps: [] },
         video: { defaultId: null, apps: [] },

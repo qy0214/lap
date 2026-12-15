@@ -25,8 +25,10 @@ export const createEmptyLibraryCounts = () => ({
 
 export const useLibraryStore = defineStore('libraryStore', {
   state: () => ({
-    // Current library ID (for saving)
-    _libraryId: null,
+    // Current library ID (for saving). The backend id is a string; the empty
+    // string is the "not loaded yet" value and is falsy wherever callers test it.
+    /** @type {string} */
+    _libraryId: '',
     _initialized: false,
 
 
@@ -34,7 +36,7 @@ export const useLibraryStore = defineStore('libraryStore', {
     /** @type {'main' | 'collection'} */
     activePane: 'main',
 
-    /** @type {{ item: 'all-files' | 'favorites' | 'ratings' | 'culling' | 'subjects' | 'on-this-day' | 'recently-added', smartId: string | null, ratingsExpanded: boolean, cullingExpanded: boolean, subjectsExpanded: boolean, subjectCounts: Record<string, number>, counts: { all: number, favorite: number, today: number, recentlyAdded: number, rated: number, unrated: number, ratings: Record<number, number>, culling: Record<string, number> } }} */
+    /** @type {{ item: 'all-files' | 'favorites' | 'ratings' | 'culling' | 'subjects' | 'on-this-day' | 'recently-added', smartId: string | null, ratingsExpanded: boolean, cullingExpanded: boolean, subjectsExpanded: boolean, activateTick: number, subjectCounts: Record<string, number>, counts: { all: number, favorite: number, today: number, recentlyAdded: number, rated: number, unrated: number, ratings: Record<number, number>, culling: Record<string, number> } }} */
     library: {
       item: LIB_ITEM.ALL,
       smartId: null,
@@ -182,7 +184,7 @@ export const useLibraryStore = defineStore('libraryStore', {
         // Get current library ID
         const appConfig = await getAppConfig();
         if (appConfig) {
-          this._libraryId = appConfig.current_library_id;
+          this._libraryId = String(appConfig.current_library_id ?? '');
           setThumbLibraryId(appConfig.current_library_id);
         }
 

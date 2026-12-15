@@ -22,9 +22,11 @@
     </transition>
 
     <!-- title bar -->
+    <!-- Fullscreen lives in ImageViewer now; uiStore has no `isFullScreen`, so
+         the old guard was always true. -->
     <div
-      v-if="!showWelcomeContent || (!config.leftPanel.show && !uiStore.isFullScreen)"
-      :style="{ paddingLeft: isMac && !config.leftPanel.show && !uiStore.isFullScreen ? '72px' : undefined }"
+      v-if="!showWelcomeContent || !config.leftPanel.show"
+      :style="{ paddingLeft: isMac && !config.leftPanel.show ? '72px' : undefined }"
       class="absolute top-0 left-0 right-0 px-2 h-12 flex flex-row flex-nowrap items-center justify-between bg-base-300 z-30 overflow-hidden"
       data-tauri-drag-region
     >
@@ -738,7 +740,6 @@
   <div class="hidden">
     <ContextMenu
       ref="moreActionMenuRef"
-      :iconMenu="null"
       :menuItems="moreActionMenuItems"
     >
       <template #trigger><span></span></template>
@@ -1606,7 +1607,7 @@ function getCurrentViewLayoutKey(viewMode = config.settings.grid.viewMode): stri
   return [
     viewMode,
     config.settings.grid.style,
-    config.settings.grid.size,
+    config.settings.grid.sizePosition,
     config.settings.grid.spacing,
     Number(config.settings.scale || 1),
     effectiveGroupBy.value,
@@ -3791,6 +3792,8 @@ async function clearContentInternalDrag(event?: PointerEvent) {
         size: file.size,
       }));
     }
+    // Hoist into a const so the async closure below keeps the non-null narrowing.
+    const transferFiles = files ?? [];
 
     const collectionId = target.dataset.collectionDropId;
     const collectionDropNew = target.dataset.collectionDropNew === 'true';
@@ -3832,8 +3835,8 @@ async function clearContentInternalDrag(event?: PointerEvent) {
 
     await withFileTransferAction(async () => {
       // Collection drops only change the catalog; filesystem drops need every original.
-      if (!await requireOriginalFiles(files)) return;
-      if (!await confirmLargeBatch(files.length)) return;
+      if (!await requireOriginalFiles(transferFiles)) return;
+      if (!await confirmLargeBatch(transferFiles.length)) return;
 
       const destPath = String(target.dataset.fileDropPath || '');
       const albumId = Number(target.dataset.fileDropAlbumId || 0);
@@ -3846,8 +3849,8 @@ async function clearContentInternalDrag(event?: PointerEvent) {
         const affectedAlbumIds = new Set<number>([albumId]);
         const affectedFolderPaths = new Set<string>([destPath]);
         const movedFiles: Array<{ id: number; path: string }> = [];
-        await withFileTransferProgress(copy, destPath, files.length, advance => withFileTransferBatch(async (batchId: number) => {
-          for (const file of files) {
+        await withFileTransferProgress(copy, destPath, transferFiles.length, advance => withFileTransferBatch(async (batchId: number) => {
+          for (const file of transferFiles) {
             try {
               if (!copy && file.folder_id === selected.id) continue;
               const conflict = await resolveConflictPolicy(
@@ -3855,7 +3858,7 @@ async function clearContentInternalDrag(event?: PointerEvent) {
                 getFolderName(file.file_path),
                 destPath,
                 applyAllPolicy,
-                files.length > 1,
+                transferFiles.length > 1,
                 !copy,
               );
               if (conflict.applyAll) applyAllPolicy = conflict.policy;
@@ -3893,7 +3896,7 @@ async function clearContentInternalDrag(event?: PointerEvent) {
             try {
               await reconcileDraggedFileMoves(
                 movedFiles,
-                files,
+                transferFiles,
                 { path: destPath, folderId: Number(selected.id), albumId },
                 currentContentRequestId,
                 dragViewRequestId !== currentContentRequestId,
@@ -3914,9 +3917,9 @@ async function clearContentInternalDrag(event?: PointerEvent) {
         }
         if (transferFailureCount > 0) {
           toast.error(t(copy ? 'msgbox.copy_to_folder.error' : 'msgbox.move_to_folder.error', {
-            source: files.length === 1
-              ? getFolderName(files[0].file_path)
-              : t('toolbar.filter.select_count', { count: files.length.toLocaleString() }),
+            source: transferFiles.length === 1
+              ? getFolderName(transferFiles[0].file_path)
+              : t('toolbar.filter.select_count', { count: transferFiles.length.toLocaleString() }),
             dest: getFolderName(destPath) || destPath,
           }));
         }
@@ -4203,7 +4206,7 @@ watch(contentReady, async (ready) => {
   await refreshRequestedSidebarCount();
 });
 
-function updateCount(owner: any, itemId: string | number, count: number) {
+function updateCount(owner: any, itemId: string | number | undefined, count: number) {
   owner.counts = {
     ...(owner.counts || {}),
     [String(itemId)]: Math.max(0, Number(count || 0)),

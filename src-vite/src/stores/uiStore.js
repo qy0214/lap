@@ -1,17 +1,28 @@
 
 import { defineStore } from 'pinia';
 
+// A sidebar count request: which panel asked, plus the identifiers of the item
+// being counted. Every field is optional because the payload depends on
+// `source`; the consumer narrows on `source` before reading them.
+/**
+ * @typedef {{ source: string, item?: 'all-files' | 'favorites' | 'ratings' | 'culling' | 'subjects' | 'on-this-day' | 'recently-added', rating?: number, cullingItem?: string, smartId?: string | number, id?: number, path?: string, text?: string }} CountUpdateRequest
+ */
+
 export const useUIStore = defineStore('ui', {
   state: () => ({
     activePane: 'content',
     startupReady: false,
+    /** @type {string[]} */
     inputStack: [],
+    /** @type {Record<string, number>} */
     fileVersions: {},
     // A count is written only in response to an explicit sidebar item activation.
     // Content consumes this after its matching query has completed.
+    /** @type {CountUpdateRequest | null} */
     countUpdateRequest: null,
     countUpdateTick: 0,
     mapActive: false,
+    /** @type {{ filePath: string | null, brightness: number, contrast: number, saturation: number, hue: number, blur: number, filter: string | null, resize: { width: number, height: number } | null }} */
     activeAdjustments: {
       filePath: null,
       brightness: 0,
@@ -52,6 +63,7 @@ export const useUIStore = defineStore('ui', {
     }
   },
   actions: {
+    /** @param {CountUpdateRequest} request */
     requestCountUpdate(request) {
       this.countUpdateRequest = request;
       this.countUpdateTick++;

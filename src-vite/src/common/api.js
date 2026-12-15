@@ -1202,6 +1202,14 @@ export async function withFileTransferBatch(action) {
 }
 
 // move a file
+/**
+ * @param {number} fileId
+ * @param {string} filePath
+ * @param {number} newFolderId
+ * @param {string} newFolderPath
+ * @param {string} [conflictPolicy]
+ * @param {number | null} [batchId]
+ */
 export async function moveFile(fileId, filePath, newFolderId, newFolderPath, conflictPolicy = 'keep_both', batchId = null) {
   try {
     const result = await invoke('move_file', { fileId, filePath, newFolderId, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
@@ -1224,6 +1232,12 @@ export async function moveFileOutsideLibrary(fileId, filePath, newFolderPath, co
 }
 
 // copy a file
+/**
+ * @param {string} filePath
+ * @param {string} newFolderPath
+ * @param {string} [conflictPolicy]
+ * @param {number | null} [batchId]
+ */
 export async function copyFile(filePath, newFolderPath, conflictPolicy = 'keep_both', batchId = null) {
   try {
     const result = await invoke('copy_file', { filePath, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
@@ -2116,6 +2130,9 @@ export async function dedupGetGroupItems(groupId) {
 }
 
 // Delete explicitly selected duplicates or every removable duplicate.
+/**
+ * @param {{ groupIds?: number[] | null, fileIds?: number[] | null, similarGroupId?: number | null, deleteAll?: boolean, permanently?: boolean, preview?: boolean, planToken?: string | null }} [options]
+ */
 export async function dedupDelete({
   groupIds = null,
   fileIds = null,

@@ -16,12 +16,14 @@
     <!-- Main Content -->
     <div class="flex-1 flex overflow-hidden">
 
-      <div v-if="!uiStore.isFullScreen" class="relative z-10 flex shrink-0 transition-transform duration-200 ease-in-out motion-reduce:transition-none"
+      <!-- Fullscreen is local to ImageViewer now (uiStore dropped the flag), so
+           the sidebar is no longer hidden by it; the guards were dead reads. -->
+      <div class="relative z-10 flex shrink-0 transition-transform duration-200 ease-in-out motion-reduce:transition-none"
         :class="{ 'overflow-hidden': !sidebarVisualVisible }" :inert="!showPanel"
         :style="{ width: sidebarLayoutVisible ? `calc(${leftPanelLayoutExpanded ? leftPanelWidth : sidebarRailWidth} + ${sidebarInset})` : '0px', transform: sidebarVisualVisible ? 'translateX(0)' : `translateX(calc(-100% - ${sidebarInset}))` }">
       <!-- left pane -->
       <div
-        v-if="!uiStore.isFullScreen && sidebarMounted"
+        v-if="sidebarMounted"
         ref="leftPanelRootRef"
         tabindex="-1"
         :class="[
@@ -157,7 +159,7 @@
       </div>
 
       <!-- splitter -->
-      <div v-if="!uiStore.isFullScreen && sidebarLayoutVisible"
+      <div v-if="sidebarLayoutVisible"
         class="w-1 shrink-0"
         :class="{
           'cursor-col-resize splitter-indicator splitter-vertical': leftPanelLayoutExpanded,
@@ -178,12 +180,12 @@
           <h2 class="text-lg font-medium">{{ $t('library.database_corrupted') }}</h2>
           <p class="text-sm text-base-content/50">{{ $t('library.database_corrupted_hint') }}</p>
         </div>
-        <TButton v-if="databaseCorrupted && !showPanel && !uiStore.isFullScreen"
+        <TButton v-if="databaseCorrupted && !showPanel"
           class="absolute top-2 z-10" :class="isMac ? 'left-[72px]' : 'left-2'"
           :icon="IconLeftPaneOn" :tooltip="$t('sidebar.show_sidebar')" :shortcut="sidebarShortcut"
           @click="toggleSidebar" />
         <Content v-else-if="databaseCorrupted === false" ref="contentRef" :key="libraryVersion" :titlebar="activeSidebarButton.text" :libraryEmpty="libraryEmpty" @startup-ready="finishStartup">
-          <template v-if="!showPanel && !uiStore.isFullScreen" #title-leading>
+          <template v-if="!showPanel" #title-leading>
             <TButton :icon="IconLeftPaneOn" :tooltip="$t('sidebar.show_sidebar')" :shortcut="sidebarShortcut"
               @click="toggleSidebar" />
             <IconSeparator class="-ml-2 -mr-1 size-6 shrink-0 text-base-content/15" aria-hidden="true" />
