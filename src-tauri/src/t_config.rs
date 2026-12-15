@@ -788,46 +788,68 @@ pub fn edit_library(id: &str, new_name: &str) -> Result<(), String> {
 
 /// Remove a library (also deletes the database file)
 pub fn remove_library(id: &str) -> Result<(), String> {
-    update_app_config(|config| {
-        // Cannot remove the only remaining library
-        if config.libraries.len() <= 1 {
-            return Err("Cannot remove the last library".to_string());
-        }
+    let config = load_app_config()?;
+    // Cannot remove the only remaining library
+    if config.libraries.len() <= 1 {
+        return Err("Cannot remove the last library".to_string());
+    }
+    if !config.libraries.iter().any(|library| library.id == id) {
+        return Err("Library not found".to_string());
+    }
 
-        // Find and remove the library
-        let original_len = config.libraries.len();
-        config.libraries.retain(|l| l.id != id);
-
-        if config.libraries.len() == original_len {
-            return Err("Library not found".to_string());
-        }
-
-        // If removing current library, switch to first available
-        if config.current_library_id == id {
-            config.current_library_id = config.libraries[0].id.clone();
-        }
-
-        Ok(())
-    })?;
-
-    // Delete the database file and SQLite WAL/SHM companion files
-    let db_path = t_storage::get_library_db_path(id)?;
-    let db = std::path::Path::new(&db_path);
+    // Unlink the catalog before dropping it from the config: when a handle is
+    // still open (a Windows sharing violation) the caller gets an error and the
+    // library stays listed, instead of reporting a removal that in fact left
+    // the database file on disk.
+    let db_path = t_storage::get_library_db_path_from_config(&config, id)?;
+    let db = Path::new(&db_path);
     for path in [
         db.to_path_buf(),
         db.with_extension("db-wal"),
         db.with_extension("db-shm"),
     ] {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-        }
+        remove_file_with_retry(&path)?;
     }
+
+    update_app_config(|config| {
+        config.libraries.retain(|library| library.id != id);
+        // If removing current library, switch to first available
+        if config.current_library_id == id
+            && let Some(first) = config.libraries.first()
+        {
+            config.current_library_id = first.id.clone();
+        }
+        Ok(())
+    })?;
 
     for warning in crate::t_cache_storage::remove_library_cache(id) {
         eprintln!("Library {id} cache cleanup failed: {warning}");
     }
 
     Ok(())
+}
+
+/// Unlink one catalog file, retrying briefly: Windows keeps reporting a sharing
+/// violation for a moment after the last handle to the file closes.
+fn remove_file_with_retry(path: &Path) -> Result<(), String> {
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 3 {
+                    thread::sleep(Duration::from_millis(50 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Failed to delete the library database '{}': {}",
+        path.display(),
+        last_error.map(|error| error.to_string()).unwrap_or_default()
+    ))
 }
 
 /// Switch to a different library
