@@ -18,7 +18,7 @@
 
 ---
 
-## 1. 基线快照（2026-12-16，上游同步后 HEAD `781dfe31`）
+## 1. 基线快照（2026-12-16，第五轮后 HEAD `8a3d24a1`）
 
 > `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。修复轮（`7472030d`→`030efa20`）动了 `.rs`（`t_utils::authorize_directory_scope`）、`tauri.conf.json`、capabilities、CI 与依赖，因此 Rust 三套门禁与前端五套在该 HEAD 上重跑，结果见下表与下方命令块。
 >
@@ -117,6 +117,54 @@ pnpm audit --prod                                            → No known vulner
 
 ---
 
+## 1c. 第五轮：运行时行为审计（2026-12-16）
+
+前四轮与 §1b 的取证集中在「静态面」（依赖、权限、SQL 拼接、i18n、门禁接线）。本轮换轴，只查**运行时行为**：并发写入、迁移原子性、静默失败、破坏性操作的守卫覆盖面。方法是读连接工厂/迁移执行器/写回路径的**调用点**并逐个核对语义，凡是能用「代码里没有这个调用」证伪的假设都写进 §1c.5。
+
+### 1c.1 并发与持久化：三个假设全部证伪（已验证安全）
+
+| 担忧 | 取证 | 结论 |
+|---|---|---|
+| 多写入者撞 `SQLITE_BUSY` | 四个连接工厂（`t_sqlite::setup_conn`、`t_storage:153`、`t_thumb_store:80`、`metadata/writeback:653`）**都**显式设了 `busy_timeout`（5 s，写回 1 s）；`PRAGMA journal_mode=WAL` + `synchronous=NORMAL` + `foreign_keys=ON` 在 `setup_conn` 里成组设置 | 不会立刻抛 locked，等待有上限 |
+| 迁移中途失败会留半成品库 | `check_and_migrate`（`t_migration.rs:442`）每条迁移都在 `tx` 内执行，`user_version` 与 DDL 在**同一事务**里 `pragma_update`（717/726/734/753/764/777/802 行）；测试断言迁移后 `user_version=31` | 迁移是全或无 |
+| 连接池会漏连接/涨爆 | `CONN_POOL: Mutex<Vec<(String, Connection)>>`（10310），只在路径匹配时复用、库切换时 `clear_conn_pool` 清空，`PooledConn` 在 Drop 归还 | 池**无高水位上限**（按峰值并发增长），当前并发受 worker 数约束，记为观察项而非缺陷 |
+
+### 1c.2 破坏性操作的守卫：两条闸门，覆盖面已核对
+
+- 目录级：`t_utils::authorize_directory_scope` 5 个调用点（`t_cmds.rs:688/898/918`、`t_utils.rs:1263/1291`），负责"把某个目录纳入相册范围"这一类操作。
+- 文件级：`t_utils::validate_destructive_target`（`t_utils.rs:781`）9 个调用点，覆盖删除（`t_cmds.rs:2123`）、移动/改名（2199–2200、2349–2350）、元数据写回（4064）、相册删除（1090）、批量路径（3563/3566）。
+- 结论：destructive 命令都能追到其中一条闸门，没有"裸删"路径。
+
+### 1c.3 新发现（3 项，全部低危）：静默失败
+
+| 编号 | 位置 | 现象 | 后果 |
+|---|---|---|---|
+| V1 🟡 | `t_sqlite.rs:4784` | `clear_metadata_pending` 的 `UPDATE ... SET metadata_pending = 0` 结果被 `let _ =` 丢弃 | 若该行更新失败，文件永远停在 pending，每次扫描/启动都会重做一次 XMP 合并（性能，非数据损坏） |
+| V2 🟢 | `t_sqlite.rs:9590`、`9955` | 人物头像缓存 `UPDATE persons SET thumbnail` 被 `let _ =` 丢弃 | 头像缓存不更新，下次重新生成；自愈 |
+| V3 🟢 | `t_thumb_store.rs:208-212` | 缩略图 `DELETE` 被 `let _ =` 包裹，外层 `with_shard` 的 Result 也丢弃 | 删除失败会留旧缩略图；缓存按 mtime/哈希校验，不影响显示正确性 |
+
+三处都是「缓存/标志位」而非用户数据，属于**可观测性缺口**而不是正确性缺陷：失败时既无日志也无返回值，出问题时无法从日志判断。计划见 §9 T1。
+
+### 1c.4 元数据写回：补偿事务成立，崩溃窗口仍在
+
+- `apply_setting`（`metadata/writeback.rs:476-486`）：先 `UPDATE axmp_sync_control`，再 `persist(enabled)` 落配置文件，`commit` 失败则 `persist(previous)` 回滚配置 —— **补偿事务**，避免"库说关、配置说开"。
+- 残留窗口：进程在 `persist(enabled)` 与 `tx.commit()` 之间被杀，配置为开、库内为关；下次 worker 访问时按"非活动库沿用全局偏好"自愈（注释 470 行），影响是一次不同步，不是丢数据。
+- `copy_metadata_to_output`（`t_image.rs:1026-1059`）写的是**编辑导出副本**且先做了源文件备份（1006-1015），直写目标文件不构成原图风险；`catch_unwind` 仍包着 `little_exif` 的解析。
+
+### 1c.5 本轮否证的假设（写下来避免下轮重复查）
+
+1. **位置字段缺索引会导致慢查询** —— 否证：`e_city/e_state/e_country/e_country_code` 只出现在 SELECT 列表与 `UPDATE ... SET`，**没有出现在任何 WHERE**（全库 grep 确认），不参与过滤，不需要索引。
+2. **构建产物带 sourcemap 泄露源码** —— 否证：`vite.config` 里 `build.sourcemap: false`，`dist/**/*.map` 数量为 0。
+3. **RAW 预览缓存写入非原子会留半截文件** —— 否证：`write_raw_preview_disk`（`t_image.rs:2052-2059`）是 temp + rename，且末尾 `remove_file(temp)` 兜底；即使失败也只是缓存未命中。
+
+### 1c.6 本轮未发现
+
+- **0 个阻断项、0 个高危项**。
+- 新增 **3 项低危**（V1–V3，均为静默失败），已并入 §9 阶段 1。
+- 静态度量与门禁数字见 §1 表格（本轮复跑结论：clippy 0、`cargo test` 492/0、unwrap 166、cast 锁 121/58/72、前端 `test:all` 555/0）。
+
+---
+
 ## 2. 四轮审计时间线
 
 | 轮次 | HEAD | 方法学增量 | 结论 | 该轮新增问题数 |
@@ -129,8 +177,9 @@ pnpm audit --prod                                            → No known vulner
 | **本次复核** | `521dd24b` | 四轮合并 + 全项目文件复查（含此前未覆盖的 CI/权限/i18n/测试接线） | 阻断项 0；新增 12 项非阻断缺陷 | **N1–N12（见 §5）** |
 | **本次复核（续）** | `ff3be38d` | 和解 N2 遗留的 13 个测试文件，并在该 HEAD 上重跑前端四套门禁 | 阻断项 0；N1/N2/N3 全部闭环 | —（未新增；1 处产品小修：`fileMenu.ts`） |
 | **N4–N12 修复轮** | `030efa20` | 逐项取证后按「配置/CI/文档」三类落刀（`7472030d` 安全面、`5c4d98e8` 更新通道、`030efa20` CI） | 阻断项 0；N4–N7/N9/N11/N12 全部闭环 | — |
+| **第五轮** | `8a3d24a1` | 换轴：只看运行时行为 —— 并发写入（4 个连接工厂）、迁移原子性、静默失败、破坏性守卫覆盖面；并主动否证 3 个假设 | 阻断项 0、高危 0；新增 3 项低危 | **V1–V3（见 §1c）** |
 
-四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。
+四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。第五轮（§1c）**未新增阻断项**，新增 3 项低危静默失败（V1–V3）。
 
 ---
 
@@ -479,7 +528,9 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ## 8. 结论与建议优先级
 
-**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 490/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 492/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+
+第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 3 项低危「静默失败」（V1–V3），不改变可发布判定。修复与优化路线见 **§9**。
 
 本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（合并后 60 文件 / 555 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。上游同步轮（`f6875ce0..781dfe31`）再按 §1b 复审一遍新增面：门禁因新测试文件漏接而复发的 N2、上游过期的布局断言、CRLF 引发的假失败全部修掉后才判定可发布。
 
@@ -487,6 +538,8 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 优先级 | 项 | 动作 | 成本 |
 |---|---|---|---|
+| P1 | V1–V3（五轮） | 4 处静默失败加 `log::warn!`（不改变语义），`metadata_pending` 失败后只重试一次 —— §9 T1/T2 | 小 |
+| P1 | §1c.1 观察 | 连接池加高水位告警；迁移 31 的 FTS 重建改后台执行 + 进度事件 —— §9 T3/T4 | 中 |
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
 | ✅ 已完成 | N2 | `test:all` 覆盖 61/65 文件（555 用例）+ `test:locales` 1 文件 + `test:component` 3 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性。上游同步把新文件 `viewFocus.test.mjs` 漏在聚合入口外，已在复审中补回（§1b.4 S1） | 中 |
@@ -501,6 +554,51 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | 持续 | R1 | `t_sqlite.rs` 按「只读查询」分批拆分（下一刀：`get_page`/`query_files`） | 大 |
 | 持续 | R3 | FFI fuzz 目标 + 真实 heif/libraw 语料 | 大 |
 | 跟踪 | R4/R5 | `windows-sys` 代际分裂、`little_exif → quick-xml` 上游公告 | 等上游 |
+
+---
+
+## 9. 第五轮修复与优化计划
+
+原则：**先补可观测性，再动性能与结构**。每一项都必须给出验收口径，且任何一项都不得让现有门禁变差（clippy 0 / `cargo test` ≥492 / unwrap ≤166 / cast 只降 / `test:all` ≥555 / 语言棘轮只降）。
+
+### 阶段 1：可观测性与首启体验（对应 §1c.3、§1b.5 残余风险）
+
+| 编号 | 动作 | 落点 | 验收 |
+|---|---|---|---|
+| T1 | 4 处静默失败加 `log::warn!`，**不改变返回值语义** | `t_sqlite.rs:4784`（metadata_pending）、`:9590`/`:9955`（人物头像）、`t_thumb_store.rs:208` | 4 处均有日志；`cargo test` 492 不变；无新增 `unwrap` |
+| T2 | `metadata_pending` 清理失败改为「保留标志 + 记 warn」，并让启动扫描只对 pending 行重试 | `t_sqlite.rs:4782-4789`、扫描入口 | 新增注入失败的用例，断言失败后标志仍为 1 且只重试一次 |
+| T3 | 迁移 31 的 FTS 重建改为**后台执行 + 进度事件**，首启不阻塞主线程 | `t_migration.rs`（迁移 31）、`t_cmds.rs` 启动序列 | `tests/startup.test.mjs` 仍绿；大库（构造 5 万行）重建期间 UI 可响应 |
+| T4 | 连接池高水位告警：`pool.len() > 32` 时 warn 一次 | `t_sqlite.rs:10493` | 并发压测下只告警一次，不重复刷日志 |
+
+### 阶段 2：把门禁覆盖率抬上来（对应 §4 R1/R2/R6/R7）
+
+| 编号 | 动作 | 落点 | 验收 |
+|---|---|---|---|
+| T5 | R6 分三步：① 补 `*.svg` 模块声明（消 ~208 条 TS2307）；② `checkJs` 只白名单 `src/common/*.js`；③ 全量开门禁 | `src-vite/types/*.d.ts`、`tsconfig.json`、CI `typecheck` | 错误数 696 → ① 后 ≤490 → ② 后 ≤120 → ③ 进门禁时 0 |
+| T6 | R7 按文件收敛 `cast_possible_truncation`：先 `t_sqlite.rs`（lint 热点 374） | `t_sqlite.rs`、`CAST_BASELINE.txt` | 121 → ≤80，每降一档同步下调基线（只降不升） |
+| T7 | R2 补三个高危组件的交互用例：`Settings.vue`、`ImageViewer.vue`、`BackupDialog.vue` | `src-vite/tests/*.test.mjs` + `test:component` | 组件测试从 3 → 6 个文件；每个至少 1 条"破坏性操作前需确认"的断言 |
+| T8 | R1 第二刀：`get_page` / `query_files` 出 `t_sqlite.rs` | 新 `t_sqlite_paging.rs` | 12,524 行 → ≤11,700；492 测试为门槛；禁止跨模块 `pub(crate)` 泛滥（pedantic `redundant_pub_crate` 不得增加） |
+
+### 阶段 3：长期项（人力允许再做）
+
+| 编号 | 动作 | 验收 |
+|---|---|---|
+| T9 | R3 `cargo-fuzz` 三个目标（HEIF / LibRaw / JPEG 截断），夜间跑 15 min | 连续 7 天无新崩溃；语料入库体积 <20 MB |
+| T10 | T10 Playwright 接 `tagFilter.browser.test.mjs`（独立 CI job，不进主门禁） | 该用例在 CI 稳定通过 |
+| T11 | R8 先机械修 `uninlined_format_args`（1,345 条，零语义风险） | pedantic 4,843 → ≤3,400，再评估是否入门禁 |
+| T12 | R4/R5 周任务：`cargo audit` + `cargo tree -d` 快照，漂移即开 issue | 连续 4 周有快照，`quick-xml` 修复版出现即升级 |
+| T13 | R10 体积实验：`strip="symbols"` + `opt-level="s"` 的产物对比（只测量） | 给出 75.68 MiB → ? 的实测数字，再决定是否切换 |
+
+### 明确不做
+
+- **R9**（`t_*` 命名前缀统一）：纯可读性，改动面 60+ 文件，收益不抵风险。
+- **R10 改回 `panic=abort`**：会重新引入静默闪退，与 N 系列稳定化方向相反。
+- **为 `e_*` 位置列加索引**：§1c.5 已证伪（不参与 WHERE），加了只是拖慢写入。
+- **迁移 31 做增量 FTS 重建**：一次性的 406k 行重建换后续所有搜索正确，增量方案复杂度远高于收益。
+
+### 排期建议
+
+阶段 1 一个提交（4 项改动都在同一主题下）；阶段 2 拆 4 个 PR（T5/T6 各自独立，T7/T8 互不依赖）；阶段 3 按人力排。每阶段结束重跑全部门禁并把数字回填 §1。
 
 ---
 
