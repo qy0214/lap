@@ -23,7 +23,14 @@ use tauri::{AppHandle, Emitter, Manager};
 /// written by the engine's own lock, so more workers would only contend.
 const WORKERS: usize = 2;
 
-static QUEUE: LazyLock<(Mutex<VecDeque<(String, i64)>>, Condvar)> =
+/// Queue depth cap. Overflow drops the job: the row keeps `has_embedding`
+/// unset, so the next album scan re-enqueues it.
+const MAX_QUEUE: usize = 4096;
+
+/// Shared job queue plus the condition variable workers wait on.
+type JobQueue = (Mutex<VecDeque<(String, i64)>>, Condvar);
+
+static QUEUE: LazyLock<JobQueue> =
     LazyLock::new(|| (Mutex::new(VecDeque::new()), Condvar::new()));
 static STARTED: Once = Once::new();
 static QUEUED: AtomicU64 = AtomicU64::new(0);
@@ -62,6 +69,13 @@ pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
         }
     });
     if let Ok(mut queue) = QUEUE.0.lock() {
+        if queue.len() >= MAX_QUEUE {
+            // Dropped jobs are safe: `has_embedding` stays unset, so the
+            // next album scan re-enqueues the file through
+            // should_process_synced_file.
+            eprintln!("[embed-queue] full, dropping file {file_id}");
+            return;
+        }
         queue.push_back((library_id.to_string(), file_id));
         QUEUED.fetch_add(1, Ordering::Relaxed);
         PENDING.fetch_add(1, Ordering::Relaxed);
@@ -99,16 +113,22 @@ fn worker(app: AppHandle) {
             continue;
         }
         let state = app.state::<AiState>();
-        match AFile::generate_embedding(&app, &state, file_id) {
-            Ok(_) => {
+        // A panic inside one embedding must not kill the worker thread
+        // (panic = "unwind": the queue would stall forever); the file keeps
+        // has_embedding unset and is re-enqueued by the next album scan.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            AFile::generate_embedding(&app, &state, file_id)
+        }));
+        match outcome {
+            Ok(Ok(_)) => {
                 let done = DONE.fetch_add(1, Ordering::Relaxed) + 1;
                 // Report every 50 photos so the UI can show a progress line
                 // without an event per thumbnail.
-                if done % 50 == 0 {
+                if done.is_multiple_of(50) {
                     let _ = app.emit("embedding_progress", status());
                 }
             }
-            Err(_) => {
+            Ok(Err(_)) | Err(_) => {
                 FAILED.fetch_add(1, Ordering::Relaxed);
             }
         }

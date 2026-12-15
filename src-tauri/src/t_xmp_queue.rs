@@ -19,6 +19,11 @@ use std::sync::{Condvar, LazyLock, Mutex, Once};
 /// with the catalog walk without contending for the writer connection.
 const WORKERS: usize = 2;
 
+/// Queue depth cap. Overflow drops the job: the row keeps
+/// `metadata_pending = 1`, so the next folder scan re-runs the import
+/// through `CloudScanAction::ReadPending` instead of the data vanishing.
+const MAX_QUEUE: usize = 8192;
+
 pub(crate) type EmbeddedText = Option<[Option<String>; 5]>;
 
 struct XmpJob {
@@ -50,6 +55,12 @@ pub fn enqueue(
         }
     });
     if let Ok(mut queue) = QUEUE.0.lock() {
+        if queue.len() >= MAX_QUEUE {
+            // Dropped jobs are safe: the row stays metadata_pending=1, which
+            // makes the next folder scan re-import the metadata inline.
+            eprintln!("[xmp-queue] full, dropping job for file {file_id}");
+            return;
+        }
         queue.push_back(XmpJob {
             library_id: library_id.to_string(),
             file_id,
@@ -88,13 +99,21 @@ fn worker() {
         // Same failure semantics as the inline path: import_scanned_xmp
         // records the retry marker (mark_metadata_import_failed /
         // remember_refresh_failure) and keeps the file valid for the next
-        // scan/viewport pass.
-        let _ = AFile::import_scanned_xmp(
-            job.file_id,
-            &job.file_path,
-            crate::metadata::xmp::XmpImportMode::InitialScan,
-            job.software.as_ref().map(|inner| inner.as_deref()),
-            job.embedded_text.as_ref(),
-        );
+        // scan/viewport pass. A panic inside the job must not kill the
+        // worker (panic = "unwind": the thread would die and the queue
+        // stall forever), so the job runs inside catch_unwind; the row
+        // keeps metadata_pending=1 either way for the next scan.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            AFile::import_scanned_xmp(
+                job.file_id,
+                &job.file_path,
+                crate::metadata::xmp::XmpImportMode::InitialScan,
+                job.software.as_ref().map(|inner| inner.as_deref()),
+                job.embedded_text.as_ref(),
+            )
+        }));
+        if let Ok(Ok(_)) = outcome {
+            AFile::clear_metadata_pending(job.file_id);
+        }
     }
 }
