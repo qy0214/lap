@@ -36,6 +36,10 @@ use tauri::{Emitter, State};
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
+// The camera/lens/location facets now live with the other read-only queries in
+// `t_sqlite_query`, but their public paths stay the same for every caller.
+pub use crate::t_sqlite_query::{ACamera, AGpsMapPoint, ALens, ALocation};
+
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
 static THUMB_BACKGROUND_TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static THUMB_BACKGROUND_GENERATION_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -49,7 +53,7 @@ fn background_thumb_generation_limit() -> usize {
     cores.saturating_sub(2).clamp(2, 16)
 }
 
-fn subtree_like_pattern(path: &str) -> String {
+pub(crate) fn subtree_like_pattern(path: &str) -> String {
     let separator = std::path::MAIN_SEPARATOR;
     let prefix = path.trim_end_matches(separator);
     let prefix = if prefix.is_empty() {
@@ -2741,11 +2745,11 @@ pub enum GroupedQueryRow {
 }
 
 #[derive(Debug, Clone)]
-struct QueryGroup {
-    id: String,
-    label: String,
-    count: i64,
-    size: i64,
+pub(crate) struct QueryGroup {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) count: i64,
+    pub(crate) size: i64,
 }
 
 const GROUP_BY_FOLDER_PATH: i64 = 1;
@@ -2884,31 +2888,6 @@ impl AFile {
             },
         )
         .map_err(|e| e.to_string())
-    }
-
-    /// Exclude files whose folder path is the excluded folder itself or one of its children.
-    /// The caller must pass the alias for the file's joined afolders row.
-    fn search_exclusion_condition(folder_alias: &str) -> String {
-        let sep = std::path::MAIN_SEPARATOR_STR.replace('\'', "''");
-        format!(
-            "(CASE
-                WHEN NOT EXISTS (
-                    SELECT 1 FROM afolders
-                    WHERE is_excluded_from_search = 1
-                )
-                THEN 1
-                ELSE NOT EXISTS (
-                    SELECT 1 FROM afolders xf
-                    WHERE xf.is_excluded_from_search = 1
-                    AND xf.album_id = {folder_alias}.album_id
-                    AND (
-                        {folder_alias}.path = xf.path
-                        OR instr({folder_alias}.path, xf.path || '{}') = 1
-                    )
-                )
-            END)",
-            sep
-        )
     }
 
     fn new(folder_id: i64, file_path: &str, file_type: i64) -> Result<Self, String> {
@@ -4036,7 +4015,7 @@ impl AFile {
     //     Ok(files)
     // }
 
-    const ITEM_SIZE_SQL: &'static str =
+    pub(crate) const ITEM_SIZE_SQL: &'static str =
         "a.size + COALESCE((SELECT size FROM afiles WHERE id = a.live_photo_video_id), 0)";
 
     fn item_size(file: &Self) -> i64 {
@@ -4044,7 +4023,7 @@ impl AFile {
     }
 
     // Helper function to build the count SQL query
-    fn build_count_query() -> String {
+    pub(crate) fn build_count_query() -> String {
         "SELECT COUNT(*), SUM(a.size + COALESCE(lpv_size.size, 0))
             FROM afiles a
             LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
@@ -4053,49 +4032,12 @@ impl AFile {
             .to_string()
     }
 
-    fn live_photo_companion_exclusion_condition() -> String {
+    pub(crate) fn live_photo_companion_exclusion_condition() -> String {
         format!("a.id NOT IN (SELECT primary_file.live_photo_video_id FROM afiles primary_file
             WHERE primary_file.live_photo_video_id IS NOT NULL AND {})", Self::album_scan_predicate("primary_file"))
     }
 
     // build the base SQL query
-    fn build_base_query() -> String {
-        format!(
-            "SELECT a.id, a.folder_id,
-                a.name, a.name_pinyin, a.size, a.file_type, a.format_label, a.created_at, a.modified_at, a.inode, a.taken_date,
-                a.width, a.height, a.duration, a.icc_profile, a.color_space, a.bit_depth,
-                a.is_favorite, a.rating, a.culling_flag, a.rotate, a.comments, a.has_tags, a.has_faces,
-                a.e_make, a.e_model, a.e_lens_make, a.e_lens_model,
-                a.e_date_time, a.e_exposure_bias, a.e_exposure_time, a.e_f_number, a.e_focal_length, a.e_iso_speed, a.e_flash, a.e_orientation,
-                a.e_title, a.e_headline, a.e_description, a.e_artist, a.e_copyright,
-                a.e_software,
-                a.gps_latitude, a.gps_longitude, a.gps_altitude,
-                a.geo_name, a.geo_admin1, a.geo_admin2, a.geo_cc,
-                b.path,
-                c.id AS album_id,
-                c.name AS album_name,
-                (SELECT 1 FROM athumbs t WHERE t.file_id = a.id LIMIT 1) AS has_thumbnail,
-                (SELECT 1 FROM acollections_files cf WHERE cf.file_id = a.id LIMIT 1) AS has_collections,
-                CASE WHEN a.embeds IS NOT NULL THEN 1 ELSE 0 END AS has_embedding,
-                a.last_scan_time,
-                a.content_identifier,
-                a.media_subtype,
-                a.live_photo_video_id,
-                lpf.path AS live_photo_video_folder,
-                {} AS album_visible,
-                a.motion_photo_offset,
-                a.cloud_only,
-                a.metadata_pending,
-                COALESCE(lpv.size, 0),
-                lpv.name AS live_photo_video_name
-            FROM afiles a
-            LEFT JOIN afolders b ON a.folder_id = b.id
-            LEFT JOIN albums c ON b.album_id = c.id
-            LEFT JOIN afiles lpv ON a.live_photo_video_id = lpv.id
-            LEFT JOIN afolders lpf ON lpv.folder_id = lpf.id",
-            Self::album_joined_filter_predicate("a", "b", "c")
-        )
-    }
 
     // Function to construct `Self` from a database row
     fn from_row(row: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
@@ -4185,7 +4127,7 @@ impl AFile {
     }
 
     // query the count and sum by sql
-    fn query_count_and_sum(
+    pub(crate) fn query_count_and_sum(
         sql: &str,
         params: &[&dyn rusqlite::ToSql],
     ) -> Result<(i64, i64), String> {
@@ -4201,11 +4143,6 @@ impl AFile {
             .map_err(|e| e.to_string())?;
 
         Ok(result)
-    }
-
-    /// See [`crate::t_sqlite_paging::defer_page_join`].
-    fn defer_page_join(sql: &str) -> Option<String> {
-        crate::t_sqlite_paging::defer_page_join(sql)
     }
 
     fn query_files(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Self>, String> {
@@ -4227,7 +4164,7 @@ impl AFile {
         Ok(files)
     }
 
-    fn query_file_ids(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<i64>, String> {
+    pub(crate) fn query_file_ids(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<i64>, String> {
         let conn = open_conn()?;
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -4241,7 +4178,7 @@ impl AFile {
         Ok(ids)
     }
 
-    fn append_condition(where_clause: String, condition: &str) -> String {
+    pub(crate) fn append_condition(where_clause: String, condition: &str) -> String {
         if where_clause.trim().is_empty() {
             format!(" WHERE {}", condition)
         } else {
@@ -4249,37 +4186,6 @@ impl AFile {
         }
     }
 
-    pub fn get_collection_count_and_sum(
-        collection_id: i64,
-        params: &QueryParams,
-    ) -> Result<(i64, i64), String> {
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let where_clause = Self::append_condition(where_clause, "cf.collection_id = ?");
-        let collection_join = " INNER JOIN acollections_files cf ON a.id = cf.file_id";
-
-        let sql = if params.person_id > 0 {
-            format!(
-                "SELECT COUNT(*), SUM(size) FROM (SELECT a.id, {item_size} AS size FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {}{}{} GROUP BY a.id)",
-                collection_join, joins, where_clause,
-                item_size = Self::ITEM_SIZE_SQL
-            )
-        } else {
-            format!(
-                "{}{}{}{}",
-                Self::build_count_query(),
-                collection_join,
-                joins,
-                where_clause
-            )
-        };
-
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&collection_id);
-        Self::query_count_and_sum(&sql, &final_params)
-    }
 
     pub fn get_collection_files(
         collection_id: i64,
@@ -4309,53 +4215,6 @@ impl AFile {
         Self::query_files(&query, &final_params)
     }
 
-    fn query_collection_groups(
-        collection_id: i64,
-        params: &QueryParams,
-    ) -> Result<Vec<QueryGroup>, String> {
-        let Some((group_id_expr, sort_expr)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let where_clause = Self::append_condition(where_clause, "cf.collection_id = ?");
-        let sql = format!(
-            "SELECT group_id, group_id AS label, COUNT(*), COALESCE(SUM(size), 0)
-             FROM (
-                SELECT DISTINCT a.id, {item_size} AS size, {group_id_expr} AS group_id, {sort_expr} AS group_sort
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                INNER JOIN acollections_files cf ON a.id = cf.file_id
-                {joins}{where_clause}
-             )
-             GROUP BY group_id
-             ORDER BY {}",
-            Self::group_order_clause(params),
-            item_size = Self::ITEM_SIZE_SQL
-        );
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&collection_id);
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| {
-                Ok(QueryGroup {
-                    id: row.get(0)?,
-                    label: row.get(1)?,
-                    count: row.get(2)?,
-                    size: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut groups = Vec::new();
-        for group in rows {
-            groups.push(group.map_err(|e| e.to_string())?);
-        }
-        Ok(groups)
-    }
 
     fn get_collection_files_in_group(
         collection_id: i64,
@@ -4416,57 +4275,7 @@ impl AFile {
         )
     }
 
-    pub fn get_collection_group_file_ids(
-        collection_id: i64,
-        params: &QueryParams,
-        group_id: &str,
-    ) -> Result<Vec<i64>, String> {
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let where_clause = Self::append_condition(where_clause, "cf.collection_id = ?");
-        let query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             INNER JOIN acollections_files cf ON a.id = cf.file_id
-             {joins}{where_clause} AND {group_id_expr} = ?
-             GROUP BY a.id
-             ORDER BY {}",
-            Self::build_order_clause(params)
-        );
-        let group_id = group_id.to_string();
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&collection_id);
-        final_params.push(&group_id);
-        Self::query_file_ids(&query, &final_params)
-    }
 
-    pub fn get_collection_query_file_ids(
-        collection_id: i64,
-        params: &QueryParams,
-    ) -> Result<Vec<i64>, String> {
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let where_clause = Self::append_condition(where_clause, "cf.collection_id = ?");
-        let query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             INNER JOIN acollections_files cf ON a.id = cf.file_id
-             {joins}{where_clause}
-             GROUP BY a.id
-             ORDER BY {}",
-            Self::build_order_clause(params)
-        );
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&collection_id);
-        Self::query_file_ids(&query, &final_params)
-    }
 
     /// fetch a file info from db by folder_id and file name
     /// Point lookup for a file's row id via the (folder_id, name COLLATE
@@ -4509,7 +4318,7 @@ impl AFile {
 
     // Browser filters support All, Images (including RAW), RAW only and Videos.
     // Other historical selections are treated as All without rewriting settings.
-    fn build_browser_file_type_condition(mask: i64) -> Option<String> {
+    pub(crate) fn build_browser_file_type_condition(mask: i64) -> Option<String> {
         match mask {
             2 | 4 | 5 => Self::build_file_type_condition(mask),
             _ => None,
@@ -4561,7 +4370,7 @@ impl AFile {
     }
 
     // Reuse the base query's existing joins for output visibility.
-    fn album_joined_filter_predicate(file: &str, folder: &str, album: &str) -> String {
+    pub(crate) fn album_joined_filter_predicate(file: &str, folder: &str, album: &str) -> String {
         format!("({album}.id IS NOT NULL AND {} AND NOT ({}))",
             Self::album_media_predicate(file, album),
             Self::album_folder_excluded_predicate(folder, album))
@@ -4597,11 +4406,11 @@ impl AFile {
             params![file_id], |row| row.get(0)).map_err(|e| e.to_string())
     }
 
-    fn append_album_filter(conditions: &mut Vec<String>) {
+    pub(crate) fn append_album_filter(conditions: &mut Vec<String>) {
         conditions.push(Self::album_query_predicate("a"));
     }
 
-    fn album_filter_sql(alias: &str) -> String {
+    pub(crate) fn album_filter_sql(alias: &str) -> String {
         format!(" AND {}", Self::album_query_predicate(alias))
     }
 
@@ -6200,7 +6009,7 @@ impl AFile {
     /// connection and query `sqlite_master` on every keystroke. The cache is
     /// cleared by `clear_conn_pool` (library switch/removal) and after the
     /// search-index migration runs.
-    fn search_index_available() -> bool {
+    pub(crate) fn search_index_available() -> bool {
         let path = current_db_key();
         if let Ok(cache) = SEARCH_INDEX_CACHE.lock() {
             if let (Some(key), Some((cached_key, available))) = (path.as_ref(), cache.as_ref()) {
@@ -6226,223 +6035,8 @@ impl AFile {
         available
     }
 
-    fn build_search_query_parts(params: &QueryParams) -> (String, String, Vec<Box<dyn ToSql>>) {
-        let mut joins = Vec::new();
-        let mut conditions: Vec<String> =
-            vec![Self::live_photo_companion_exclusion_condition().to_string()];
-        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
-
-        if !params.search_file_name.is_empty() {
-            let columns = [
-                "a.name",
-                "a.comments",
-                "a.e_title",
-                "a.e_headline",
-                "a.e_artist",
-                "a.e_copyright",
-                "a.e_software",
-            ];
-            // The trigram FTS index answers substring queries from an index. The
-            // seven LIKE predicates stay as the fallback for catalogs that have
-            // not been migrated yet and for 1-2 character queries, which a
-            // trigram index cannot match.
-            if params.search_file_name.chars().count() >= 3 && Self::search_index_available() {
-                conditions.push(
-                    "a.id IN (SELECT rowid FROM afiles_fts WHERE afiles_fts MATCH ?)".to_string(),
-                );
-                let quoted = format!("\"{}\"", params.search_file_name.replace('"', "\"\""));
-                sql_params.push(Box::new(quoted));
-            } else {
-                let matches = columns.map(|column| format!("{column} LIKE ? COLLATE NOCASE"));
-                conditions.push(format!("({})", matches.join(" OR ")));
-                let pattern = format!("%{}%", params.search_file_name);
-                for _ in columns {
-                    sql_params.push(Box::new(pattern.clone()));
-                }
-            }
-        }
-
-        if let Some(condition) = Self::build_browser_file_type_condition(params.search_file_type) {
-            conditions.push(condition);
-        }
-
-        Self::append_album_filter(&mut conditions);
-
-        if !params.search_all_subfolders.is_empty() {
-            // Match path that starts with search_folder followed by '/' or end of string
-            conditions.push("(b.path = ? OR b.path LIKE ? ESCAPE '\\')".to_string());
-            sql_params.push(Box::new(params.search_all_subfolders.clone()));
-            sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
-        }
-
-        if !params.search_folder.is_empty() {
-            conditions.push("(b.path = ?)".to_string());
-            sql_params.push(Box::new(params.search_folder.clone()));
-        }
-
-        if params.added_since > 0 {
-            conditions.push("a.added_at >= ?".to_string());
-            sql_params.push(Box::new(params.added_since));
-        }
-
-        if params.start_date > 0 && params.end_date > 0 {
-            let date_col = match params.calendar_sort / 2 {
-                0 => "a.taken_date",
-                1 => "a.created_at",
-                2 => "a.modified_at",
-                _ => "a.taken_date",
-            };
-            conditions.push(format!("{} >= ? AND {} < ?", date_col, date_col));
-            sql_params.push(Box::new(params.start_date));
-            sql_params.push(Box::new(params.end_date));
-        } else if params.start_date == -1 && params.end_date == -1 {
-            // "On This Day" feature: find all photos taken on the same month and day as today
-            let now = chrono::Local::now();
-            let today_month_day = now.format("%m-%d").to_string();
-            conditions
-                .push("strftime('%m-%d', a.taken_date, 'unixepoch', 'localtime') = ?".to_string());
-            sql_params.push(Box::new(today_month_day));
-        }
-
-        if !params.make.is_empty() {
-            conditions.push("UPPER(a.e_make) = UPPER(?)".to_string());
-            sql_params.push(Box::new(params.make.clone()));
-            if !params.model.is_empty() {
-                conditions.push("a.e_model = ?".to_string());
-                sql_params.push(Box::new(params.model.clone()));
-            }
-        }
-
-        if !params.lens_make.is_empty() {
-            conditions.push("UPPER(a.e_lens_make) = UPPER(?)".to_string());
-            sql_params.push(Box::new(params.lens_make.clone()));
-            if !params.lens_model.is_empty() {
-                conditions.push("a.e_lens_model = ?".to_string());
-                sql_params.push(Box::new(params.lens_model.clone()));
-            }
-        }
-
-        if let Some(cc) = &params.location_cc {
-            conditions.push("COALESCE(a.geo_cc, '') = ?".to_string());
-            sql_params.push(Box::new(cc.clone()));
-            // Match the sidebar's location-bearing records for unknown countries.
-            if cc.is_empty() {
-                conditions.push("(COALESCE(a.geo_admin1, '') <> '' OR COALESCE(a.geo_name, '') <> '')".to_string());
-            }
-        }
-
-        if params.location_depth >= 2 || !params.location_admin1.is_empty() {
-            conditions.push("COALESCE(a.geo_admin1, '') = ?".to_string());
-            sql_params.push(Box::new(params.location_admin1.clone()));
-            if params.location_depth >= 3 || !params.location_name.is_empty() {
-                conditions.push("COALESCE(a.geo_name, '') = ?".to_string());
-                sql_params.push(Box::new(params.location_name.clone()));
-            }
-        }
-
-        if let (Some(min_lat), Some(max_lat), Some(min_lon), Some(max_lon)) = (
-            params.gps_min_lat,
-            params.gps_max_lat,
-            params.gps_min_lon,
-            params.gps_max_lon,
-        ) {
-            conditions.push("a.gps_latitude BETWEEN ? AND ?".to_string());
-            sql_params.push(Box::new(min_lat));
-            sql_params.push(Box::new(max_lat));
-
-            if min_lon <= max_lon {
-                conditions.push("a.gps_longitude BETWEEN ? AND ?".to_string());
-                sql_params.push(Box::new(min_lon));
-                sql_params.push(Box::new(max_lon));
-            } else {
-                // map view crosses the antimeridian (e.g. min=170, max=-170)
-                conditions.push("(a.gps_longitude >= ? OR a.gps_longitude <= ?)".to_string());
-                sql_params.push(Box::new(min_lon));
-                sql_params.push(Box::new(max_lon));
-            }
-        }
-
-        Self::append_browser_filters(&params.browser_filters, &mut conditions);
-        if params.is_favorite {
-            conditions.push("a.is_favorite = 1".to_string());
-        }
-
-        if params.rating == -2 {
-            conditions.push("a.rating > 0".to_string());
-        } else if params.rating == 0 {
-            conditions.push("(a.rating = 0 OR a.rating IS NULL)".to_string());
-        } else if params.rating > 0 {
-            conditions.push("a.rating = ?".to_string());
-            sql_params.push(Box::new(params.rating));
-        }
-
-        if (0..=2).contains(&params.culling_flag) {
-            conditions.push("COALESCE(a.culling_flag, 0) = ?".to_string());
-            sql_params.push(Box::new(params.culling_flag));
-        }
-
-        const TAG_SUBTREE_MATCH: &str = "EXISTS (WITH RECURSIVE descendants(id) AS (SELECT id FROM atags WHERE id=? UNION ALL SELECT t.id FROM atags t JOIN descendants d ON t.parent_id=d.id) SELECT 1 FROM afile_tags ft JOIN descendants d ON d.id=ft.tag_id WHERE ft.file_id=a.id)";
-        if let Some(filter) = &params.tag_filter {
-            let ids: std::collections::BTreeSet<i64> = filter.ids.iter().copied().filter(|id| *id > 0).collect();
-            if ids.is_empty() {
-                conditions.push("0".to_string());
-            } else {
-                let parts: Vec<&str> = ids.iter().map(|id| {
-                    sql_params.push(Box::new(*id));
-                    TAG_SUBTREE_MATCH
-                }).collect();
-                conditions.push(format!("({})", parts.join(if filter.any { " OR " } else { " AND " })));
-            }
-        } else if params.tag_id > 0 {
-            conditions.push(TAG_SUBTREE_MATCH.to_string());
-            sql_params.push(Box::new(params.tag_id));
-        }
-
-
-        if params.person_id > 0 {
-            joins.push("INNER JOIN faces f ON a.id = f.file_id");
-            conditions.push("f.person_id = ?".to_string());
-            sql_params.push(Box::new(params.person_id));
-        }
-
-        conditions.push(Self::search_exclusion_condition("b"));
-
-        let joins_clause = if !joins.is_empty() {
-            format!(" {}", joins.join(" "))
-        } else {
-            String::new()
-        };
-
-        let where_clause = if !conditions.is_empty() {
-            format!(" WHERE {}", conditions.join(" AND "))
-        } else {
-            String::new()
-        };
-
-        (joins_clause, where_clause, sql_params)
-    }
 
     // get query count and sum
-    pub fn get_query_count_and_sum(params: &QueryParams) -> Result<(i64, i64), String> {
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-
-        let sql = if params.person_id > 0 {
-            // Use subquery with GROUP BY to handle potential duplicate rows when joining faces
-            format!(
-                "SELECT COUNT(*), SUM(size) FROM (SELECT a.id, {item_size} AS size FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {}{} GROUP BY a.id)",
-                joins, where_clause,
-                item_size = Self::ITEM_SIZE_SQL
-            )
-        } else {
-            format!("{}{}{}", Self::build_count_query(), joins, where_clause)
-        };
-
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        Self::query_count_and_sum(&sql, &final_params)
-    }
 
     // get query files
     pub fn get_query_files(
@@ -6475,7 +6069,7 @@ impl AFile {
         Self::query_files(&query, &final_params)
     }
 
-    fn append_browser_filters(filters: &BrowserFilters, conditions: &mut Vec<String>) {
+    pub(crate) fn append_browser_filters(filters: &BrowserFilters, conditions: &mut Vec<String>) {
         for (value, column, max) in [(filters.favorite, "is_favorite", 1), (filters.culling, "culling_flag", 2)] {
             if let Some(value) = value.filter(|value| (0..=max).contains(value)) {
                 conditions.push(format!("COALESCE(a.{column}, 0) = {value}"));
@@ -6495,7 +6089,7 @@ impl AFile {
         }
     }
 
-    fn group_key_and_sort_expr(group_by: i64, calendar_sort: i64) -> Option<(String, String)> {
+    pub(crate) fn group_key_and_sort_expr(group_by: i64, calendar_sort: i64) -> Option<(String, String)> {
         let date_col = match calendar_sort / 2 {
             1 => "a.created_at",
             2 => "a.modified_at",
@@ -6606,7 +6200,7 @@ impl AFile {
         }
     }
 
-    fn group_order_clause(params: &QueryParams) -> String {
+    pub(crate) fn group_order_clause(params: &QueryParams) -> String {
         Self::synchronized_group_order(
             params.group_by,
             params.folder_sort,
@@ -6616,7 +6210,7 @@ impl AFile {
         )
     }
 
-    fn smart_group_order_clause(params: &SmartQueryParams) -> String {
+    pub(crate) fn smart_group_order_clause(params: &SmartQueryParams) -> String {
         Self::synchronized_group_order(
             params.group_by,
             params.folder_sort,
@@ -6626,47 +6220,6 @@ impl AFile {
         )
     }
 
-    fn query_groups(params: &QueryParams) -> Result<Vec<QueryGroup>, String> {
-        let Some((group_id_expr, sort_expr)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let sql = format!(
-            "SELECT group_id, group_id AS label, COUNT(*), COALESCE(SUM(size), 0)
-             FROM (
-                SELECT DISTINCT a.id, {item_size} AS size, {group_id_expr} AS group_id, {sort_expr} AS group_sort
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {joins}{where_clause}
-             )
-             GROUP BY group_id
-             ORDER BY {}",
-            Self::group_order_clause(params),
-            item_size = Self::ITEM_SIZE_SQL
-        );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| {
-                Ok(QueryGroup {
-                    id: row.get(0)?,
-                    label: row.get(1)?,
-                    count: row.get(2)?,
-                    size: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut groups = Vec::new();
-        for group in rows {
-            groups.push(group.map_err(|e| e.to_string())?);
-        }
-        Ok(groups)
-    }
 
     fn get_query_files_in_group(
         params: &QueryParams,
@@ -6809,127 +6362,7 @@ impl AFile {
         )
     }
 
-    pub fn get_group_file_ids(params: &QueryParams, group_id: &str) -> Result<Vec<i64>, String> {
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, mut sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
-        } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
-        }
-        sql_params.push(Box::new(group_id.to_string()));
-        query.push_str(" GROUP BY a.id");
-        query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
-
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?;
-
-        let mut ids = Vec::new();
-        for id in rows {
-            ids.push(id.map_err(|e| e.to_string())?);
-        }
-        Ok(ids)
-    }
-
-    /// Resolve a file's index in the flattened grouped result without loading
-    /// the ID list for every preceding group.
-    pub fn get_grouped_file_position(
-        params: &QueryParams,
-        file_id: i64,
-    ) -> Result<Option<i64>, String> {
-        if file_id <= 0 {
-            return Ok(None);
-        }
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(None);
-        };
-
-        let (joins, where_clause, mut sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "SELECT {group_id_expr}
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if where_clause.is_empty() {
-            query.push_str(" WHERE a.id = ?");
-        } else {
-            query.push_str(" AND a.id = ?");
-        }
-        sql_params.push(Box::new(file_id));
-
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let group_id = conn
-            .query_row(&query, &final_params[..], |row| row.get::<_, String>(0))
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let Some(group_id) = group_id else {
-            return Ok(None);
-        };
-
-        let groups = Self::query_groups(params)?;
-        let Some(group_index) = groups.iter().position(|group| group.id == group_id) else {
-            return Ok(None);
-        };
-        let preceding_count = groups[..group_index]
-            .iter()
-            .map(|group| group.count)
-            .sum::<i64>();
-        let group_file_ids = Self::get_group_file_ids(params, &group_id)?;
-        Ok(group_file_ids
-            .iter()
-            .position(|id| *id == file_id)
-            .map(|index| preceding_count + index as i64))
-    }
-
-    pub fn get_query_file_ids(params: &QueryParams) -> Result<Vec<i64>, String> {
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if params.person_id > 0 {
-            query.push_str(" GROUP BY a.id");
-        }
-        query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
-
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?;
-
-        let mut ids = Vec::new();
-        for id in rows {
-            ids.push(id.map_err(|e| e.to_string())?);
-        }
-        Ok(ids)
-    }
-
-    fn build_order_clause_values(sort_type: i64, sort_order: i64, random_seed: i64) -> String {
+    pub(crate) fn build_order_clause_values(sort_type: i64, sort_order: i64, random_seed: i64) -> String {
         let dir = if sort_order == 1 { "DESC" } else { "ASC" };
         match sort_type {
             0 => format!("a.taken_date {}, a.id {}", dir, dir),
@@ -6955,7 +6388,7 @@ impl AFile {
         }
     }
 
-    fn build_order_clause(params: &QueryParams) -> String {
+    pub(crate) fn build_order_clause(params: &QueryParams) -> String {
         Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed)
     }
 
@@ -7565,7 +6998,7 @@ impl AFile {
         }
     }
 
-    fn build_smart_query_parts(
+    pub(crate) fn build_smart_query_parts(
         params: &SmartQueryParams,
     ) -> Result<SmartQueryParts, String> {
         if params.rules.is_empty() {
@@ -7687,48 +7120,6 @@ impl AFile {
         Self::query_files(&query, &final_params)
     }
 
-    fn query_smart_groups(params: &SmartQueryParams) -> Result<Vec<QueryGroup>, String> {
-        let Some((group_id_expr, sort_expr)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, sql_params, _needs_group) =
-            Self::build_smart_query_parts(params)?;
-        let sql = format!(
-            "SELECT group_id, group_id AS label, COUNT(*), COALESCE(SUM(size), 0)
-             FROM (
-                SELECT DISTINCT a.id, {item_size} AS size, {group_id_expr} AS group_id, {sort_expr} AS group_sort
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {joins}{where_clause}
-             )
-             GROUP BY group_id
-             ORDER BY {}",
-            Self::smart_group_order_clause(params),
-            item_size = Self::ITEM_SIZE_SQL
-        );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| {
-                Ok(QueryGroup {
-                    id: row.get(0)?,
-                    label: row.get(1)?,
-                    count: row.get(2)?,
-                    size: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut groups = Vec::new();
-        for group in rows {
-            groups.push(group.map_err(|e| e.to_string())?);
-        }
-        Ok(groups)
-    }
 
     fn get_smart_query_files_in_group(
         params: &SmartQueryParams,
@@ -7791,325 +7182,12 @@ impl AFile {
         )
     }
 
-    pub fn get_smart_group_file_ids(
-        params: &SmartQueryParams,
-        group_id: &str,
-    ) -> Result<Vec<i64>, String> {
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, mut sql_params, _needs_group) =
-            Self::build_smart_query_parts(params)?;
-        let mut query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
-        } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
-        }
-        sql_params.push(Box::new(group_id.to_string()));
-        query.push_str(" GROUP BY a.id");
-        query.push_str(&format!(
-            " ORDER BY {}",
-            Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed)
-        ));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?;
 
-        let mut ids = Vec::new();
-        for id in rows {
-            ids.push(id.map_err(|e| e.to_string())?);
-        }
-        Ok(ids)
-    }
 
-    pub fn get_smart_query_file_ids(params: &SmartQueryParams) -> Result<Vec<i64>, String> {
-        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
-        let mut query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if needs_group {
-            query.push_str(" GROUP BY a.id");
-        }
-        query.push_str(&format!(
-            " ORDER BY {}",
-            Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed)
-        ));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?;
-
-        let mut ids = Vec::new();
-        for id in rows {
-            ids.push(id.map_err(|e| e.to_string())?);
-        }
-        Ok(ids)
-    }
-
-    pub fn get_smart_query_file_position(
-        params: &SmartQueryParams,
-        file_id: i64,
-    ) -> Result<Option<i64>, String> {
-        if file_id <= 0 {
-            return Ok(None);
-        }
-        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
-        let query = format!(
-            "WITH ranked_files AS (
-                SELECT
-                    a.id,
-                    ROW_NUMBER() OVER (ORDER BY {}) - 1 AS position
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {}
-                {}
-                {}
-            )
-            SELECT position FROM ranked_files WHERE id = ?",
-            Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed),
-            joins,
-            where_clause,
-            if needs_group { " GROUP BY a.id" } else { "" }
-        );
-
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&file_id);
-
-        stmt.query_row(final_params.as_slice(), |row| row.get(0))
-            .optional()
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn get_smart_query_time_line(params: &SmartQueryParams) -> Result<Vec<ATimeLine>, String> {
-        if params.sort_type > 2 {
-            return Ok(Vec::new());
-        }
-
-        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
-        let (date_field, year_extract, month_extract, date_extract) = match params.sort_type {
-            0 => (
-                "a.taken_date",
-                "CAST(strftime('%Y', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            1 => (
-                "a.created_at",
-                "CAST(strftime('%Y', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            2 => (
-                "a.modified_at",
-                "CAST(strftime('%Y', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            _ => unreachable!(),
-        };
-        let order_clause = if params.sort_order == 0 {
-            "ASC"
-        } else {
-            "DESC"
-        };
-        let query = format!(
-            "WITH ranked_files AS (
-                SELECT
-                    ROW_NUMBER() OVER (ORDER BY {} {}) - 1 AS position,
-                    {} AS year,
-                    {} AS month,
-                    {} AS date
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                {}
-                {}
-                {}
-            )
-            SELECT year, month, date, MIN(position) as position
-            FROM ranked_files
-            WHERE year IS NOT NULL
-            GROUP BY year, month, date
-            ORDER BY position ASC",
-            date_field,
-            order_clause,
-            year_extract,
-            month_extract,
-            date_extract,
-            joins,
-            where_clause,
-            if needs_group { " GROUP BY a.id" } else { "" }
-        );
-
-        let conn = open_conn()?;
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let timelines = stmt
-            .query_map(final_params.as_slice(), |row| {
-                Ok(ATimeLine {
-                    year: row.get(0)?,
-                    month: row.get(1)?,
-                    date: row.get(2)?,
-                    position: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(timelines)
-    }
-
-    pub fn get_query_file_position(
-        params: &QueryParams,
-        file_id: i64,
-    ) -> Result<Option<i64>, String> {
-        if file_id <= 0 {
-            return Ok(None);
-        }
-
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "WITH ranked_files AS (
-                SELECT
-                    a.id,
-                    ROW_NUMBER() OVER (ORDER BY {}) - 1 AS position
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {}
-                {}
-                {}
-            )
-            SELECT position FROM ranked_files WHERE id = ?",
-            Self::build_order_clause(params),
-            joins,
-            where_clause,
-            if params.person_id > 0 {
-                " GROUP BY a.id"
-            } else {
-                ""
-            }
-        );
-
-        // Keep SQL clean when where/group are empty to avoid odd spacing.
-        query = query.replace("\n                \n", "\n");
-
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        final_params.push(&file_id);
-
-        stmt.query_row(final_params.as_slice(), |row| row.get(0))
-            .optional()
-            .map_err(|e| e.to_string())
-    }
 
     // get query timeline markers
-    pub fn get_query_time_line(params: &QueryParams) -> Result<Vec<ATimeLine>, String> {
-        // Only process for time-based sorts (0=taken_date, 1=created_at, 2=modified_at)
-        if params.sort_type > 2 {
-            return Ok(Vec::new());
-        }
-
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-
-        // Determine date field and extraction logic based on sort_type
-        let (date_field, year_extract, month_extract, date_extract) = match params.sort_type {
-            0 => (
-                "a.taken_date",
-                "CAST(strftime('%Y', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            1 => (
-                "a.created_at",
-                "CAST(strftime('%Y', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            2 => (
-                "a.modified_at",
-                "CAST(strftime('%Y', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            _ => unreachable!(),
-        };
-
-        let order_clause = if params.sort_order == 0 {
-            "ASC"
-        } else {
-            "DESC"
-        };
-
-        // Build query with ROW_NUMBER to calculate positions
-        let query = format!(
-            "WITH ranked_files AS (
-                SELECT 
-                    ROW_NUMBER() OVER (ORDER BY {} {}) - 1 AS position,
-                    {} AS year,
-                    {} AS month,
-                    {} AS date
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                {}
-                {}
-            )
-            SELECT year, month, date, MIN(position) as position
-            FROM ranked_files
-            WHERE year IS NOT NULL
-            GROUP BY year, month, date
-            ORDER BY position ASC",
-            date_field,
-            order_clause,
-            year_extract,
-            month_extract,
-            date_extract,
-            joins,
-            where_clause
-        );
-
-        let conn = open_conn()?;
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-
-        let timelines = stmt
-            .query_map(final_params.as_slice(), |row| {
-                Ok(ATimeLine {
-                    year: row.get(0)?,
-                    month: row.get(1)?,
-                    date: row.get(2)?,
-                    position: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        Ok(timelines)
-    }
 
     // get all files in a folder by folder id (DB only)
     pub fn get_files_by_folder_id(folder_id: i64) -> Result<Vec<Self>, String> {
@@ -11127,309 +10205,6 @@ impl Face {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ACamera {
-    pub make: String,
-    pub models: Vec<String>,
-    pub counts: Vec<i64>,
-}
-
-fn sort_labeled_counts(labels: &mut Vec<String>, counts: &mut Vec<i64>, sort: i64) {
-    let mut pairs: Vec<(String, i64)> = labels.drain(..).zip(counts.drain(..)).collect();
-
-    match sort {
-        1 => pairs.sort_by(|a, b| b.0.cmp(&a.0)),
-        2 => pairs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0))),
-        3 => pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))),
-        _ => pairs.sort_by(|a, b| a.0.cmp(&b.0)),
-    }
-
-    for (label, count) in pairs {
-        labels.push(label);
-        counts.push(count);
-    }
-}
-
-impl ACamera {
-    // get all camera makes and models from db
-    pub fn get_from_db(sort: i64) -> Result<Vec<Self>, String> {
-        let conn = open_conn()?;
-        let query = format!("SELECT UPPER(a.e_make), a.e_model, count(a.id) as count
-            FROM afiles a
-            JOIN afolders b ON a.folder_id = b.id
-            WHERE a.e_make IS NOT NULL AND a.e_model IS NOT NULL
-                AND a.id NOT IN (
-                    SELECT live_photo_video_id FROM afiles WHERE live_photo_video_id IS NOT NULL
-                ){} AND {}
-            GROUP BY UPPER(a.e_make), a.e_model
-            ORDER BY UPPER(a.e_make), a.e_model", AFile::album_filter_sql("a"), AFile::search_exclusion_condition("b"));
-
-        let mut stmt = conn.prepare(query.as_str()).map_err(|e| e.to_string())?;
-
-        let rows = stmt
-            .query_map(params![], |row| {
-                let make: String = row.get(0)?;
-                let model: String = row.get(1)?;
-                let count: i64 = row.get(2)?;
-                Ok((make, model, count))
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut hash_map: HashMap<String, (Vec<String>, Vec<i64>)> = HashMap::new();
-
-        for row_result in rows {
-            let (make, model, count) = row_result.map_err(|e| e.to_string())?;
-            let entry = hash_map
-                .entry(make)
-                .or_insert_with(|| (Vec::new(), Vec::new()));
-            entry.0.push(model); // Push model to Vec<String>
-            entry.1.push(count); // Push count to Vec<i64>
-        }
-
-        let mut cameras: Vec<Self> = hash_map
-            .into_iter()
-            .map(|(make, (mut models, mut counts))| {
-                sort_labeled_counts(&mut models, &mut counts, sort);
-                Self {
-                    make,
-                    models,
-                    counts,
-                }
-            })
-            .collect();
-
-        match sort {
-            1 => cameras.sort_by(|a, b| b.make.cmp(&a.make)),
-            2 => cameras.sort_by(|a, b| {
-                a.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&b.counts.iter().sum::<i64>())
-                    .then_with(|| a.make.cmp(&b.make))
-            }),
-            3 => cameras.sort_by(|a, b| {
-                b.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&a.counts.iter().sum::<i64>())
-                    .then_with(|| a.make.cmp(&b.make))
-            }),
-            _ => cameras.sort_by(|a, b| a.make.cmp(&b.make)),
-        }
-
-        Ok(cameras)
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ALens {
-    pub make: String,
-    pub models: Vec<String>,
-    pub counts: Vec<i64>,
-}
-
-impl ALens {
-    // get all lens makes and models from db
-    pub fn get_from_db(sort: i64) -> Result<Vec<Self>, String> {
-        let conn = open_conn()?;
-        let query = format!("SELECT UPPER(a.e_lens_make), a.e_lens_model, count(a.id) as count
-            FROM afiles a
-            JOIN afolders b ON a.folder_id = b.id
-            WHERE a.e_lens_make IS NOT NULL AND a.e_lens_model IS NOT NULL
-                AND a.id NOT IN (
-                    SELECT live_photo_video_id FROM afiles WHERE live_photo_video_id IS NOT NULL
-                ){} AND {}
-            GROUP BY UPPER(a.e_lens_make), a.e_lens_model
-            ORDER BY UPPER(a.e_lens_make), a.e_lens_model", AFile::album_filter_sql("a"), AFile::search_exclusion_condition("b"));
-
-        let mut stmt = conn.prepare(query.as_str()).map_err(|e| e.to_string())?;
-
-        let rows = stmt
-            .query_map(params![], |row| {
-                let make: String = row.get(0)?;
-                let model: String = row.get(1)?;
-                let count: i64 = row.get(2)?;
-                Ok((make, model, count))
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut hash_map: HashMap<String, (Vec<String>, Vec<i64>)> = HashMap::new();
-
-        for row_result in rows {
-            let (make, model, count) = row_result.map_err(|e| e.to_string())?;
-            let entry = hash_map
-                .entry(make)
-                .or_insert_with(|| (Vec::new(), Vec::new()));
-            entry.0.push(model);
-            entry.1.push(count);
-        }
-
-        let mut lenses: Vec<Self> = hash_map
-            .into_iter()
-            .map(|(make, (mut models, mut counts))| {
-                sort_labeled_counts(&mut models, &mut counts, sort);
-                Self {
-                    make,
-                    models,
-                    counts,
-                }
-            })
-            .collect();
-
-        match sort {
-            1 => lenses.sort_by(|a, b| b.make.cmp(&a.make)),
-            2 => lenses.sort_by(|a, b| {
-                a.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&b.counts.iter().sum::<i64>())
-                    .then_with(|| a.make.cmp(&b.make))
-            }),
-            3 => lenses.sort_by(|a, b| {
-                b.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&a.counts.iter().sum::<i64>())
-                    .then_with(|| a.make.cmp(&b.make))
-            }),
-            _ => lenses.sort_by(|a, b| a.make.cmp(&b.make)),
-        }
-
-        Ok(lenses)
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ALocation {
-    pub cc: String,
-    pub admin1: String,
-    pub names: Vec<String>,
-    pub counts: Vec<i64>,
-}
-
-impl ALocation {
-    // get all location admin1 and names from db
-    pub fn get_from_db(sort: i64) -> Result<Vec<Self>, String> {
-        let conn = open_conn()?;
-
-        let query = format!("SELECT COALESCE(a.geo_cc, ''), COALESCE(a.geo_admin1, ''), COALESCE(a.geo_name, ''), count(a.id) as count
-            FROM afiles a
-            JOIN afolders b ON a.folder_id = b.id
-            WHERE (COALESCE(a.geo_cc, '') <> ''
-                OR COALESCE(a.geo_admin1, '') <> ''
-                OR COALESCE(a.geo_name, '') <> '')
-                AND a.id NOT IN (
-                    SELECT live_photo_video_id FROM afiles WHERE live_photo_video_id IS NOT NULL
-                ){} AND {}
-            GROUP BY COALESCE(a.geo_cc, ''), COALESCE(a.geo_admin1, ''), COALESCE(a.geo_name, '')
-            ORDER BY a.geo_cc, a.geo_admin1, a.geo_name", AFile::album_filter_sql("a"), AFile::search_exclusion_condition("b"));
-
-        let mut stmt = conn.prepare(query.as_str()).map_err(|e| e.to_string())?;
-
-        let rows = stmt
-            .query_map(params![], |row| {
-                let cc: String = row.get(0)?;
-                let admin1: String = row.get(1)?;
-                let name: String = row.get(2)?;
-                let count: i64 = row.get(3)?;
-                Ok((cc, admin1, name, count))
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut hash_map: HashMap<(String, String), (Vec<String>, Vec<i64>)> = HashMap::new();
-
-        for row in rows {
-            let (cc, admin1, name, count) = row.map_err(|e| e.to_string())?;
-            let entry = hash_map
-                .entry((cc, admin1))
-                .or_insert_with(|| (Vec::new(), Vec::new()));
-            entry.0.push(name); // Push name to Vec<String>
-            entry.1.push(count); // Push count to Vec<i64>
-        }
-
-        let mut locations: Vec<Self> = hash_map
-            .into_iter()
-            .map(|((cc, admin1), (mut names, mut counts))| {
-                sort_labeled_counts(&mut names, &mut counts, sort);
-                Self {
-                    cc,
-                    admin1,
-                    names,
-                    counts,
-                }
-            })
-            .collect();
-
-        // Sort the locations by admin1
-        match sort {
-            1 => locations.sort_by(|a, b| b.admin1.cmp(&a.admin1)),
-            2 => locations.sort_by(|a, b| {
-                a.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&b.counts.iter().sum::<i64>())
-                    .then_with(|| a.admin1.cmp(&b.admin1))
-            }),
-            3 => locations.sort_by(|a, b| {
-                b.counts
-                    .iter()
-                    .sum::<i64>()
-                    .cmp(&a.counts.iter().sum::<i64>())
-                    .then_with(|| a.admin1.cmp(&b.admin1))
-            }),
-            _ => locations.sort_by(|a, b| a.admin1.cmp(&b.admin1)),
-        }
-
-        Ok(locations)
-    }
-}
-
-/// A map thumbnail cluster. `file_id` identifies a representative image for
-/// the cluster, while `count` contains every matching photo in the cell.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AGpsMapPoint {
-    pub rank: i64,
-    pub lat: f64,
-    pub lon: f64,
-    pub count: i64,
-    pub file_id: i64,
-}
-
-impl AGpsMapPoint {
-    pub fn get_map_points_from_db(params: &QueryParams) -> Result<Vec<Self>, String> {
-        let conn = open_conn()?;
-        let (joins, where_clause, sql_params) = AFile::build_search_query_parts(params);
-        let query = format!(
-            "SELECT AVG(gps_latitude) AS lat, AVG(gps_longitude) AS lon, COUNT(*) AS cnt, id AS file_id, MIN(query_rank) AS query_rank
-             FROM (
-                 SELECT a.id, a.gps_latitude, a.gps_longitude, ROW_NUMBER() OVER (ORDER BY {}) AS query_rank
-                 FROM afiles a
-                 LEFT JOIN afolders b ON a.folder_id = b.id
-                 LEFT JOIN albums c ON b.album_id = c.id
-                 {}{} AND a.gps_latitude IS NOT NULL AND a.gps_longitude IS NOT NULL
-                 GROUP BY a.id
-             )
-             GROUP BY ROUND(gps_latitude, 2), ROUND(gps_longitude, 2)",
-            AFile::build_order_clause(params), joins, where_clause,
-        );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let points = stmt
-            .query_map(final_params.as_slice(), |row| {
-                Ok(Self {
-                    lat: row.get(0)?,
-                    lon: row.get(1)?,
-                    count: row.get(2)?,
-                    file_id: row.get(3)?,
-                    rank: row.get(4)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(points)
-    }
-}
 
 /// Build `UPDATE <table> SET <column> = ?1 WHERE id = ?2` for the three
 /// `update_column` helpers. Both names are interpolated into the SQL text, so

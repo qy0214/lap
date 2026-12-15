@@ -61,6 +61,7 @@ mod t_protocol;
 mod t_similar;
 mod t_sqlite;
 mod t_sqlite_paging;
+mod t_sqlite_query;
 mod t_storage;
 mod t_cache_storage;
 mod t_startup;
