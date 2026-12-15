@@ -27,7 +27,7 @@
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
 | Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 65,485** |
-| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **490 / 0 / 11 ignored**（32.73 s） |
+| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **491 / 0 / 11 ignored**（29.38 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
 | cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138）；CI 数量锁口径 **251**（121+58+72，去重） |
@@ -51,7 +51,7 @@
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
-cargo test --bin Lap -- --test-threads=1                     → 490 passed / 0 failed / 11 ignored (32.73s)
+cargo test --bin Lap -- --test-threads=1                     → 491 passed / 0 failed / 11 ignored (29.38s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 139 个 crate-version 条目
@@ -74,7 +74,7 @@ pnpm audit --prod                                            → No known vulner
 
 | 指标 | 合并前 | 合并后 |
 |---|---|---|
-| Rust 源文件 / 行数 | 62 / 63,450 | **62 / 65,485**（+2,035 行，全是既有文件内改动） |
+| Rust 源文件 / 行数 | 62 / 63,450 | **62 / 65,516**（上游 +2,035 行；本轮的 query 限长与用例 +31 行） |
 | `#[tauri::command]` | 247 | **249**（新增 `edit_capture_metadata`、`search_geo_locations`） |
 | clippy pedantic+nursery | 4,802 | **4,843**（+41，去重后 2,428） |
 | cast 危险三类 | 452 | **458**（+6，全在 `cast_possible_truncation`） |
@@ -88,7 +88,7 @@ pnpm audit --prod                                            → No known vulner
 ### 1b.2 新增 IPC 面复审
 
 - `edit_capture_metadata`：只接受 catalog 内的 `file_ids` + 结构化 `changes`，日期走 `format_capture_timestamp`（拒绝越界年份）、GPS 走 `validate_gps_coordinates` + `is_finite` 校验，非法 `date_mode`/`gps_mode` 直接报错；函数本身**只改库、不碰文件**，落盘仍走既有的 XMP writeback 队列（`validate_destructive_target` 所在的那条路径），没有新开旁路的文件写入面。
-- `search_geo_locations`：查询走内存城市库 `GEOCODER.search_by_name`（无 SQL 拼接），`limit` 被 `clamp(1, 30)`，返回结构体只回地理名称与坐标，不回文件路径。**唯一未收敛点**：`query` 长度未设上限（客户端自用，无跨用户输入），记为 §1b.4 的低危项。
+- `search_geo_locations`：查询走内存城市库 `GEOCODER.search_by_name`（无 SQL 拼接），`limit` 被 `clamp(1, 30)`，返回结构体只回地理名称与坐标，不回文件路径。**`query` 已限长**：`normalized_geo_query` 先 `trim`，超 **120 字符**（按 `chars()` 计，不按字节，所以 120 个汉字不被误杀）直接返回 `Search query is too long`，空白串走 `Ok(vec![])` 不进 `spawn_blocking`；前端该调用点已有 try/catch（失败即清空候选），不会把错误弹给用户。
 
 ### 1b.3 数据层复审（合并最容易埋雷的地方）
 
@@ -111,7 +111,8 @@ pnpm audit --prod                                            → No known vulner
 
 1. **中**：迁移 31 会让**已升级的老库**重建一次 FTS5 索引（406k 行库按迁移 29 的实测是一次性重建成本），升级首启会慢一拍；只影响一次，不做增量优化。
 2. **低**：上游 `dedup` 新增"忽略 JPEG 元数据"判定分支（`b655ca6b`），默认关闭，但一旦开启会让"仅元数据不同"的图片进同一组 —— 语义变更已由上游 30 个文件的自带测试覆盖，未额外加我们的回归。
-3. **低**：`search_geo_locations` 的 `query` 未限长（见 §1b.2）。
+
+> 原本列在这里的第三条（`search_geo_locations` 的 `query` 未限长）已修复：120 字符上限 + 按字符计 + 超限报错，见 §1b.2。
 
 ---
 

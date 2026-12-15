@@ -4217,12 +4217,31 @@ pub fn preview_geo_location(latitude: f64, longitude: f64) -> Result<GeoLocation
     })
 }
 
+/// Longest place-name query the location box accepts. The geocoder tokenizes
+/// the whole string against the in-memory city table, so an unbounded IPC
+/// payload is pure waste; 120 characters is far beyond any real place name.
+const MAX_GEO_QUERY_CHARS: usize = 120;
+
+fn normalized_geo_query(query: &str) -> Result<String, String> {
+    let trimmed = query.trim();
+    if trimmed.chars().count() > MAX_GEO_QUERY_CHARS {
+        return Err(format!(
+            "Search query is too long (max {MAX_GEO_QUERY_CHARS} characters)"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 pub async fn search_geo_locations(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<GeoLocationSearchResult>, String> {
     let cap = limit.unwrap_or(12).clamp(1, 30);
+    let query = normalized_geo_query(&query)?;
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         t_utils::GEOCODER
             .search_by_name(&query, cap)
@@ -6238,4 +6257,20 @@ pub async fn gpu_pack_remove() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(t_gpu_pack::remove)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod geo_query_tests {
+    use super::{MAX_GEO_QUERY_CHARS, normalized_geo_query};
+
+    #[test]
+    fn trims_the_query_and_caps_it_in_characters_not_bytes() {
+        assert_eq!(normalized_geo_query("  Kyoto  ").unwrap(), "Kyoto");
+        assert_eq!(normalized_geo_query("   ").unwrap(), "");
+        assert!(normalized_geo_query(&"a".repeat(MAX_GEO_QUERY_CHARS)).is_ok());
+        // 120 CJK characters are 360 bytes: the cap must not reject them.
+        assert!(normalized_geo_query(&"东".repeat(MAX_GEO_QUERY_CHARS)).is_ok());
+        let error = normalized_geo_query(&"a".repeat(MAX_GEO_QUERY_CHARS + 1)).unwrap_err();
+        assert!(error.contains("too long"), "{error}");
+    }
 }
