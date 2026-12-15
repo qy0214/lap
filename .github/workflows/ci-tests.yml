@@ -92,6 +92,13 @@ jobs:
         working-directory: src-vite
         run: pnpm build
 
+      # Component tests mount the real SFCs against jsdom, so they gate: they are
+      # deterministic and cover flows (batch refresh counters, field visibility,
+      # empty-state timing) that node --test cannot reach.
+      - name: Frontend component tests
+        working-directory: src-vite
+        run: pnpm run test:component
+
       - name: Frontend tests
         working-directory: src-vite
         continue-on-error: true
