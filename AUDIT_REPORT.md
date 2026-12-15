@@ -1,7 +1,7 @@
 # LAP Performance Experiment — 审计总报告（四轮合并 + 全项目复核）
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `030efa20`（修复轮）
-最后更新：2026-12-16（修复轮 `7472030d`→`030efa20` 做完 §5 剩余 7 项；记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `cf094c47`（第六轮计划执行轮）
+最后更新：2026-12-16（第六轮 `96112d85`→`cf094c47` 做完 §10 阶段 A/B/C；此前第五轮 `6e674be4`→`0aa249b4`；修复轮 `7472030d`→`030efa20`；记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
 合并来源：`AUDIT_REPORT.md`（第一轮，`de97694d`）、`AUDIT_REPORT_2.md`（第二轮，`9b4fbe40`）、`AUDIT_REPORT_3.md`（第三轮，`eec8c939`）、`AUDIT_REPORT_4.md`（第四轮 + 收尾轮，`fad425b6`→`521dd24b`）
 合并后：分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。`521dd24b` 之后的修复轮（`ca5ec8cf` 合并报告、`52076c55`+`e5e35288` 让 CI 真阻断并接线 47 个测试文件、`16f8bba2`→`ff3be38d` 和解最后 13 个测试文件、`7472030d`→`030efa20` 做掉 N4–N12）已全部回填进本报告。
 
@@ -25,14 +25,18 @@
 > 之后合并上游 `julyx10/lap` 的 11 个提交（`f6875ce0..fbc4106a`，含 IPTC 位置字段与 Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等）再补两个收尾提交（`038269b2` clippy、`7ede9a4c` 前端测试基线），**下列数字已在该 HEAD 重跑**：Rust 476 → 490 通过（上游新增 14 个用例）、`clippy -D warnings` 与 `count_unwraps` 基线不变（0 / 166）；前端 `test:all` 在合并后一度把上游新文件 `viewFocus.test.mjs` 漏在门禁之外（详见 §1b.4 S1），补回后 537 → **554 用例 / 60 个文件**；`tauri.conf.json`、capabilities、`Cargo.toml` 在上游同步中未被改动，CSP 与能力面收窄保持原样。
 
 > 第五轮计划的两阶段随后执行到 `0aa249b4`（阶段 1：运行期日志 + 4 处静默失败上报 + 22 处危险 cast 收敛；阶段 2 的 T5/T16：前端类型门禁三套归零）。这批提交只动前端、CI 与文档，**没有 `.rs` 改动**，所以下表 Rust 行仍沿用 `7ede9a4c` 的实测值；前端门禁则在该 HEAD 重跑，见下面的命令块。
+>
+> 第六轮（§10）随后把阶段 A/B/C 全部做完到 `cf094c47`：T2 启动期 pending 计数 + 告警去重、T3 迁移 31 的 FTS 重建改分块、T17 切片测试助手、T7 组件用例 3→6 文件、T6 truncation 121→78、T8 `impl Person`/`Face` 搬出 `t_sqlite.rs`（新增 `t_sqlite/person.rs` 829 行）、T15 `Home` chunk 480.56→42.42 KB。下表与命令块已在该 HEAD 重跑；Rust 侧测试 493→**495**（T2/T3 各 1 条新用例）。**阶段 D（T9–T13）按计划仍未开始。**
+
+> 口径说明：下表 LOC 自本轮起按 `src-tauri/src/**/*.rs` 的物理行（含空行）统计，与早前口径不同，该行不做纵向比较。
 
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
-| Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 65,485** |
-| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **493 / 0 / 11 ignored**（31.28 s） |
+| Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **64 / 70,725**（含新模块 `t_sqlite/person.rs` 829 行；口径见上） |
+| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **495 / 0 / 11 ignored**（30.33 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
-| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138）；CI 数量锁口径 **251**（121+58+72，去重） |
+| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **208**（78+58+72，CI 数量锁去重口径），truncation 121→**78**、sign/wrap 不动；含 bin/test 双份的全量数本轮未逐条重数 |
 | 生产 `unwrap/expect/panic!` | 未测 | 未测 | 177 | 166 | **166 ≤ 166**（门禁绿） |
 | RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
 | 前端依赖漏洞 | 未测 | 未测 | 47（31 high） | 0 | **0**（`pnpm audit --prod`） |
@@ -42,8 +46,8 @@
 | TODO / FIXME / HACK | 0 | 0 | 0 | 0 | **0** |
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
 | release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
-| 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
-| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **61 / 65 文件**（`test:all` 60 文件 / 555 用例 + `test:locales` 1 文件 / 2 用例 + `test:component` 3 文件 / 8 用例（vitest glob），全绿；仅 `tagFilter.browser` 需 Playwright 宿主。上游同步曾把新文件 `viewFocus.test.mjs` 漏在 `test:all` 外，见 §1b.4） |
+| 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **6 文件 / 19 用例全绿**（新增 `backupDialog`、`restoreDialog`、`fileDeleteDialog`，每个都锁「破坏性操作前必须确认」） |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **62 / 66 文件**（`test:all` 61 文件 / 559 用例 + `test:locales` 1 文件 / 2 用例 + `test:component` 6 文件 / 19 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主）。本轮新增 `sliceSource` 助手与用例，已同步接入 `test:all` |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端类型门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **三套全绿**：`tsc`（`.ts` 5,921 行）/ `checkJs`（`.js` 3,996 行）/ `vue-tsc`（87 个 SFC 的 `<script>` 31,970 行），合计 41,887 行 = 前端 68%，见 R6 |
 | 前端类型棘轮基线 | — | — | — | — | **`.js` 0**（696→488→12→9→0）、**`.vue` 0**（278→0），两个 `TYPE_ERRORS_*_BASELINE.txt` 只降不升 |
@@ -54,18 +58,19 @@
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
-cargo test --bin Lap -- --test-threads=1                     → 493 passed / 0 failed / 11 ignored (31.28s)
+cargo test --bin Lap -- --test-threads=1                     → 495 passed / 0 failed / 11 ignored (30.33s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
+python scripts/count_casts.py <pedantic.json>                 → trunc 78 / sign 58 / wrap 72（全部 ≤ 基线）
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 136 个顶层 crate-version 条目（56 个重复包名）
 pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
 pnpm run typecheck:js                                        → 0 错误（基线 0，696→0）
 pnpm run typecheck:vue                                       → 0 错误（基线 0，278→0，全量 8.9 s）
-pnpm run test:component                                      → 3 files / 8 tests passed (5.79s)
-pnpm run test:all                                            → 555 passed / 0 failed（60 个文件）
+pnpm run test:component                                      → 6 files / 19 tests passed (3.08s)
+pnpm run test:all                                            → 559 passed / 0 failed（61 个文件）
 pnpm run test:locales                                        → 2 passed / 0 failed（基线已收紧到 37）
-pnpm run build                                               → 通过（1.98s）
+pnpm run build                                               → 通过（2.04s）；Home chunk 480.56 → **42.42 KB**（gzip 13.68），Content 独立成 433.29 KB 懒加载块
 pnpm audit --prod                                            → No known vulnerabilities
 ```
 
@@ -208,6 +213,7 @@ pnpm audit --prod                                            → No known vulner
 | **N4–N12 修复轮** | `030efa20` | 逐项取证后按「配置/CI/文档」三类落刀（`7472030d` 安全面、`5c4d98e8` 更新通道、`030efa20` CI） | 阻断项 0；N4–N7/N9/N11/N12 全部闭环 | — |
 | **第五轮** | `8a3d24a1` | 换轴：只看运行时行为 —— 并发写入（4 个连接工厂）、迁移原子性、静默失败、破坏性守卫覆盖面；并主动否证 3 个假设 | 阻断项 0、高危 0；新增 4 项低危 | **V1–V4（见 §1c）** |
 | **第五轮计划执行** | `6e674be4` → `0aa249b4` | 按 §9 落地：阶段 1（轮转日志、4 处静默失败上报、`console.log` 清零）与阶段 2 的 T5/T16（`.js` + `.vue` 类型门禁，696→0 / 278→0） | 阻断项 0；门禁由「五套」扩到「七套」，且全部归零 | 无新增风险；顺带修掉 4 处上游死引用（R6 附注） |
+| **第六轮计划执行** | `96112d85` → `cf094c47` | 按 §10 落地阶段 A/B/C：T2 启动期 pending 计数 + 告警去重、T3 FTS 重建分块、T17 切片测试助手、T7 三个破坏性弹窗用例、T6 truncation 121→78、T8 `Person`/`Face` 搬出（781+35 行）、T15 `Home` chunk 480.56→42.42 KB | 阻断项 0；Rust 测试 493→495，前端 `test:all` 555→559、组件用例 8→19 | 新增 1 个 Rust 模块（`t_sqlite/person.rs`）；`CAST_BASELINE` 与 4 个文档同步下调 |
 
 四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。第五轮（§1c）**未新增阻断项**，新增 3 项低危静默失败（V1–V3）。
 
@@ -308,17 +314,17 @@ pnpm audit --prod                                            → No known vulner
 
 以下 10 项在本轮 HEAD 上**仍然存在**，逐条给出证据与当前量级。
 
-### R1 🟡 M6：`t_sqlite.rs` 仍是 13,507 行的单文件
+### R1 🟡 M6：`t_sqlite.rs` 仍是 12,766 行的单文件（第二轮拆分已落地）
 
-- 现状（`0aa249b4` 实测）：[t_sqlite.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite.rs) **13,507 行** = 生产 **11,080 行** + 22 个 `#[cfg(test)] mod` 约 2,430 行，占 Rust 总量（65,485 行）**20.6%**；`t_utils.rs` 6,545、`t_cmds.rs` 6,276 次之。单块最大的是 `impl AFile`（2,837→7,867，**5,030 行**）。
-- 已拆分：`t_sqlite_paging.rs`（77 行，分页）、`t_sqlite_query.rs`（1,273 行，20 个只读查询 + `ACamera`/`ALens`/`ALocation`/`AGpsMapPoint` 四个 facet）。累计已搬出 **1,350 行**。
-- 未拆分（下一刀候选，按风险升序）：`impl Person` + `impl Face`（9515–10349，**834 行**，含 `get_page`）→ `search_similar_images` 与 dedup 扫描 → `impl Album`（783 行）→ `impl AFile`（5,030 行，风险最高，须放到最后）。
-- 未修原因：一次性大拆的风险大于收益，需按「只读查询」分批，每刀以 493 测试为门槛。第二刀的目标与验收见 §10 T8。
+- 现状（`cf094c47` 实测）：[t_sqlite.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite.rs) **12,766 行**，其中第一个 `#[cfg(test)] mod` 起于 **9,620 行**，其后是 3,146 行测试（测试是**插在**生产代码里而不是集中在末尾，所以"生产行数"不能按前缀算）。占 Rust 总量（70,725 行）**18.1%**；`t_utils.rs` 6,545、`t_cmds.rs` 6,275 次之。单块最大的是 `impl AFile`（**5,030 行**）。
+- 已拆分：`t_sqlite_paging.rs`（77 行，分页）、`t_sqlite_query.rs`（1,273 行，20 个只读查询 + `ACamera`/`ALens`/`ALocation`/`AGpsMapPoint` 四个 facet）、[t_sqlite/person.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite/person.rs)（**829 行**：`Person`/`PersonPage`/`PersonPageRequest`/`PersonPageRefreshSummary`/`Face` 的类型 + `impl Person` + `impl Face`，`get_page` 在内）。累计已搬出 **2,166 行**。
+- 未拆分（下一刀候选，按风险升序）：`search_similar_images` 与 dedup 扫描 → `impl Album`（783 行）→ `impl AThumb` → `impl AFile`（5,030 行，风险最高，须放到最后）。`impl Person`/`Face` 已在第六轮搬完。
+- 未修原因：`impl AFile` 单块 5,030 行、方法互相调用稠密，一次性拆的风险大于收益；每刀以 495 测试 + clippy 0 + unwrap 166 + cast 只降为门槛。
 
-### R2 🟡 M8：组件测试只覆盖 87 个 `.vue` 中的 3 个
+### R2 🟡 M8：组件测试覆盖 87 个 `.vue` 中的 6 个
 
-- 现状：`src-vite/tests/components/` 3 个用例文件（`Content.vue` 空态、`FileInfo.vue` 字段可见性、`RefreshFileInfoDialog.vue` 批量刷新计数），8 个断言组。
-- 未覆盖的高风险组件：`ImageViewer`、`Montage`、`Settings`（1,600+ 行）、`Sidebar`（筛选/计数）、`BackupDialog`。
+- 现状（`cf094c47`）：`src-vite/tests/components/` **6 个用例文件 / 19 个用例** —— `Content.vue` 空态、`FileInfo.vue` 字段可见性、`RefreshFileInfoDialog.vue` 批量刷新计数，加上第六轮新增的 `BackupDialog`（写盘前必须选路径、后端失败保持打开）、`RestoreDialog`（未解析文件不可恢复、已存在库一律 rename 不覆盖）、`FileDeleteDialog`（`warningOk` + `focusCancel`、RAW/JPEG scope 只接受合法值）。
+- 未覆盖的高风险组件：`ImageViewer`（2,509 行）、`Settings`（2,349 行）、`Montage`、`Sidebar` 筛选/计数。三者都是"挂载即拉全量 store + Tauri API"的重组件，jsdom 里挂载的桩成本高于用例收益，第六轮因此改选三个**破坏性弹窗**（真正的误操作入口），而不是硬挂两个 2.5k 行视图。
 - 未修原因：E2E（Playwright）打包与维护成本高于当前收益，已明确不引入；组件层按需补。
 
 ### R3 🟡 M3：FFI 解码只有畸形样本，没有 fuzz 与真实语料
@@ -353,11 +359,12 @@ pnpm audit --prod                                            → No known vulner
 - **同时修掉的上游遗留缺陷**（不是类型洁癖，是把死代码接回真实语义）：`uiStore.isFullScreen` 在 `94c45c42` 把全屏本地化到 ImageViewer 时被删，但 `Home.vue`/`Content.vue` 的 7 处 `!uiStore.isFullScreen` 守卫仍在（恒为 `true`，等于从未生效）；`config.settings.grid.size` 不存在（应为 `sizePosition`，布局缓存键一直少一项）；`SettingsAbout.vue` 的 `v-if="autoUpdateEnabled"` 引用了一个从未定义的变量（自动检查更新的开关因此永久隐藏）；`resolveExternalAppTarget` 的判别联合把 4 个 `kind` 塞进一个成员，导致 `target.paths` 永远不是已知属性。
 - **约束（已被测试固定下来，后续改动注意）**：`tests/tagTree.test.mjs`、`tests/fileInfoMetadata.test.mjs` 会**直接 eval 源码片段**（`new Function` / `compileToFunction`），所以 ⑴ 这两处被切片的脚本要有 TS 语法就必须显式 `ts.transpile`，⑵ 模板表达式里**不能写 TS 类型断言**（`as`），`$event.target` 的断言只能下沉到脚本函数里。
 
-### R7 ⛔ cast 仍有 458 处（危险三类）
+### R7 ⛔ cast 仍有 208 处（危险三类，truncation 已降到 78）
 
-- 现状（pedantic JSON 口径，上游同步后重测）：`cast_possible_truncation` 204、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。`--all-targets` 会把同一处报两遍（bin/test），去重后为 **121 / 58 / 72**。
-- 第四轮的 731 → 458，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`；合并带入 +6（`truncation` 198→204，另两类不变）。
-- **已加 CI 数量锁**：`scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72），默认按 lint+文件+行+消息去重；某类只要比基线多一条就让 `Dangerous cast baseline` 步骤红，只能降不能升。剩余 458 处的逐处收敛仍是 P2。
+- 现状（pedantic JSON 口径，第六轮后重测）：`cast_possible_truncation` **78**、`cast_sign_loss` 58、`cast_possible_wrap` 72（CI 去重口径）；含 bin/test 双份的全量为 truncation 约 138、sign 116、wrap 138。`cast_lossless` 108、`cast_precision_loss` 110（信息性）。
+- 第四轮 731 → 458，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`；第六轮 458 → **208**（去重口径），其中 truncation 121→78。
+- **第六轮的 43 处构成要看清**：只有 **8 处是生产代码**（`t_embedded_jpeg` 的段长/缩略图长度、`t_motion_photo` 的 `u64→usize` 偏移、`t_af_area` 的 orientation、`t_dedup` 的 orientation），其余 **35 处是测试夹具里的长度字段**（`metadata/embedded.rs`、`packets.rs`、`system.rs`、`xmp.rs` 的 `*_tests` 模块与 `t_dedup` 的 test helper）——夹具里用 `as u16` 写长度，越界时会悄悄回绕成一个小长度，被测代码就不再测它声称的东西，所以按同一个 helper（`u16_len`/`u32_len`，`u16::try_from(...).unwrap_or(MAX)`）统一。**因此下一档必须落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个生产热点上，不能靠夹具凑数。**
+- **已加 CI 数量锁**：`scripts/count_casts.py` + `CAST_BASELINE.txt`（78/58/72），默认按 lint+文件+行+消息去重；某类只要比基线多一条就让 `Dangerous cast baseline` 步骤红，只能降不能升。
 
 ### R8 ⛔ pedantic/nursery 4,843 条（风格噪声）
 
@@ -564,9 +571,9 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ## 8. 结论与建议优先级
 
-**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 493/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 **495/0**，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 4 项低危（V1–V3 静默失败、V4 `console.log` 残留），不改变可发布判定。第五轮计划已执行到 `0aa249b4`（§9），剩余项转入 **§10 第六轮计划**。
+第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 4 项低危（V1–V3 静默失败、V4 `console.log` 残留），不改变可发布判定。第五轮计划已执行到 `0aa249b4`（§9），第六轮阶段 A/B/C 已执行到 `cf094c47`（§10），阶段 D 仍是跟踪项。
 
 本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（合并后 60 文件 / 555 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。上游同步轮（`f6875ce0..781dfe31`）再按 §1b 复审一遍新增面：门禁因新测试文件漏接而复发的 N2、上游过期的布局断言、CRLF 引发的假失败全部修掉后才判定可发布。
 
@@ -575,20 +582,22 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | 优先级 | 项 | 动作 | 成本 |
 |---|---|---|---|
 | ✅ 已完成 | V1–V4（五轮） | 4 处静默失败写 `WARN`（`t_log.rs`，2 MiB 轮转）、连接池高水位告警、61 处 `console.log` 拆分处理（28 删 / 33 升 `console.error`）+ `esbuild.pure` 兜底 —— §9 T1/T4/T14 | 小 |
-| P1 | §1c.1 观察 | 连接池加高水位告警；迁移 31 的 FTS 重建改后台执行 + 进度事件 —— §9 T3/T4 | 中 |
+| P1 | §1c.1 观察 | 迁移 31 的 FTS 重建改后台执行 + 进度事件 —— T3 已做「分块 + 回调、仍同步」，后台化需先有索引状态位（§10 T3） | 中 |
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
-| ✅ 已完成 | N2 | `test:all` 覆盖 61/65 文件（555 用例）+ `test:locales` 1 文件 + `test:component` 3 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性。上游同步把新文件 `viewFocus.test.mjs` 漏在聚合入口外，已在复审中补回（§1b.4 S1） | 中 |
+| ✅ 已完成 | N2 | `test:all` 覆盖 **62/66 文件（559 用例）** + `test:locales` 1 文件 + `test:component` **6 文件 / 19 用例**进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性。上游同步把新文件 `viewFocus.test.mjs` 漏在聚合入口外，已在复审中补回（§1b.4 S1） | 中 |
 | ✅ 已完成 | N13 | 上游 11 个提交同步并复审新增面：迁移撞号改判 31、FTS5 扩到 12 列（否则 ≥3 字符搜不到城市/国家）、2 个新 IPC 命令的输入校验确认、`-D warnings` 与门禁回流全部修掉（§1b） | 中 |
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | ✅ T5 ①②③ | R6 | `.js` 已进 `checkJs` 并装棘轮（696→9→**0**，`typecheck:js` CI 阻断）；`.ts` 的 strict 保持不动 | 中 |
 | ✅ T16 ①②③④ | R6 的 `.vue` 盲区 | `vue-tsc` 覆盖 31,970 行 SFC `<script>`（原 0 覆盖），**278 → 0**，棘轮 + CI 阻断；顺带修掉 4 处上游遗留的死引用，见 §4 R6 与 §9 T16 | 大 |
-| P2 | R7 | cast 收敛：**数量锁已加**（`scripts/count_casts.py`，基线 121/58/72，CI 阻断）；剩余 458 处按链路逐步收敛 | 中 |
+| ✅ T6 | R7 | cast 收敛：数量锁基线从 121/58/72 下调到 **78/58/72**，CI 阻断；剩余 truncation 78 处的生产热点是 `t_sqlite.rs`(26)/`t_utils.rs`(17) | 中 |
+| ✅ T7 | R2 | 组件用例 **3 → 6 文件 / 19 用例**：新增 `BackupDialog`、`RestoreDialog`、`FileDeleteDialog`，每个都锁「破坏性操作前必须确认」（含 `focusCancel` 默认焦点） | 中 |
 | ✅ 已完成 | N7 | 上游通道在通道切换处显式写出「会覆盖实验版」并用警示色显示 | 小 |
 | ✅ 已完成 | N11/N12 | 钉死 `packageManager: pnpm@12.29.0` + `engines`，CI 改 corepack（顺带修掉 pnpm 9 装不上 workspace 的真实故障）；模型下载缓存命中即跳过，缺 token 显式 `::warning::` | 小 |
 | ✅ 已完成 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |
-| 持续 | R1 | `t_sqlite.rs` 按「只读查询」分批拆分（下一刀：`get_page`/`query_files`） | 大 |
+| 持续 | R1 | `t_sqlite.rs` 按「只读查询」分批拆分（第三刀候选：`search_similar_images`/dedup 扫描 → `impl Album`；`Person`/`Face` 已搬出） | 大 |
+| ✅ T15 | 前端首包 | `Content.vue` 改动态 `import()`：`Home` chunk **480.56 → 42.42 KB**（gzip 143.47 → 13.68），Content 独立成 433.29 KB 懒加载块，入口 40.88 KB | 小 |
 | 持续 | R3 | FFI fuzz 目标 + 真实 heif/libraw 语料 | 大 |
 | 跟踪 | R4/R5 | `windows-sys` 代际分裂、`little_exif → quick-xml` 上游公告 | 等上游 |
 
@@ -596,7 +605,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ## 9. 第五轮修复与优化计划（执行状态）
 
-**执行状态（`0aa249b4`）**：阶段 1 的 T1/T4/T14 与阶段 2 的 T5、T16 已完成并进 CI；T2 暂缓（需 schema 变更）、T3 未开始；阶段 3 全部未开始。剩余项已转入 **§10 第六轮计划**。
+**执行状态（`0aa249b4` → `cf094c47`）**：阶段 1 的 T1/T4/T14、阶段 2 的 T5/T16 在第五轮完成；阶段 1 的 T2/T3 与阶段 2 的 T6/T7/T8 在第六轮完成（见 §10）；阶段 3 全部未开始，仍挂在 §10 阶段 D。
 
 原则：**先补可观测性，再动性能与结构**。每一项都必须给出验收口径，且任何一项都不得让现有门禁变差（clippy 0 / `cargo test` ≥493 / unwrap ≤166 / cast 只降 / `test:all` ≥555 / 语言棘轮只降 / 类型棘轮保持 0）。
 
@@ -605,8 +614,8 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
 | ✅ T1 | 4 处静默失败加日志，**不改变返回值语义** | 新增 `t_log.rs`；`t_sqlite.rs:4782`（metadata_pending）、`:9592`/`:9958`（人物头像）、`t_thumb_store.rs:208` | 已完成：4 处均写 `WARN`；`cargo test` **493**；unwrap 仍 166；cast 锁 121/58/72 未变 |
-| T2 | `metadata_pending` 清理失败时保留标志（已随 T1 生效，标志天然不清）+ 记录文件 id；「只重试一次」需要新增计数列，暂缓 | `t_sqlite.rs:4782-4793` | 日志已含 file id；计数列待 schema 变更再评估 |
-| T3 | 迁移 31 的 FTS 重建：**改成分块重建 + 进度事件，仍同步完成**（原计划的「后台执行」放弃） | `t_migration.rs` 迁移 31 | 未开始。放弃后台化的理由：索引未建完时搜索会静默返回空，必须先有「索引状态位」才谈后台 |
+| ✅ T2 | `metadata_pending` 清理失败时保留标志（已随 T1 生效）+ 告警按 file_id 去重；**不加计数列** | `t_sqlite.rs`（`clear_metadata_pending`、`report_metadata_pending_backlog`） | 已完成（第六轮）：启动时 `COUNT(*) WHERE metadata_pending = 1` 打一条 `INFO`；同一 file_id 每进程最多一条 `WARN`（上限 1,024 条）；1 条用例锁「同 id 只告警一次 + 满了不再增长」 |
+| ✅ T3 | 迁移 31 的 FTS 重建：**改成分块重建 + 进度回调，仍同步完成**（原计划的「后台执行」放弃） | `t_migration.rs`（`rebuild_search_index_with_progress`） | 已完成（第六轮）：按 `id` 区间每 5,000 行一次 `INSERT ... SELECT`，块间回调 `(done,total)` 打 `INFO`；1 条用例锁「进度单调 + 最后一块可被 trigram 命中」。放弃后台化的理由不变：索引未建完时搜索会静默返回空，必须先有「索引状态位」 |
 | ✅ T4 | 连接池高水位告警：`pool.len() > 32` 时 warn 一次 | `t_sqlite.rs:10317-10323`、`:10416-10425` | 已完成：`POOL_HIGH_WATER=32` + `AtomicBool` 只报一次 |
 | ✅ T14 | 61 处 `console.log`：28 处删除、33 处 `catch` 里的失败上报升级为 `console.error`；并加 `esbuild.pure` 兜底 | `src-vite/src/**`、`vite.config.js`、`tests/thumbnail-scheduler.test.mjs` | 已完成：产物 `console.log` = 0、`console.error` = 19；`test:all` 555/0 |
 
@@ -615,9 +624,9 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
 | ✅ T5 ①②③ | R6 分三步：① 补 `*.svg` 等资源声明（208 条 TS2307 清零，696→488）；② `tsconfig.jscheck.json`（`checkJs`，只关 `noImplicitAny`）+ 棘轮脚本与 CI 步骤（488→12→9）；③ 收尾 9 条 state 默认值推断问题后门禁归零 | `src/assets.d.ts`、`tsconfig.jscheck.json`、`scripts/typecheck-js.mjs`、`TYPE_ERRORS_BASELINE.txt`、CI | 全部完成：基线 **0**（`statusBarFields`/`externalApps`/`activateTick`/`resize`/`inputStack` 均已补 JSDoc），CI 阻断 |
-| T6 | R7 按文件收敛 `cast_possible_truncation`：先 `t_sqlite.rs`（lint 热点 374） | `t_sqlite.rs`、`CAST_BASELINE.txt` | 121 → ≤80，每降一档同步下调基线（只降不升） |
-| T7 | R2 补三个高危组件的交互用例：`Settings.vue`、`ImageViewer.vue`、`BackupDialog.vue` | `src-vite/tests/*.test.mjs` + `test:component` | 组件测试从 3 → 6 个文件；每个至少 1 条"破坏性操作前需确认"的断言 |
-| T8 | R1 第二刀：`get_page` / `query_files` 出 `t_sqlite.rs` | 新 `t_sqlite_paging.rs` | ~~12,524 → ≤11,700~~ **阈值被上游合并作废**（现 13,507 行），改按 §10 T8：搬 `impl Person` + `impl Face`，生产行 11,080 → ≤10,300 |
+| ✅ T6 | R7 按文件收敛 `cast_possible_truncation`：`metadata/*` 的段长/块长编码器 + `t_embedded_jpeg`/`t_motion_photo`/`t_af_area`/`t_dedup` 的整数收窄 | `metadata/packets.rs`（`u16_len`/`u32_len`）、各调用点、`CAST_BASELINE.txt` | 已完成（第六轮）：121 → **78**，sign 58 / wrap 72 不动，`CAST_BASELINE.txt` 同步下调。**构成**：生产 8 处、测试夹具 35 处；下一档必须落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 的生产热点（§4 R7） |
+| ✅ T7 | R2 补破坏性弹窗的交互用例：`BackupDialog.vue`、`RestoreDialog.vue`、`FileDeleteDialog.vue` | `src-vite/tests/components/*.test.js` + `test:component` | 已完成（第六轮）：3 → **6 文件 / 19 用例**；每个文件都锁「破坏性操作前必须确认」（`focusCancel` 默认焦点、无路径不落盘、已存在库一律 rename 不覆盖、非法 scope 不 emit）。**替代说明**：原计划的 `Settings.vue`/`ImageViewer.vue` 各 2.3k/2.5k 行，挂载即拉全量 store + Tauri API，桩成本高于收益，改为覆盖真正会发生误操作的三个弹窗；两者仍留在 R2 的未覆盖清单 |
+| ✅ T8 | R1 第二刀：`Person`/`Face` 的类型与 `impl` 一起搬出 | 新 [t_sqlite/person.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite/person.rs)（829 行）+ `mod person;` + `pub use person::{Face, Person, PersonPage, PersonPageRequest};` | 已完成（第六轮）：`t_sqlite.rs` **13,507 → 12,766 行**（搬出 781 行 impl + 35 行类型，新增 5 行模块声明）；495 测试通过、clippy 0、unwrap 166、cast 不变。**口径修正**：原估「生产行 11,080 → ≤10,300」基于"测试都在文件末尾"的错误假设，实际第一个 `#[cfg(test)] mod` 起于 9,620 行、测试是插在生产代码之间的，因此生产行数不可按前缀计算；`impl AFile`（5,030 行）仍是最高风险块，留给下一刀 |
 | ✅ T16 ①②③④ | **R6 的 `.vue` 盲区**：引入 `vue-tsc` 覆盖 87 个 SFC 的 `<script>`（79 个 `lang="ts"` 30,126 行 + 8 个 JS 1,844 行 = **31,970 行**，是已受检代码的 3.1 倍）。四步全部完成：① `tsconfig.vue.json`（`--noEmit`，只关 `noImplicitAny`）；② 棘轮（`scripts/typecheck-vue.mjs` + `TYPE_ERRORS_VUE_BASELINE.txt`）+ CI 阻断；③ 按 `stores/` → `common/` → `views/` → `components/` 收敛；④ 模板与脚本合并计数（`vue-tsc` 不标注来源），模板专属诊断在 §4 R6 单列 | `src-vite/tsconfig.vue.json`、`scripts/typecheck-vue.mjs`、`TYPE_ERRORS_VUE_BASELINE.txt`、`package.json`、CI | **278 → 0**（本机全量 8.9 s）。根因只有 5 个塌陷点：pinia `persist` 增强缺失导致 store 的 getters/actions 整体消失、`sidebarIndex` 字面量 `1`（45 条 `TS2367`）、`countUpdateRequest: null` 推出 `never`、`[]` 推成 `never[]`、`NodeJS.Timeout` 不存在。**已付代价**：新增唯一一个构建期 devDependency `vue-tsc 3.4.1`（连带 `pnpm-lock`；`glob@13` 废弃与 `vite` peer 告警不影响构建） |
 
 ### 阶段 3：长期项（人力允许再做）
@@ -646,24 +655,27 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ---
 
-## 10. 第六轮修复与优化计划（2026-12-16，起点 `0aa249b4`）
+## 10. 第六轮修复与优化计划（执行状态，`96112d85` → `cf094c47`）
+
+**执行状态**：**阶段 A / B / C 全部完成**（T2、T3、T17、T7、T6、T8、T15），**阶段 D（T9–T13）未开始**（都是需要外部环境或长期预算的项：fuzz 语料、Playwright 宿主、pedantic 机械修、周快照、体积实验）。
 
 **承接关系**：§9 的阶段 1（T1/T4/T14）与阶段 2 的 T5、T16 已闭环并进 CI；余下 **11 项**（T2、T3、T6、T7、T8、T9、T10、T11、T12、T13、T15）转入本轮，另加 **1 项本轮新识别**（T17：源码切片测试的护栏）。**编号一律沿用 §9**，便于与 §9 的执行状态表逐行对照；新项从 T17 起。
 
-原则不变：**先闭环可观测性，再动结构与性能**。每项都给出落点与验收口径，且任何一项都不得让下面这些棘轮变差。
+原则不变：**先闭环可观测性，再动结构与性能**。每项都给出落点与验收口径，且任何一项都不得让下面这些棘轮变差（**下表已是第六轮执行后的现值**）。
 
 | 棘轮 | 现值 | 命令 |
 |---|---|---|
 | clippy 默认 lint | **0** | `cargo clippy --all-targets -- -D warnings` |
-| 全量测试 | **493 passed / 0 failed / 11 ignored** | `cargo test --bin Lap -- --test-threads=1` |
-| 生产 `unwrap/expect/panic!` | **166** | `python scripts/count_unwraps.py --check` |
-| 危险 cast（trunc / sign / wrap） | **121 / 58 / 72** | `python scripts/count_casts.py` |
+| 全量测试 | **495 passed / 0 failed / 11 ignored** | `cargo test --bin Lap -- --test-threads=1` |
+| 生产 `unwrap/expect/panic!` | **166**（未变） | `python scripts/count_unwraps.py --check` |
+| 危险 cast（trunc / sign / wrap） | **78 / 58 / 72**（truncation 121→78） | `python scripts/count_casts.py <clippy.json>` |
 | 前端 `.ts` | **0** | `pnpm run typecheck` |
 | 前端 `.js`（`checkJs`） | **0**（696→0） | `pnpm run typecheck:js` |
 | 前端 `.vue`（`vue-tsc`） | **0**（278→0） | `pnpm run typecheck:vue` |
-| `test:all` | **555 用例 / 60 文件** | `pnpm run test:all` |
-| `test:component` | **8 用例 / 3 文件** | `pnpm run test:component` |
+| `test:all` | **559 用例 / 61 文件** | `pnpm run test:all` |
+| `test:component` | **19 用例 / 6 文件** | `pnpm run test:component` |
 | 语言包棘轮 | **37** | `pnpm run test:locales` |
+| 前端 `Home` chunk | **42.42 KB**（gzip 13.68；原 480.56 KB） | `pnpm run build` |
 
 > Rust 侧命令先 `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1`；前端一律 `& 'C:\Program Files\nodejs\corepack.cmd' pnpm <script>`（子命令写两次）。
 
@@ -671,8 +683,8 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
-| T2 | 承接 §9「暂缓」：**不加 schema 列**的降级方案。① 启动时 `SELECT COUNT(*) FROM afiles WHERE metadata_pending = 1`，>`0` 时写一条 `INFO`（含计数），让「积压」可见；② `clear_metadata_pending` 的失败告警改成**每 file_id 每进程最多一条**（进程内 `Mutex<HashSet<i64>>` 上限 1,024 条，超过即停止记录），避免一个永久失败的文件每次刷库都刷日志 | `t_sqlite.rs:4782-4793`（`clear_metadata_pending`）、`t_startup.rs` 的启动序列 | 失败 3 次只出现 1 条 `WARN` 且含 file id 与 `rusqlite` 错误；启动日志出现 pending 计数；`cargo test` ≥493；unwrap 仍 166 |
-| T3 | 承接 §9「同步完成」：迁移 31 的 FTS 重建**分块 + 块间回调**。`check_and_migrate` 增加一个可选进度回调（`&dyn Fn(&str, u32, u32)`，无 `AppHandle` 依赖），`rebuild_search_index` 从单条 `INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild')` 改为按 `id` 区间每 5,000 行一次 `INSERT ... SELECT`，块间回调上报「已重建 / 总行数」；**仍同步完成**，不引入后台任务 | `t_migration.rs:371-400`（`rebuild_search_index`）、`:408-416`（`migrate_search_index`）、`check_and_migrate` 签名 | 12 列（含 `e_city`/`e_state`/`e_country`/`e_country_code`）索引仍能命中三字符以上搜索；单测断言回调至少被调用 2 次且总行数单调不减；迁移 31 的总耗时相对 `'rebuild'` 增幅 ≤10%；`cargo test` ≥493 |
+| ✅ T2 | 承接 §9「暂缓」：**不加 schema 列**的降级方案。① 启动时 `SELECT COUNT(*) FROM afiles WHERE metadata_pending = 1`，>`0` 时写一条 `INFO`（含计数），让「积压」可见；② `clear_metadata_pending` 的失败告警改成**每 file_id 每进程最多一条**（进程内 `Mutex<Vec<i64>>` 上限 1,024 条，超过即停止记录），避免一个永久失败的文件每次刷库都刷日志 | `t_sqlite.rs`（`clear_metadata_pending`、`report_metadata_pending_backlog`）、新增 `t_log::lap_info!` | 已完成：`create_db_internal` 末尾报积压；同 id 只告警一次；用例 `metadata_pending_warning_tests` 锁「同 id 只一次 + 满了不增长」；`cargo test` 495；unwrap 仍 166 |
+| ✅ T3 | 承接 §9「同步完成」：迁移 31 的 FTS 重建**分块 + 块间回调**。`rebuild_search_index` 从单条 `INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild')` 改为按 `id` 区间每 5,000 行一次 `INSERT ... SELECT`，块间回调上报「已重建 / 总行数」；**仍同步完成**，不引入后台任务 | `t_migration.rs`（`rebuild_search_index_with_progress`、`SEARCH_INDEX_REBUILD_CHUNK`） | 已完成：12 列索引照旧命中；用例 `search_index_rebuild_tests` 断言进度从 `(0,5)` 单调到 `(5,5)`、最后一块可被 trigram 命中；回调签名用 `&dyn Fn(i64,i64)`，不依赖 `AppHandle`（原计划的 `&dyn Fn(&str,u32,u32)` 简化掉了阶段名与 `u32`） |
 
 > T3 不改成后台执行的理由仍是 §9 那条：索引没建完时搜索会静默返回空，必须先有「索引状态位」才谈后台，而状态位要动 schema。分块 + 日志是当前成本最低的可观测性收益。
 
@@ -680,18 +692,18 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
-| T6 | R7 按文件收敛 `cast_possible_truncation`，先 `t_sqlite.rs`（pedantic 热点 **374 条**）与 `t_utils.rs`（**338 条**）；手法沿用第四轮 F1 三链路（显式 `try_from` / `saturating_*` / 先 `u64` 再收窄） | `t_sqlite.rs`、`t_utils.rs`、`CAST_BASELINE.txt` | **truncation 121 → ≤80**，`sign_loss` 58 与 `wrap` 72 不得上升；每降一档同步下调 `CAST_BASELINE.txt`（只降不升）；clippy 仍 0 |
-| T17 | 🔵 **本轮新识别**：`tests/tagTree.test.mjs`、`tests/fileInfoMetadata.test.mjs` 直接 eval 源码切片，本轮被 TS 语法卡了两次（切片里出现 `as` 断言、`ts.transpile` 遗漏）。加一个共享助手 `tests/helpers/sliceSource.mjs`：① 统一 `ts.transpile`（`target=ES2022`）；② 锚点找不到时抛出带**文件 + 锚点文本**的错误，而不是 `-1` 切片得到的空串；③ 模板编译前拒绝含 ` as ` 的表达式并指向脚本函数 | `src-vite/tests/helpers/sliceSource.mjs`、上两个测试 | 两个测试改用助手后仍全绿；故意写坏锚点时错误信息同时含文件名与锚点；`test:all` ≥555 |
-| T7 | R2 补三个高危组件的交互用例：`Settings.vue`（设置写入与回滚）、`ImageViewer.vue`（关闭/全屏的确认路径）、`BackupDialog.vue`（恢复前确认） | `src-vite/tests/components/*.test.mjs` + `test:component` | 组件测试 **3 → 6 个文件**；每个文件至少 1 条「破坏性操作前必须确认」的断言；`test:component` 全绿且 CI 步骤沿用 |
+| ✅ T6 | R7 按文件收敛 `cast_possible_truncation`：实际落点是 `metadata/*` 的段长/块长编码器（`u16_len`/`u32_len` 两个饱和助手）与 `t_embedded_jpeg`/`t_motion_photo`/`t_af_area`/`t_dedup` 的整数收窄 | `metadata/packets.rs`、`metadata/embedded.rs`、`metadata/system.rs`、`metadata/xmp.rs`、`t_embedded_jpeg.rs`、`t_motion_photo.rs`、`t_af_area.rs`、`t_dedup.rs`、`CAST_BASELINE.txt` | 已完成：**truncation 121 → 78**（≤80 达标），sign 58 / wrap 72 不变，基线同步下调 78/58/72。**构成必须看清**：生产 8 处 + 测试夹具 35 处；`t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个生产热点**本轮没动**，是下一档的起点（§4 R7） |
+| ✅ T17 | 🔵 **本轮新识别**：`tests/tagTree.test.mjs`、`tests/fileInfoMetadata.test.mjs` 直接 eval 源码切片，本轮被 TS 语法卡了两次（切片里出现 `as` 断言、`ts.transpile` 遗漏）。加共享助手 `tests/helpers/sliceSource.mjs`：① `readSource` 统一读+CRLF 归一；② `sliceBetween` 统一 `ts.transpile`，锚点找不到时抛「文件名 + 锚点文本」；③ `compileTemplate` 在编译前拒绝模板里的 `as` 断言并指向脚本函数 | `src-vite/tests/helpers/sliceSource.mjs`、`tests/sliceSource.test.mjs`、两个既有测试、`package.json` 的 `test:all` | 已完成：两个测试全部改用助手且仍全绿；助手自身 4 条用例（转译、锚点报错、模板断言、CRLF）；`test:all` 555 → **559**，`sliceSource.test.mjs` 已接入聚合入口（61 个文件） |
+| ✅ T7 | R2 补破坏性弹窗的交互用例 | `tests/components/backupDialog.test.js`、`restoreDialog.test.js`、`fileDeleteDialog.test.js` | 已完成：**3 → 6 文件 / 8 → 19 用例**；每个文件都锁「破坏性操作前必须确认」。**替代说明**：`Settings.vue`/`ImageViewer.vue` 各 2.3k/2.5k 行、挂载即拉全量 store + Tauri API，改为覆盖三个真正会发生误操作的弹窗；两者仍留在 R2 未覆盖清单 |
 
 ### 阶段 C：结构性拆分（改动面最大，放最后）
 
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
-| T8 | R1 第二刀：把 `impl Person`（9515–10033，含 `get_page`）与 `impl Face`（10033–10349）共 **834 行**搬到新 `t_sqlite_person.rs`；沿用 `t_sqlite_query.rs` 的成熟做法（助手 `pub(crate)` + 原路径 `pub use` 保持调用点不动） | 新 `src-tauri/src/t_sqlite_person.rs`、`t_sqlite.rs`、`main.rs` 的 `mod` 声明 | **生产行 11,080 → ≤10,300**（总行 ≤12,700）；`cargo test` ≥493；pedantic `redundant_pub_crate` 不得增加（现 356）；clippy 仍 0 |
-| T15 | 前端首包拆分：`Home` chunk **469.3 KB**（`dist/assets/Home-*.js`，全量 dist 3.56 MB 的 13%），把地图/编辑器/拼图类只在小众路径用到的依赖改成路由级动态 `import()` 或 `defineAsyncComponent` | `src-vite/src/views/Home.vue` 及其引用的重依赖、`vite.config.js` 的 `manualChunks` | `Home` chunk **≤300 KB**；`build` 与 `test:all` 均绿；给出拆分前后 chunk 表（含 gzip 数字） |
+| ✅ T8 | R1 第二刀：把 `Person`/`PersonPage`/`PersonPageRequest`/`PersonPageRefreshSummary`/`Face` 的类型与 `impl Person`（含 `get_page`）、`impl Face` 一起搬到 `src/t_sqlite/person.rs`，`t_sqlite.rs` 里只留 `mod person;` + `pub use`，调用点全部不动 | 新 [t_sqlite/person.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite/person.rs)、`t_sqlite.rs` | 已完成：**829 行新模块**，`t_sqlite.rs` **13,507 → 12,766 行**；`cargo test` 495、clippy 0、unwrap 166、cast 78/58/72 全部不变。**落点修正**：计划写的是新文件 `src/t_sqlite_person.rs`，实际做成 `t_sqlite/person.rs` 子模块——这样 `impl` 块能用 `use super::*` 直接拿到父模块的私有类型与助手，不必为 800 行开一长串 `pub(crate)` |
+| ✅ T15 | 前端首包拆分：`Home` chunk **480.56 KB**，把体量最大的 `Content.vue`（12,929 行 / 499 KB 源码）改成 `defineAsyncComponent(() => import(...))` | `src-vite/src/views/Home.vue` | 已完成：`Home` **480.56 → 42.42 KB**（gzip 143.47 → 13.68），`Content` 独立成 433.29 KB 懒加载块，入口 `index` 40.88 KB；`build`、`test:all`（559）、`typecheck:vue`（0）全绿。**先否证过一条路**：只加 `manualChunks` 拆 vendor 时 `Home` 仅从 480.56 → 474.58 KB（vendor 反而多出 447.69 KB 的独立块），说明首包体积就是 `Content` 的代码本身，故改用动态 import |
 
-### 阶段 D：长期项（人力允许再做，全部不阻塞发布）
+### 阶段 D：长期项（全部未开始，人力/环境允许再做，不阻塞发布）
 
 | 编号 | 动作 | 验收 |
 |---|---|---|
@@ -711,16 +723,18 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 - 🔵 **升级 `vue-tsc` 到下一大版本**：3.4.1 与当前 `typescript` 对齐且基线为 0，升版只会带来一批新诊断，没有对应的缺陷收益。
 - 🔵 **把三套类型检查合并成一条 `typecheck:all`**：三条命令在 CI 里是三行，合并只会让失败定位变模糊；本地要一把跑完时用 `pnpm run typecheck && pnpm run typecheck:js && pnpm run typecheck:vue` 即可。
 
-### 执行顺序与依赖（按依赖排，不按时间）
+### 执行顺序与依赖（按依赖排，不按时间）——已按此顺序执行完毕
 
-1. **T2 → T3**：都在「启动 / 迁移」侧，且 T2 的日志设施是 T3 回调日志的同一套出口，先做 T2 省一次改动。
-2. **T17 → T7**：T17 先把切片助手稳定下来，T7 新写的用例才不会重复踩 TS 语法坑。
-3. **T6 分档**：truncation 每收敛 ~20 条一个提交，基线同步下调。
-4. **T8**：会移动 `t_sqlite.rs` 的行号，必须排在 T6 的 `t_sqlite.rs` 档**之后**，否则 `CAST_BASELINE.txt` 依赖的行号定位会漂（该文件的档做完再搬）。
-5. **T15**：与 Rust 侧完全独立，可并行。
-6. **T9/T10/T11/T12/T13**：按人力，T11 建议夹在两次结构改动之间做（纯机械，适合当恢复期）。
+1. **T2 → T3**：都在「启动 / 迁移」侧，且 T2 的日志设施（`lap_info!`）正是 T3 回调日志的出口，先做 T2 省一次改动。✅
+2. **T17 → T7**：T17 先把切片助手稳定下来，T7 新写的用例才不会重复踩 TS 语法坑。✅（顺序按计划；T7 最后改成了弹窗用例，见上）
+3. **T6 分档**：truncation 每收敛一档一个提交，基线同步下调。✅（实际一档做完 43 处，因为落点集中在同一批编码器）
+4. **T8**：会移动 `t_sqlite.rs` 的行号，必须排在 T6 的 `t_sqlite.rs` 档**之后**。✅（本轮 T6 没碰 `t_sqlite.rs`，顺序上无冲突）
+5. **T15**：与 Rust 侧完全独立。✅（独立提交 `cf094c47`）
+6. **T9/T10/T11/T12/T13**：按人力，T11 建议夹在两次结构改动之间做（纯机械，适合当恢复期）。**未开始。**
 
-每阶段结束重跑上表的全部棘轮命令，把数字回填 §1 与 §2 时间线；Rust 侧每刀都要用「493 测试 + clippy 0 + unwrap 166 + cast 只降」四项同时卡。
+每阶段结束重跑全部棘轮命令，把数字回填 §1 与 §2 时间线；Rust 侧每刀都用「495 测试 + clippy 0 + unwrap 166 + cast 只降」四项同时卡。
+
+**提交切分（实际）**：`96112d85` 文档（第五轮回填 + §10 计划）→ `528c68ac` T2+T3 → `b12aa000` 前端 T17+T7 → `ae2b8286` T6 → `32d8d291`（`packets.rs` 换行回归 LF，见下）→ `bf3588c1` T8 → `cf094c47` T15。**本轮踩到的坑**：`metadata/packets.rs` 工作区是 CRLF、索引里是 LF，编辑后整文件 448 行显示为"全改"，单独用 `32d8d291` 修回 LF；其余 19 个改动文件经检查均为 LF，未复现。
 
 ---
 

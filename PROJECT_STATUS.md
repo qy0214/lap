@@ -62,8 +62,8 @@
 | SQL 参数化测试 | `bf66fa67` | 恶意搜索串进 SQL 只留 `?` 占位符 |
 | 更新逻辑前端测试 | `b466063a` | `updateVersion.ts` + 3 个 `node --test` 用例 |
 | FFI 畸形输入回归 | `c416da91` `e83a7359` `c679b9de` | jpeg / heif / libraw 各一组；含真实 JPEG 截断 25/50/75/95% |
-| 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 177 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
-| cast 危险三类数量锁 | `d26b3d02` 后 | `scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72，按 lint+文件+行+消息去重）；新增 truncation/sign/wrap 转换即红 |
+| 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 166 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
+| cast 危险三类数量锁 | `d26b3d02` 后（第六轮下调） | `scripts/count_casts.py` + `CAST_BASELINE.txt`（**78**/58/72，按 lint+文件+行+消息去重）；新增 truncation/sign/wrap 转换即红 |
 | 位置搜索 query 限长 | `59c5e5d2` 后 | `search_geo_locations` 超 120 字符（按 `chars()` 计）直接报错，空白串返回空且不进 `spawn_blocking`；前端该调用点已有 try/catch |
 | dedup 忽略 JPEG 元数据回归 | `2c6f5805` 后 | Rust：开关关闭只按整文件哈希、开启只多一个 `jpeg:{content_hash}` 组、非 JPEG 分组不变；前端：`ignoreJpegMetadata` 默认值必须为 `false`（棘轮） |
 | 运行期日志（第五轮 T1/T4） | 本轮 | 新增 `t_log.rs`：写 `%LOCALAPPDATA%\com.julyx10.lap\lap.log`（2 MiB 轮转）+ stderr；接入 4 处静默失败与连接池 >32 告警 |
@@ -91,7 +91,7 @@
 - 语言缺口棘轮 `localeKeys` 基线从 ar:74 / 其余:110 / tr:124 收紧到 **全部 37**（`7ede9a4c`）。
 - **本机 git 配置**：`core.autocrlf` 由全局的 `true` 改为仓库级 `false`。autocrlf=true 时 `git am`/`checkout` 会把工作区写成 CRLF，而仓库里存的是 LF，直接让 `cullingPersistence.test.mjs` 这类按 `\n}\n` 切源码的测试红掉（本次合并就踩了）。
 
-合并后门禁：clippy 0、`cargo test` **493/0/11 ignored**、`count_unwraps` 166≤166、cast 数量锁 121/58/72、typecheck 0、`test:all` **555/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
+合并后门禁：clippy 0、`cargo test` **495/0/11 ignored**、`count_unwraps` 166≤166、cast 数量锁 **78/58/72**、typecheck 三套 0、`test:all` **559/0（61 个文件）**、`test:component` **6 文件/19 用例**、`test:locales` 2、`build` 通过（`Home` chunk 42.42 KB）；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
 
 ## 4. 关键实测数字（可复现）
 
@@ -110,13 +110,14 @@
 
 ## 5. 已知待办（按优先级）
 
-> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）** 与 **§10 第六轮修复与优化计划**。
+> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）** 与 **§10 第六轮计划（执行状态）**。
 > 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
-> 第六轮（§10）阶段 A：T2 启动期 pending 计数 + 告警去重（不加 schema 列）、T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」；阶段 B：T6 cast（121 → ≤80）、T17 切片测试助手、T7 组件用例 3 → 6 文件；阶段 C：T8 `impl Person`/`Face` 搬出（生产行 11,080 → ≤10,300）、T15 `Home` chunk 469 KB → ≤300 KB；阶段 D：T9–T13 长期项。
+> 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（829 行，`t_sqlite.rs` 13,507→**12,766**）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
+> 第六轮阶段 D（T9 fuzz、T10 Playwright、T11 pedantic、T12 周快照、T13 体积实验）**未开始**；其中 T6 的下一档要落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个**生产**热点上（本轮的 43 处里只有 8 处是生产代码）。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
-3. **M6 继续拆 `t_sqlite.rs`**（当前 13,507 行 = 生产 11,080 + 22 个测试模块约 2,430，占 Rust 20.6%；单块最大 `impl AFile` 5,030 行）：按 §10 T8，下一刀是 `impl Person` + `impl Face`（834 行）。
+3. **M6 继续拆 `t_sqlite.rs`**（当前 12,766 行，占 Rust 70,725 行的 18.1%；第一个测试模块起于 9,620 行、共 3,146 行测试插在生产代码之间；单块最大 `impl AFile` 5,030 行）：`Person`/`Face` 已在第六轮搬到 `t_sqlite/person.rs`（829 行），下一刀候选是 `search_similar_images`/dedup 扫描 → `impl Album` → `impl AFile`。
 4. **N6 清理**：门禁口径 166 处生产 `unwrap/expect`（`count_unwraps.py --check`，只降不升），按 §10 逐步清理。
 5. **M3 更真实语料**：heif / libraw 需要真实 HEIC / RAW 样本（本机暂无）。
 6. **CUDA 真机验收**：需装 1.1 GB 加速包；已知 GPU 探测在本机从未超过 20% 提速门槛。
@@ -127,20 +128,20 @@
 # 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
 . C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
 cargo check --all-targets
-cargo test --bin Lap -- --test-threads=1   # 493 通过 / 0 失败 / 11 ignored（31.28 s）
+cargo test --bin Lap -- --test-threads=1   # 495 通过 / 0 失败 / 11 ignored（30.33 s）
 cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
 python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
-python ..\scripts\count_casts.py           # 121 / 58 / 72（只降不升）
+python ..\scripts\count_casts.py <pedantic.json> # 78 / 58 / 72（只降不升）
 
 # 前端（pnpm 经 corepack，子命令要写两次）
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck      # 0
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:js   # 0（基线 0）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:vue  # 0（基线 0，8.9 s）
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 555 / 60 文件
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 8 / 3 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 559 / 61 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 19 / 6 文件
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run build
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run build          # Home chunk 42.42 KB，Content 懒加载 433 KB
 ```
 
 ```powershell
