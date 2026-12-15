@@ -720,7 +720,7 @@ pub(crate) fn apple_content_identifier_from_bytes(buf: &[u8]) -> Option<String> 
 }
 
 pub(crate) fn apple_content_identifiers_from_bytes(buf: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(&buf);
+    let text = String::from_utf8_lossy(buf);
     let mut identifiers = Vec::new();
     for marker in super::schema::APPLE_CONTENT_IDENTIFIER_MARKERS {
         if let Some(identifier) = identifier_after_marker(&text, marker) {

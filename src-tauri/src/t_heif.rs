@@ -225,7 +225,7 @@ fn decode_primary_rgb(file_path: &str) -> Result<(Vec<u8>, u32, u32, u32), Strin
             if has_alpha {
                 let src_row = &src[src_off..src_off + decoded_row_bytes as usize];
                 let dst_row = &mut out[dst_off..dst_off + (width * 3) as usize];
-                for (i, pixel) in src_row.chunks_exact(4).enumerate() {
+                for (i, pixel) in src_row.as_chunks::<4>().0.iter().enumerate() {
                     dst_row[i * 3..i * 3 + 3].copy_from_slice(&pixel[0..3]);
                 }
             } else {

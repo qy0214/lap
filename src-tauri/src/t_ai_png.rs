@@ -69,7 +69,7 @@ pub fn extract_comment(file_path: &str) -> Option<String> {
         }
     }
 
-    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
     candidates
         .into_iter()
         .next()
@@ -101,7 +101,7 @@ fn extract_stealth_comment(file_path: &str) -> Option<String> {
     let bit_limit = pixel_count.min(MAX_STEALTH_BITS);
     let mut alpha_bits = vec![0u8; bit_limit.div_ceil(8)];
     let mut y = 0usize;
-    while let Some(_) = reader.read_row(&mut row).ok()? {
+    while reader.read_row(&mut row).ok()?.is_some() {
         for x in 0..width as usize {
             let alpha = row[x * 4 + 3] & 1;
             let bit_index = x * height as usize + y;

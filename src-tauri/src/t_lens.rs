@@ -1,6 +1,5 @@
 /// Lens make inference utilities.
 /// This is a best-effort fallback used when EXIF LensMake is missing.
-
 enum RuleKind {
     StartsWith,
     Contains,

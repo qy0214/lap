@@ -1,7 +1,6 @@
 /**
  * Common constants and shared types
  */
-
 // Image support
 pub const NORMAL_IMGS: &[&str] = &[
     "jpg", "jpeg", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "avif", "heic", "heif", "hif", "jxl",

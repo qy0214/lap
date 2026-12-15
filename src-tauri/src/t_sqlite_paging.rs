@@ -6,7 +6,7 @@
 
 /// The four joins every list query starts with. Kept as a single-line string
 /// so [`Self::defer_page_join`] can rebuild the outer (page) query from it.
-pub const BASE_FROM: &'static str = "FROM afiles a LEFT JOIN afolders b ON a.folder_id = b.id \
+pub const BASE_FROM: &str = "FROM afiles a LEFT JOIN afolders b ON a.folder_id = b.id \
     LEFT JOIN albums c ON b.album_id = c.id \
     LEFT JOIN afiles lpv ON a.live_photo_video_id = lpv.id \
     LEFT JOIN afolders lpf ON lpv.folder_id = lpf.id";

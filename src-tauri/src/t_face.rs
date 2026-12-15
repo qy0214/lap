@@ -1205,7 +1205,7 @@ impl FaceEngine {
         let max_dim = original_width.max(original_height);
         let target_size = if max_dim < 640.0 {
             // Round up to nearest multiple of 32
-            ((max_dim as u32 + 31) / 32) * 32
+            (max_dim as u32).div_ceil(32) * 32
         } else {
             640
         };

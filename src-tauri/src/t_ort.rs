@@ -98,6 +98,7 @@ pub fn ensure() -> Result<LoadedLibrary, String> {
 }
 
 /// Human readable description of the active runtime, for the settings page.
+#[allow(dead_code)]
 pub fn active_description() -> String {
     match ensure() {
         Ok(lib) => {

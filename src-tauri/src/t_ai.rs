@@ -444,6 +444,7 @@ impl AiEngine {
         self.run_vision_model(image_input)
     }
 
+    #[allow(dead_code)]
     pub fn encode_image_from_bytes(&mut self, image_bytes: &[u8]) -> Result<Vec<f32>, String> {
         if !self.is_loaded() {
             return Err("AI models not loaded".to_string());
@@ -525,7 +526,6 @@ impl AiEngine {
     }
 
     /// Encode many images in a single vision-model run.
-
     ///
     /// Failed items are reported per entry (`Err`) so one corrupt thumbnail
     /// cannot poison the rest of the batch.
@@ -588,7 +588,7 @@ impl AiEngine {
 
         // Normalize
         let mean = [0.48145466, 0.4578275, 0.40821073];
-        let std = [0.26862954, 0.26130258, 0.27577711];
+        let std = [0.26862954, 0.261_302_6, 0.275_777_1];
 
         let mut array = Array::zeros((1, 3, 224, 224));
 
@@ -942,9 +942,8 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
             expected_sha256,
         )
         .await
-        .map_err(|error| {
+        .inspect_err(|_error| {
             let _ = std::fs::remove_file(&path);
-            error
         })?;
 
         let progress = if expected_total > 0 {

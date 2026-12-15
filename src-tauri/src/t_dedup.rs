@@ -435,10 +435,8 @@ fn get_files_by_sizes(conn: &Connection) -> Result<Vec<AFile>, String> {
         .map_err(|e| e.to_string())?;
 
     let mut files = Vec::new();
-    for f in iter {
-        if let Ok(file) = f {
-            files.push(file);
-        }
+    for file in iter.flatten() {
+        files.push(file);
     }
 
     Ok(files)
@@ -988,12 +986,10 @@ pub fn list_groups(
 
     let protected_ids = protected_pair_delete_ids(&conn, group_raw_pairs)?;
     let mut groups = Vec::new();
-    for g in groups_iter {
-        if let Ok(mut group) = g {
-            // Fetch items
-            group.items = get_group_items(&conn, group.id, group_raw_pairs, &protected_ids)?;
-            groups.push(group);
-        }
+    for mut group in groups_iter.flatten() {
+        // Fetch items
+        group.items = get_group_items(&conn, group.id, group_raw_pairs, &protected_ids)?;
+        groups.push(group);
     }
 
     Ok(groups)
@@ -1043,21 +1039,19 @@ fn get_group_items(
         .map_err(|e| e.to_string())?;
 
     let mut items = Vec::new();
-    for it in iter {
-        if let Ok(mut item) = it {
-            if let Ok(Some(file_info)) = AFile::get_file_info(item.file_id) {
-                let subtype = file_info.media_subtype.as_deref();
-                let grouped = subtype == Some("live_photo")
-                    || (group_raw_pairs && subtype == Some("raw_jpeg_pair"));
-                item.can_delete = !protected_ids.contains(&item.file_id)
-                    && (!grouped || pair_has_exact_keep(conn, item.file_id, group_raw_pairs, false)?);
-                if keep_locked && grouped {
-                    item.can_set_keep = pair_can_replace_keep(conn, group_id, item.file_id, group_raw_pairs)?;
-                }
-                item.file = Some(file_info);
+    for mut item in iter.flatten() {
+        if let Ok(Some(file_info)) = AFile::get_file_info(item.file_id) {
+            let subtype = file_info.media_subtype.as_deref();
+            let grouped = subtype == Some("live_photo")
+                || (group_raw_pairs && subtype == Some("raw_jpeg_pair"));
+            item.can_delete = !protected_ids.contains(&item.file_id)
+                && (!grouped || pair_has_exact_keep(conn, item.file_id, group_raw_pairs, false)?);
+            if keep_locked && grouped {
+                item.can_set_keep = pair_can_replace_keep(conn, group_id, item.file_id, group_raw_pairs)?;
             }
-            items.push(item);
+            item.file = Some(file_info);
         }
+        items.push(item);
     }
 
     Ok(items)
@@ -1242,7 +1236,8 @@ pub(crate) fn apply_keep_rules(
     );
     let rows = {
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let result = stmt
+        
+        stmt
             .query_map([similar_scope.unwrap_or("")], |r| {
                 Ok(RuleCandidate {
                     group_id: r.get(0)?,
@@ -1261,8 +1256,7 @@ pub(crate) fn apply_keep_rules(
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        result
+            .map_err(|e| e.to_string())?
     };
     let mut grouped = std::collections::BTreeMap::new();
     for row in rows {
@@ -1514,11 +1508,14 @@ pub(crate) fn safe_dedup_delete_candidates(
     Ok(safe)
 }
 
+/// Live-photo companions per file: id, path and size of each component.
+type ComponentIndex = HashMap<i64, Vec<(i64, String)>>;
+
 fn delete_preview(
     conn: &Connection,
     files: &[crate::t_cmds::BatchDeleteFile],
     group_raw_pairs: bool,
-) -> Result<(DedupDeletePreview, HashMap<i64, Vec<(i64, String)>>), String> {
+) -> Result<(DedupDeletePreview, ComponentIndex), String> {
     let mut stmt = conn.prepare(
         "SELECT a.size, a.media_subtype, c.id, f.path || '/' || c.name, c.size
          FROM afiles a

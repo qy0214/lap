@@ -138,7 +138,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-fn stats(values: &mut Vec<f32>) -> Value {
+fn stats(values: &mut [f32]) -> Value {
     if values.is_empty() {
         return json!({ "count": 0 });
     }
@@ -161,7 +161,7 @@ fn stats(values: &mut Vec<f32>) -> Value {
 
 /// True accept rate at a false accept rate: walk the threshold down from 1.0
 /// and stop before the impostor tail crosses `far`.
-fn tar_at_far(genuine: &mut Vec<f32>, impostor: &mut Vec<f32>, far: f32) -> (f32, f32) {
+fn tar_at_far(genuine: &mut [f32], impostor: &mut [f32], far: f32) -> (f32, f32) {
     if genuine.is_empty() || impostor.is_empty() {
         return (0.0, 0.0);
     }
@@ -203,7 +203,6 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
     let mut multi_face = 0usize;
     let mut per_folder_faces: BTreeMap<usize, usize> = BTreeMap::new();
     let mut failures = 0usize;
-    let mut dump_failures = 0usize;
     let mut low_conf_filtered = 0usize;
 
     for (folder, files) in &groups {
@@ -236,9 +235,7 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
                             low_conf_filtered += 1;
                         } else {
                         if let Some(dump_dir) = &options.dump_crops {
-                            if !dump_crop(dump_dir, &path_str, &face, *folder, probes.len()) {
-                                dump_failures += 1;
-                            }
+                            let _ = dump_crop(dump_dir, &path_str, &face, *folder, probes.len());
                         }
                         probes.push(Probe {
                             folder: *folder,
@@ -283,7 +280,7 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
     let mut best = (0.0f32, 0.0f32);
     let mut candidates: Vec<f32> = genuine.iter().chain(impostor.iter()).copied().collect();
     candidates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    for thr in candidates.iter().step_by(7.max(1)) {
+    for thr in candidates.iter().step_by(7) {
         let tpr = genuine.iter().filter(|v| *v > thr).count() as f32 / genuine.len() as f32;
         let tnr = impostor.iter().filter(|v| *v <= thr).count() as f32 / impostor.len() as f32;
         let score = (tpr + tnr) / 2.0;

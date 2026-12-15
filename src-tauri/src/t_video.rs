@@ -718,7 +718,7 @@ pub async fn get_video_metadata_async(file_path: &str) -> Result<VideoMetadata, 
     let (mut gps_latitude, mut gps_longitude, mut gps_altitude) = parse_iso6709_location(&meta);
     if gps_latitude.is_none() {
         if let Some(stream_meta) = stream_meta.as_ref() {
-            (gps_latitude, gps_longitude, gps_altitude) = parse_iso6709_location(&stream_meta);
+            (gps_latitude, gps_longitude, gps_altitude) = parse_iso6709_location(stream_meta);
         }
     }
 
@@ -860,7 +860,7 @@ async fn is_moov_at_start_async(file_path: &str) -> Result<bool, String> {
         .map_err(|e| format!("failed to read video for moov scan: {}", e))?;
 
     let mut pos = 0usize;
-    while pos.checked_add(8).map_or(false, |end| end <= n) {
+    while pos.checked_add(8).is_some_and(|end| end <= n) {
         let size32 = u32::from_be_bytes(buf[pos..pos + 4].try_into().unwrap_or([0; 4]));
         let box_type = &buf[pos + 4..pos + 8];
 

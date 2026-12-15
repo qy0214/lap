@@ -92,8 +92,7 @@ fn load_vectors(conn: &Connection, files: Vec<AFile>) -> Result<Vec<VectorFile>,
     let mut vectors = Vec::new();
     let ids: Vec<i64> = dates.keys().copied().collect();
     for chunk in ids.chunks(SQL_BATCH_SIZE) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
@@ -108,7 +107,7 @@ fn load_vectors(conn: &Connection, files: Vec<AFile>) -> Result<Vec<VectorFile>,
         for row in rows {
             let (id, blob) = row.map_err(|e| e.to_string())?;
             let vector = blob
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect::<Vec<_>>();
             if !vector.is_empty() {
@@ -168,8 +167,7 @@ fn count_vectors(conn: &Connection, files: Vec<AFile>) -> Result<u64, String> {
     let ids: Vec<i64> = eligible_dates(files).into_keys().collect();
     let mut dimensions = HashMap::new();
     for chunk in ids.chunks(SQL_BATCH_SIZE) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(

@@ -67,7 +67,7 @@ fn decode_jxl_image(file_path: &str) -> Result<DynamicImage, String> {
 pub fn get_jxl_dimensions(file_path: &str) -> Result<(u32, u32), String> {
     let decoder = open_decoder(file_path)?;
     let (mut width, mut height) = decoder.dimensions();
-    if matches!(get_jxl_orientation(file_path), 5 | 6 | 7 | 8) {
+    if matches!(get_jxl_orientation(file_path), 5..=8) {
         std::mem::swap(&mut width, &mut height);
     }
     Ok((width, height))

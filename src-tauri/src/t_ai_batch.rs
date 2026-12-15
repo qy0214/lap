@@ -18,7 +18,7 @@
 //!   the hand-off single-shot;
 //! * the leader never holds the engine lock while waiting for company.
 
-use crate::t_ai::{AiEngine, AiState};
+use crate::t_ai::AiState;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use tauri::{AppHandle, Manager};
 
@@ -194,12 +194,13 @@ fn run_batch(app: &AppHandle, jobs: Vec<Job>) {
     let payloads: Vec<Vec<u8>> = jobs.iter().map(|job| job.bytes.clone()).collect();
     let results = engine.encode_images_from_bytes_batch(&payloads);
     drop(engine);
-    for (job, result) in jobs.into_iter().zip(results.into_iter()) {
+    for (job, result) in jobs.into_iter().zip(results) {
         job.slot.publish(result);
     }
 }
 
 /// Kept for tests and diagnostics: how many jobs are waiting right now.
+#[allow(dead_code)]
 pub fn pending() -> usize {
     match queue().lock() {
         Ok(queue) => queue.len(),

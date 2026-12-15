@@ -254,7 +254,7 @@ fn from_tags(tags: &[Tag]) -> Vec<AfArea> {
             return vec![];
         }
         return values
-            .chunks_exact(7)
+            .as_chunks::<7>().0.iter()
             .take(4096)
             .filter_map(|area| {
                 let flags = area[6];

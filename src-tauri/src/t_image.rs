@@ -228,7 +228,7 @@ pub fn read_exif_from_bytes_permissive(data: &[u8]) -> Option<exif::Exif> {
         }
         None
     }))
-    .unwrap_or_else(|_| None)
+    .unwrap_or(None)
 }
 
 fn read_exif_container_with_recovery(cursor: &mut Cursor<&[u8]>) -> Option<exif::Exif> {
@@ -339,7 +339,7 @@ pub fn read_exif_permissive(file_path: &str) -> Option<exif::Exif> {
         }
         None
     }))
-    .unwrap_or_else(|_| None)
+    .unwrap_or(None)
     .or_else(|| {
         let mut file = File::open(file_path).ok()?;
         let mut buffer = vec![0u8; 128 * 1024];
@@ -881,7 +881,6 @@ pub fn get_raw_thumbnail(
 }
 
 /// edit image impl
-
 /// crop data
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CropData {
@@ -952,9 +951,7 @@ pub async fn edit_image(params: EditParams) -> bool {
             None
         };
 
-        let metadata_source = metadata_backup_path
-            .as_ref()
-            .map(|p| p.as_path())
+        let metadata_source = metadata_backup_path.as_deref()
             .unwrap_or_else(|| Path::new(&params.source_file_path));
 
         let quality = params.quality.unwrap_or(80);
@@ -975,7 +972,7 @@ pub async fn edit_image(params: EditParams) -> bool {
         }
 
         if format == image::ImageFormat::Jpeg || format == image::ImageFormat::WebP {
-            if let Err(_) = copy_metadata_to_output(metadata_source, path) {
+            if copy_metadata_to_output(metadata_source, path).is_err() {
                 if metadata_backup_path.is_some() {
                     let _ = fs::copy(metadata_source, path);
                 } else {
@@ -2020,8 +2017,10 @@ fn get_raw_preview_with_source(path: &str, options: RawDisplayOptions, full_size
 
 // Keep decoder work off the async runtime and bound concurrent full RAW previews.
 type RawPreviewResult = (Vec<u8>, &'static str, bool);
-static RAW_PREVIEW_CACHE: Lazy<Mutex<VecDeque<(String, (u64, u128), RawDisplayOptions, RawPreviewResult, bool)>>> = Lazy::new(|| Mutex::new(VecDeque::new()));
-static RAW_PREVIEW_PERMITS: Lazy<Vec<std::sync::Arc<tokio::sync::Semaphore>>> = Lazy::new(|| (0..2).map(|_| std::sync::Arc::new(tokio::sync::Semaphore::new(1))).collect());
+type RawPreviewEntry = (String, (u64, u128), RawDisplayOptions, RawPreviewResult, bool);
+type PreviewPermits = Vec<std::sync::Arc<tokio::sync::Semaphore>>;
+static RAW_PREVIEW_CACHE: Lazy<Mutex<VecDeque<RawPreviewEntry>>> = Lazy::new(|| Mutex::new(VecDeque::new()));
+static RAW_PREVIEW_PERMITS: Lazy<PreviewPermits> = Lazy::new(|| (0..2).map(|_| std::sync::Arc::new(tokio::sync::Semaphore::new(1))).collect());
 static RAW_PREVIEW_LOCKS: Lazy<Vec<tokio::sync::Mutex<()>>> = Lazy::new(|| (0..64).map(|_| tokio::sync::Mutex::new(())).collect());
 static RAW_PREVIEW_REQUESTS: Lazy<Mutex<HashMap<String, std::sync::Weak<std::sync::atomic::AtomicBool>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 

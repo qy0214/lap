@@ -419,10 +419,10 @@ async fn main() {
         .manage(t_dedup::DedupState::default())
         .manage(t_similar::SimilarState::default())
         .setup(|_app| {
-            t_startup::mark(&_app.handle(), "setup-started");
-            t_video::init_ffmpeg_path(&_app.handle());
+            t_startup::mark(_app.handle(), "setup-started");
+            t_video::init_ffmpeg_path(_app.handle());
             t_config::set_app_identifier(&_app.config().identifier);
-            t_menu::install_app_menu(&_app.handle())?;
+            t_menu::install_app_menu(_app.handle())?;
 
             #[cfg(not(target_os = "macos"))]
             if let Some(window) = _app.get_webview_window("main") {
@@ -437,12 +437,12 @@ async fn main() {
             // wheel+ctrlKey events for touchpad pinch. Touchscreen pinch is still
             // handled by our pointer-event logic (with `touch-action: none`).
 
-            t_startup::mark(&_app.handle(), "database-started");
+            t_startup::mark(_app.handle(), "database-started");
             // Create the database on startup
             match t_sqlite::create_db() {
-                Ok(()) => t_startup::mark(&_app.handle(), "database-ready"),
+                Ok(()) => t_startup::mark(_app.handle(), "database-ready"),
                 Err(error) => {
-                    t_startup::mark(&_app.handle(), "database-failed");
+                    t_startup::mark(_app.handle(), "database-failed");
                     eprintln!("Failed to initialize database: {}", error);
                 }
             }
@@ -499,10 +499,10 @@ async fn main() {
             });
 
             // Cleanup video cache
-            t_video::init_video_cache(&_app.handle());
+            t_video::init_video_cache(_app.handle());
 
             if !t_sqlite::is_database_corrupted() {
-                if let Err(e) = t_utils::restore_album_scopes(&_app.handle()) {
+                if let Err(e) = t_utils::restore_album_scopes(_app.handle()) {
                     eprintln!("Failed to restore asset scopes: {}", e);
                 }
             }
@@ -510,7 +510,7 @@ async fn main() {
                 eprintln!("Failed to initialize original media server: {error}");
             }
 
-            t_startup::mark(&_app.handle(), "setup-ready");
+            t_startup::mark(_app.handle(), "setup-ready");
 
             // Open devtools in development mode
             // #[cfg(debug_assertions)] // only include this block in debug builds
@@ -839,7 +839,7 @@ async fn main() {
                         let _ = app_handle.track_event("app_started", None);
                     }
                 }
-                tauri::RunEvent::Exit { .. } => {
+                tauri::RunEvent::Exit => {
                     metadata::xmp::writeback::shutdown();
                     t_utils::clear_active_index_markers_on_exit();
                     if aptabase_enabled {

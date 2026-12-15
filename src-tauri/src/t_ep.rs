@@ -13,6 +13,10 @@
 //! The decision is cached in `<app data>/ep_decision.json` and surfaced in the
 //! settings UI so the user sees what actually runs.
 
+// The probe/decision helpers below are the scaffolding for the settings UI
+// milestone; the running app still picks a provider through `t_face::probe_provider`.
+#![allow(dead_code)]
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -209,7 +213,7 @@ pub fn decide(requested: &str) -> EpDecision {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let forced = EpKind::parse(&requested_norm);
+    let _forced = EpKind::parse(&requested_norm);
     let plan = plan_for(&requested_norm);
 
     // CPU baseline first: a GPU provider must beat it, not merely register.
@@ -219,7 +223,7 @@ pub fn decide(requested: &str) -> EpDecision {
     let mut probes = vec![cpu_probe];
     let mut chosen = EpKind::Cpu;
     let mut device = None;
-    for (index, kind) in plan.iter().copied().enumerate() {
+    for kind in plan.iter().copied() {
         if kind == EpKind::Cpu {
             break;
         }

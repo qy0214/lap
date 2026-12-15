@@ -1,6 +1,5 @@
 use crate::t_raw_display::RawDisplayOptions;
 
-use exif;
 use image::{DynamicImage, ImageBuffer, Luma, Rgb, Rgba};
 use std::ffi::CStr;
 use std::fs;
@@ -146,7 +145,7 @@ fn decode_bitmap_image(
         }
         (1, 16) => {
             let data = data
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|chunk| chunk[1])
                 .collect::<Vec<u8>>();
             let image = ImageBuffer::<Luma<u8>, _>::from_raw(width, height, data)
@@ -155,7 +154,7 @@ fn decode_bitmap_image(
         }
         (3, 16) => {
             let data = data
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|chunk| chunk[1])
                 .collect::<Vec<u8>>();
             let image = ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, data)
@@ -164,7 +163,7 @@ fn decode_bitmap_image(
         }
         (4, 16) => {
             let data = data
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|chunk| chunk[1])
                 .collect::<Vec<u8>>();
             let image = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, data)

@@ -434,7 +434,7 @@ pub(super) fn windows_text(value: &Value) -> Option<String> {
         return None;
     }
     let utf16: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .take_while(|c| *c != 0)
         .collect();
@@ -538,7 +538,7 @@ pub(crate) mod tests {
         for (id, name) in [("01 58 50 50 14 14 02 00", "AF Nikkor 50mm f/1.8"),
             ("91 54 44 44 0C 0C 4B 06", "Sigma 35mm F1.4 DG HSM")] {
             let lens_id = tag("LensID", "Composite", Value::String(id.into()), name);
-            assert_eq!(from_tags(&[lens_id.clone()]).lens_model.as_deref(), Some(name));
+            assert_eq!(from_tags(std::slice::from_ref(&lens_id)).lens_model.as_deref(), Some(name));
             let model = tag("LensModel", "EXIF", Value::String("Existing lens".into()), "Existing lens");
             assert_eq!(from_tags(&[lens_id, model]).lens_model.as_deref(), Some("Existing lens"));
         }
@@ -2114,10 +2114,9 @@ fn format_fuji_dynamic_range(tags: &[Tag]) -> Option<DetailValue> {
             }
         };
         (label, "MakerNotes:DRangePriority")
-    } else if let Some(base) = base_dr {
-        (base.to_string(), "MakerNotes:DynamicRange")
     } else {
-        return None;
+        let base = base_dr?;
+        (base.to_string(), "MakerNotes:DynamicRange")
     };
 
     Some(DetailValue {

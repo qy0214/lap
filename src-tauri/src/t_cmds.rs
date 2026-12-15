@@ -68,16 +68,12 @@ pub(crate) fn with_current_library<T>(
 pub struct IndexCancellation(pub Arc<Mutex<HashMap<i64, bool>>>);
 pub struct ImportCancellation(pub Arc<Mutex<ImportState>>);
 
+#[derive(Default)]
 pub struct ImportState {
     cancelled: bool,
     running: bool,
 }
 
-impl Default for ImportState {
-    fn default() -> Self {
-        Self { cancelled: false, running: false }
-    }
-}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2995,10 +2991,11 @@ pub(crate) fn group_media_paths<'a>(
             .into_iter().map(|(primary, companion)| (folder[primary].0, folder[companion].0)));
     }
     let companions = pairs.values().copied().collect::<HashSet<_>>();
-    paths.iter().enumerate().filter_map(move |(index, &primary)| {
-        (!companions.contains(&index))
-            .then(|| (primary, pairs.get(&index).map(|&other| paths[other])))
-    })
+    paths
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| !companions.contains(index))
+        .map(move |(index, &primary)| (primary, pairs.get(&index).map(|&other| paths[other])))
 }
 
 pub(crate) fn media_destination_stems(folder: &Path) -> Result<HashSet<String>, String> {
@@ -4806,7 +4803,6 @@ pub async fn refresh_selected_file_info(
                 skipped: refresh.skipped,
                 warning: refresh.warning,
                 error,
-                ..Default::default()
             }))
         })
     })

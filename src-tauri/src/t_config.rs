@@ -226,6 +226,7 @@ impl Default for CullingState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct TagState {
     pub id: Option<i64>,
     #[serde(default)]
@@ -252,6 +253,7 @@ pub struct CalendarState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct CameraState {
     pub make: Option<String>,
     pub model: Option<String>,
@@ -259,30 +261,7 @@ pub struct CameraState {
     pub lens_model: Option<String>,
 }
 
-impl Default for TagState {
-    fn default() -> Self {
-        Self {
-            id: None,
-            multi: false,
-            previous_id: None,
-            selected_ids: Vec::new(),
-            match_any: false,
-            collapsed_tag_ids: Vec::new(),
-            assign_collapsed_tag_ids: Vec::new(),
-        }
-    }
-}
 
-impl Default for CameraState {
-    fn default() -> Self {
-        Self {
-            make: None,
-            model: None,
-            lens_make: None,
-            lens_model: None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -717,7 +696,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
         let default_name = if id == "default" {
             "Default Library".to_string()
         } else {
-            format!("Library {}", &id.chars().take(8).collect::<String>())
+            format!("Library {}", id.chars().take(8).collect::<String>())
         };
         let created_at = fs::metadata(&path)
             .ok()
@@ -739,7 +718,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
         return Err("No library database files found".to_string());
     }
 
-    libraries.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    libraries.sort_by_key(|a| a.created_at);
 
     let current_library_id = if libraries.iter().any(|l| l.id == "default") {
         "default".to_string()

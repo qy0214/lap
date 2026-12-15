@@ -71,12 +71,7 @@ fn decode(mapping: &Mapping, bytes: &[u8]) -> Option<Vec<String>> {
                         let text = value.as_string()?;
                         // Finder appends a newline and color number (0..7) to the name.
                         let name = match text.rsplit_once('\n') {
-                            Some((name, color))
-                                if matches!(
-                                    color,
-                                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7"
-                                ) =>
-                            {
+                            Some((name, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")) => {
                                 name
                             }
                             _ => text,

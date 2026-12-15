@@ -28,11 +28,11 @@ fn cosine_distance(emb1: &[f32], emb2: &[f32]) -> f32 {
 fn parse_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
     // Embedding bytes should be tightly packed f32 values.
     // If not, skip this embedding instead of panicking.
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let emb_vec: Vec<f32> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|chunk| {
             let arr = [chunk[0], chunk[1], chunk[2], chunk[3]];
             f32::from_le_bytes(arr)
@@ -146,7 +146,7 @@ where
                 if slim_faces[i].1 == slim_faces[j].1 {
                     continue;
                 }
-                let dist = neighbour.distance as f32;
+                let dist = neighbour.distance;
                 if dist < threshold {
                     let weight = 1.0 - dist;
                     let adjusted_weight = weight * weight;

@@ -89,7 +89,7 @@ pub fn record_task_done(permit_wait: Instant) {
         .ok();
     let done = stats.done.fetch_add(1, Ordering::Relaxed) + 1;
     stats.wall_end.store(now_us(), Ordering::Relaxed);
-    if done % REPORT_EVERY == 0 {
+    if done.is_multiple_of(REPORT_EVERY) {
         report_thumbs();
     }
 }
@@ -115,7 +115,11 @@ fn report_thumbs() {
     let start = stats.wall_start.load(Ordering::Relaxed);
     let end = stats.wall_end.load(Ordering::Relaxed);
     let wall_ms = if start > 0 && end > start { (end - start) / 1000 } else { 0 };
-    let rate = if wall_ms > 0 { done * 1000 / wall_ms } else { 0 };
+    let rate = if wall_ms > 0 {
+        done.checked_mul(1000).map_or(0, |scaled| scaled / wall_ms)
+    } else {
+        0
+    };
     let avg_thumb_ms = stats.thumb_us.load(Ordering::Relaxed) / done.max(1) / 1000;
     let avg_lock_ms = stats.lock_us.load(Ordering::Relaxed) / done.max(1) / 1000;
     let avg_wait_ms = stats.permit_wait_us.load(Ordering::Relaxed) / done.max(1) / 1000;
@@ -197,7 +201,11 @@ pub fn report_catalog(
     catalog_ms: u64,
     tasks: u64,
 ) {
-    let per_file_us = if files > 0 { catalog_ms * 1000 / files } else { 0 };
+    let per_file_us = if files > 0 {
+        catalog_ms.checked_mul(1000).map_or(0, |scaled| scaled / files)
+    } else {
+        0
+    };
     append_line(&format!(
         "[scan] folder={folder} files={files} new={new} updated={updated} renamed={renamed} walk_total={walk_ms}ms catalog_ms={catalog_ms} catalog_per_file={per_file_us}us tasks_scheduled={tasks}"
     ));
