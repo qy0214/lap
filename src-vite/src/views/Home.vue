@@ -238,7 +238,11 @@ const Camera = defineAsyncComponent(() => import('@/components/Camera.vue'));
 
 import TitleBar from '@/components/TitleBar.vue';
 import TButton from '@/components/TButton.vue';
-import Content from '@/components/Content.vue';
+// The grid is by far the largest component in the app. Loading it through a
+// dynamic import keeps the entry chunk small enough to parse in one frame, so
+// the title bar and sidebar paint before the grid's code is evaluated; every
+// call into it from this file already goes through `contentRef.value?.`.
+const Content = defineAsyncComponent(() => import('@/components/Content.vue'));
 import ContextMenu from '@/components/ContextMenu.vue';
 import CollectionTray from '@/components/CollectionTray.vue';
 const ManageLibraries = defineAsyncComponent(() => import('@/components/ManageLibraries.vue'));
