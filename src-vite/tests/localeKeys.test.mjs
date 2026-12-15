@@ -36,8 +36,8 @@ const missing = (locale) => {
 };
 
 const BASELINE = {
-  ar: 74, cs: 110, de: 110, es: 110, fr: 110, hu: 110, it: 110, ja: 110, ko: 110,
-  nl: 110, pl: 110, pt: 110, ru: 110, tr: 124, uk: 110, vi: 110,
+  ar: 37, cs: 37, de: 37, es: 37, fr: 37, hu: 37, it: 37, ja: 37, ko: 37,
+  nl: 37, pl: 37, pt: 37, ru: 37, tr: 37, uk: 37, vi: 37,
 };
 
 test('Chinese locales carry every English key', () => {

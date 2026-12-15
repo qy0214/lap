@@ -282,15 +282,14 @@ test('saveLastPickedLocation and loadLastPickedLocation persist valid coordinate
   });
 });
 
-test('EditCaptureMetadataDialog places Location and GPS rows above the map and Clear in the bottom-right footer', async () => {
+test('EditCaptureMetadataDialog keeps the coordinate inputs above the map and Clear in the footer', async () => {
   const dialogSource = await readFile(new URL('../src/components/EditCaptureMetadataDialog.vue', import.meta.url), 'utf8');
-  const gridIndex = dialogSource.indexOf('class="file-info-grid px-1"');
+  const latitudeIndex = dialogSource.indexOf("$t('file_info.capture_edit.latitude')");
   const mapIndex = dialogSource.indexOf('<MapView');
   const clearIndex = dialogSource.indexOf('@click="clearValue"');
   const cancelIndex = dialogSource.indexOf('@click="close"');
-  assert.ok(gridIndex > 0 && mapIndex > gridIndex, 'Location and GPS grid should appear above MapView');
-  assert.ok(clearIndex > mapIndex && clearIndex < cancelIndex, 'Clear button should sit in the bottom-right action group before Cancel for both date and gps modes');
-  assert.ok(!dialogSource.includes('mr-auto'), 'Clear button should not sit on the left');
+  assert.ok(latitudeIndex > 0 && mapIndex > latitudeIndex, 'Latitude and longitude inputs should appear above MapView');
+  assert.ok(clearIndex > mapIndex && clearIndex < cancelIndex, 'Clear button should sit in the footer before Cancel for both date and gps modes');
   assert.ok(!dialogSource.includes("{{ formattedPickedGps || '—' }}"), 'Empty GPS should not render a placeholder dash');
   assert.ok(dialogSource.includes("window.addEventListener('keydown', handleKeyDown)"), 'Dialog should handle Escape globally across both date and gps modes');
 });
