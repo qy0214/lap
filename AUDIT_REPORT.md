@@ -29,8 +29,8 @@
 | Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 65,485** |
 | 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **490 / 0 / 11 ignored**（32.73 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
-| clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,802**（JSON 口径）/ 2,517（short 口径） |
-| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **452**（198+116+138） |
+| clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
+| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138） |
 | 生产 `unwrap/expect/panic!` | 未测 | 未测 | 177 | 166 | **166 ≤ 166**（门禁绿） |
 | RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
 | 前端依赖漏洞 | 未测 | 未测 | 47（31 high） | 0 | **0**（`pnpm audit --prod`） |
@@ -76,6 +76,9 @@ pnpm audit --prod                                            → No known vulner
 |---|---|---|
 | Rust 源文件 / 行数 | 62 / 63,450 | **62 / 65,485**（+2,035 行，全是既有文件内改动） |
 | `#[tauri::command]` | 247 | **249**（新增 `edit_capture_metadata`、`search_geo_locations`） |
+| clippy pedantic+nursery | 4,802 | **4,843**（+41，去重后 2,428） |
+| cast 危险三类 | 452 | **458**（+6，全在 `cast_possible_truncation`） |
+| 最大单文件 `t_sqlite.rs` | 12,294 行 | **12,524 行**（+230，占 Rust 19.1%） |
 | 新增前端测试文件 | — | `tests/viewFocus.test.mjs`（14 用例） |
 | 前端运行期依赖 | — | **无新增**（`package.json` 只加了一条 `test:views` 脚本） |
 | `v-html/innerHTML/eval` | 0 / 0 / 0 | **0 / 0 / 0** |
@@ -183,7 +186,7 @@ pnpm audit --prod                                            → No known vulner
 | F6（四轮） | 进程与外链执行面 | 四 | ✅（口径已更正） | 生产 `Command::new` **16 处**（非报告 4 所述 5 处）：`gst-inspect-1.0`/`gsettings`/`open`/`sips`/`mdls`/`explorer`/`nice`/`reg`/`powershell` 与用户选定程序路径；`exiftool` 3 处全部是 `LAP_TEST_EXIFTOOL=1` 门控的测试代码。无 `sh -c` 拼接 |
 | F1（三轮） | RustSec 44 项 / 62 公告 | 三 | 🟡 | 剩 **2 项同一上游**：`quick-xml 0.37.5` ← `little_exif 0.6.23`（RUSTSEC-2026-0194/0195），crates.io 已是最新，`catch_unwind` 兜底存在 |
 | F2（三轮） | 前端 47 漏洞（31 high） | 三 | ✅ | `pnpm audit --prod` = 0；overrides + 依赖升级 |
-| F7（四轮） | pedantic/nursery 5,047 | 四 | ⛔ | 本轮 4,802（JSON）；判定为风格噪声，不做批量修 |
+| F7（四轮） | pedantic/nursery 5,047 | 四 | ⛔ | 本轮 4,843（JSON，去重 2,428）；判定为风格噪声，不做批量修 |
 | F8（四轮） | 供应链与许可证（837 包） | 四 | ✅ | 0 无许可证、0 分发阻断（GPL 仅本项目与 `exiftool-rs`），MPL-2.0 的 10 个包为只读依赖 |
 
 ### 3.5 结构与可维护性
@@ -226,10 +229,10 @@ pnpm audit --prod                                            → No known vulner
 
 ### R1 🟡 M6：`t_sqlite.rs` 仍是 12,294 行的单文件
 
-- 现状：[t_sqlite.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite.rs) 546 KB / 12,294 行，占 Rust 总量 19.4%；`t_utils.rs` 5,937、`t_cmds.rs` 5,375 次之。
-- 已拆分：`t_sqlite_paging.rs`（分页）、`t_sqlite_query.rs`（1,151 行，20 个只读查询 + `ACamera`/`ALens`/`ALocation`/`AGpsMapPoint` 四个 facet）。
+- 现状：[t_sqlite.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite.rs) 12,524 行，占 Rust 总量 19.1%；`t_utils.rs` 6,050、`t_cmds.rs` 5,716 次之（上游同步各 +200~340 行）。
+- 已拆分：`t_sqlite_paging.rs`（73 行，分页）、`t_sqlite_query.rs`（1,161 行，20 个只读查询 + `ACamera`/`ALens`/`ALocation`/`AGpsMapPoint` 四个 facet）。
 - 未拆分（下一刀候选，按风险升序）：`get_page` / `query_files` 分页读取 → `ATag`/`Person` 装配 → `search_similar_images`。
-- 未修原因：一次性大拆的风险大于收益，需按「只读查询」分批，每刀以 476 测试为门槛。
+- 未修原因：一次性大拆的风险大于收益，需按「只读查询」分批，每刀以 490 测试为门槛。
 
 ### R2 🟡 M8：组件测试只覆盖 87 个 `.vue` 中的 3 个
 
@@ -258,21 +261,22 @@ pnpm audit --prod                                            → No known vulner
 ### R6 🟡 前端类型门禁只覆盖 9.6% 的代码
 
 - 现状：`package.json` `typecheck = tsc -p tsconfig.json`；`tsconfig.json` 的 `include` 只有 `src/**/*.ts`、`*.d.ts`、`*.tsx`、`*.vue`。
-- 实测规模：`.ts` 44 文件 / 5,663 行（被检查）、`.js` 16 文件 / 3,976 行（**未检查**：`allowJs` 为 true 但 `include` 不含 `*.js`）、`.vue` 87 文件 / 50,628 行（**未检查**：`tsc` 不解析 `.vue`，工程里也没有 `vue-tsc`）。
-- 结论：`strict: true` 实际只作用于 `.ts`；第四轮「F2 已修」的结论应下调为「门禁已建立、覆盖面 9.6%」。
+- 实测规模：`.ts` 45 文件 / 5,921 行（被检查）、`.js` 16 文件 / 3,996 行（**未检查**：`allowJs` 为 true 但 `include` 不含 `*.js`）、`.vue` 87 文件 / 51,743 行（**未检查**：`tsc` 不解析 `.vue`，工程里也没有 `vue-tsc`）。
+- 结论：`strict: true` 实际只作用于 `.ts`，覆盖率 9.6%（5,921 / 61,660 行）；第四轮「F2 已修」的结论应下调为「门禁已建立、覆盖面 9.6%」。上游同步带来 `.ts` +258 行、`.js` +20 行、`.vue` +1,115 行，比例基本不变。
 - 建议：加 `checkJs` + 把 `src/**/*.js` 纳入 `include`，或引入 `vue-tsc` 覆盖 `.vue` 的 `<script>` 块（先出基线再收敛）。
 
-### R7 ⛔ cast 仍有 452 处（危险三类）
+### R7 ⛔ cast 仍有 458 处（危险三类）
 
-- 现状（pedantic JSON 口径）：`cast_possible_truncation` 198、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。
-- 第四轮的 731 → 452，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`。
-- 未修原因：剩余部分没有可复现的正确性缺陷，逐处论证成本高；当前无 CI 数量锁（建议把 452 写进断言防回退）。
+- 现状（pedantic JSON 口径，上游同步后重测）：`cast_possible_truncation` 204、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。
+- 第四轮的 731 → 458，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`；合并带入 +6（`truncation` 198→204，另两类不变）。
+- 未修原因：剩余部分没有可复现的正确性缺陷，逐处论证成本高；当前无 CI 数量锁（建议把 458 写进断言防回退）。
 
-### R8 ⛔ pedantic/nursery 4,802 条（风格噪声）
+### R8 ⛔ pedantic/nursery 4,843 条（风格噪声）
 
-- Top：`uninlined_format_args` 1,341、`redundant_pub_crate` 348、`cast_lossless` 280、`cast_precision_loss` 247、`doc_markdown` 227、`map_unwrap_or` 203。
-- 热点文件：`t_sqlite.rs` 385、`t_utils.rs` 339、`t_cmds.rs` 302、`t_face.rs` 186、`t_image.rs` 132。
-- 判定：不是缺陷清单，只作为 R1 拆分工作的输入。
+- 现状（上游同步后重测，`--all-targets` JSON 口径 4,843 条；按 code+文件+行+消息去重后 2,428 条，差值来自 bin/test 两个 target 各报一遍）。
+- Top（原始条数）：`uninlined_format_args` 1,345、`redundant_pub_crate` 356、`cast_lossless` 280、`cast_precision_loss` 247、`doc_markdown` 229、`cast_possible_truncation` 204。
+- 热点文件（去重后）：`t_sqlite.rs` 374、`t_utils.rs` 338、`t_cmds.rs` 297、`t_face.rs` 179、`t_image.rs` 123。
+- 判定：不是缺陷清单，只作为 R1 拆分工作的输入；合并带入 +41 条，与新增 2,035 行的比例一致（≈2%）。
 
 ### R9 ⛔ L3：`t_*` 命名前缀不统一
 
@@ -442,7 +446,7 @@ cargo audit
 cargo tree -d
 cargo update --dry-run
 
-# lint 全量（口径：JSON 逐诊断；short 口径为 2,517 条主消息）
+# lint 全量（口径：JSON 逐诊断 4,843 条；按 code+文件+行+消息去重后 2,428 条）
 cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery
 
 # 前端
@@ -483,7 +487,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
-| P2 | R7 | 把 cast 危险三类 452 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
+| P2 | R7 | 把 cast 危险三类 458 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
 | ✅ 已完成 | N7 | 上游通道在通道切换处显式写出「会覆盖实验版」并用警示色显示 | 小 |
 | ✅ 已完成 | N11/N12 | 钉死 `packageManager: pnpm@12.29.0` + `engines`，CI 改 corepack（顺带修掉 pnpm 9 装不上 workspace 的真实故障）；模型下载缓存命中即跳过，缺 token 显式 `::warning::` | 小 |
 | ✅ 已完成 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |
