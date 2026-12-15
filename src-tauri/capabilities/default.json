@@ -48,7 +48,6 @@
     "core:webview:allow-set-webview-focus",
     "core:webview:allow-create-webview-window",
     "core:webview:allow-webview-close",
-    "shell:allow-open",
     "dialog:allow-open",
     "os:allow-platform",
     "os:allow-version",
@@ -60,12 +59,8 @@
     "os:allow-hostname",
     "dialog:default",
     "os:default",
-    "process:default",
     "process:allow-restart",
     "aptabase:allow-track-event",
-    "shell:default",
-    "fs:default",
-    "fs:scope",
     "updater:default"
   ]
 }

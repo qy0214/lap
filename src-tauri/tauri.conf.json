@@ -10,7 +10,7 @@
     "frontendDist": "../src-vite/dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "macOSPrivateApi": true,
     "windows": [
       {
@@ -30,20 +30,12 @@
       "capabilities": [
         "default"
       ],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost blob: data: https://tile.openstreetmap.org https://server.arcgisonline.com https://*.tianditu.gov.cn; media-src 'self' asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost http://127.0.0.1:* blob: data:; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost http://127.0.0.1:* https://api.github.com data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost blob: data: https://tile.openstreetmap.org https://server.arcgisonline.com https://*.tianditu.gov.cn; media-src 'self' asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost http://127.0.0.1:* blob: data:; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost thumb: http://thumb.localhost preview: http://preview.localhost http://127.0.0.1:* https://api.github.com data: blob: ws://localhost:3580 http://localhost:3580; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'",
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$HOME/**",
-          "$PICTURES/**",
-          "$VIDEOS/**",
-          "$DOCUMENT/**",
-          "$DESKTOP/**",
-          "$DOWNLOAD/**",
-          "$APPCACHE/**",
-          "/Volumes/**",
-          "/media/**",
-          "/mnt/**",
-          "/run/media/**"
+          "$APPCACHE/**"
         ]
       }
     }

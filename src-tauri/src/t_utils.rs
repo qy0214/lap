@@ -943,10 +943,24 @@ pub fn authorize_directory_scope(
     app_handle: &tauri::AppHandle,
     dir_path: &str,
 ) -> Result<(), String> {
-    app_handle
-        .state::<tauri::Scopes>()
+    let scopes = app_handle.state::<tauri::Scopes>();
+    scopes
         .allow_directory(dir_path, true)
-        .map_err(|e| format!("Failed to authorize directory '{}': {}", dir_path, e))
+        .map_err(|e| format!("Failed to authorize directory '{}': {}", dir_path, e))?;
+    // Album roots are the only files the asset/media scope may serve (the static
+    // scope in tauri.conf.json is just the app cache). The scope matches the
+    // canonicalized request path against the patterns it was handed, so register
+    // the canonical form too when it differs: a stored path whose casing or
+    // symlink target differs from the on-disk one would otherwise be denied.
+    if let Ok(canonical) = std::fs::canonicalize(dir_path) {
+        let canonical = canonical.to_string_lossy();
+        if canonical != dir_path {
+            scopes
+                .allow_directory(canonical.as_ref(), true)
+                .map_err(|e| format!("Failed to authorize directory '{}': {}", canonical, e))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Default, Serialize)]
