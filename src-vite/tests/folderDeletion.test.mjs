@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import ts from 'typescript';
 import { ref, computed } from 'vue';
 
-const source = fs.readFileSync(new URL('../src/components/AlbumFolder.vue', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../src/components/AlbumFolder.vue', import.meta.url), 'utf8')
+  .replace(/\r\n/g, '\n');
 const body = ts.transpile(
   source.slice(source.indexOf('async function startRenameFolder('), source.indexOf('// more menuitems')) +
   source.slice(source.indexOf('const clickTrashFolder ='), source.indexOf('/// toggle whether folder')),
@@ -13,6 +14,7 @@ const body = ts.transpile(
 
 function fixture() {
   const calls = [];
+  const errors = [];
   const deps = {
     pendingFolderDelete: ref(null), folderTrashFailure: ref(null), isDeletingFolder: ref(false), isRenamingFolder: ref(false),
     isCreatingFolder: ref(false), disposed: false, props: { rootPath: '/album', albumId: 1 },
@@ -22,13 +24,13 @@ function fixture() {
     clickFolder: async (_, folder) => { deps.selection.folderPath.value = folder.path; },
     deleteFolder: async (...args) => { calls.push(['trash', ...args]); return { deletedCount: 0, canDeletePermanently: true, error: 'Recycle Bin unavailable' }; },
     deleteFolderPermanently: async (...args) => { calls.push(['permanent', ...args]); return 0; },
-    toast: { error() {} }, t: key => key, console: { error() {} },
+    toast: { error(message) { errors.push(String(message)); }, success() {} }, t: key => key, console: { error() {} },
     originalFolderName: ref(''), uiStore: { pushInputHandler() {} },
     nextTick: async () => {}, folderInputRef: ref(null),
   };
   const run = () => new Function(...Object.keys(deps), body +
-    '; return { startDeleteFolder, startRenameFolder, clickTrashFolder, confirmTrashFailedFolderDelete };')(...Object.values(deps));
-  return { deps, calls, run };
+    '; return { startDeleteFolder, startRenameFolder, clickTrashFolder };')(...Object.values(deps));
+  return { deps, calls, errors, run };
 }
 const folder = { path: '/album/child', name: 'child' };
 
@@ -36,12 +38,14 @@ test('opening deletion captures its own target without any prior rename', async 
   const f = fixture(); const actions = f.run();
   await actions.startDeleteFolder(folder);
   assert.equal(f.deps.showTrashFolderMsgbox.value, true);
+  assert.deepEqual(f.deps.pendingFolderDelete.value,
+    { path: folder.path, name: folder.name, libraryId: 'one', identity: 'identity-one' });
   f.deps.selection.folderPath.value = '/album';
   await actions.clickTrashFolder();
   assert.deepEqual(f.calls, [['trash', folder.path, 'one', 'identity-one']]);
+  assert.equal(f.deps.showTrashFolderMsgbox.value, false);
   assert.equal(f.deps.showTrashFailedFolderMsgbox.value, true);
-  await actions.confirmTrashFailedFolderDelete();
-  assert.deepEqual(f.calls[1], ['permanent', folder.path, 'one', 'identity-one']);
+  assert.equal(f.deps.folderTrashFailure.value.error, 'Recycle Bin unavailable');
 });
 
 test('a prior rename cannot supply the deletion target', async () => {
@@ -89,8 +93,8 @@ test('backend errors release the busy state without offering permanent deletion'
   await actions.clickTrashFolder();
   assert.equal(f.deps.isDeletingFolder.value, false);
   assert.equal(f.deps.showTrashFailedFolderMsgbox.value, true);
-  assert.equal(f.deps.folderTrashFailure.value.canDeletePermanently, false);
-  await actions.confirmTrashFailedFolderDelete();
+  assert.equal(f.deps.folderTrashFailure.value.error, 'Error: Rejected');
+  assert.equal(f.deps.folderTrashFailure.value.canDeletePermanently, undefined);
   assert.deepEqual(f.calls, []);
 });
 
@@ -101,7 +105,6 @@ test('successful deletion updates the captured folder and leaves siblings intact
   f.deps.props.children = [target, sibling];
   f.deps.selection.folderId = ref(2);
   f.deps.getFolderByPath = () => ({ id: 1 });
-  f.deps.toast.success = () => {};
   f.deps.deleteFolder = async (...args) => { f.calls.push(args); return { deletedCount: 1, canDeletePermanently: false, error: null }; };
   const actions = f.run();
   await actions.startDeleteFolder(target);
@@ -123,12 +126,12 @@ for (const error of ['Permission denied', 'File is in use', 'Network disconnecte
     await actions.clickTrashFolder();
     assert.equal(f.deps.showTrashFailedFolderMsgbox.value, true);
     assert.equal(f.deps.folderTrashFailure.value.error, error);
-    await actions.confirmTrashFailedFolderDelete();
+    assert.equal(f.deps.folderTrashFailure.value.canDeletePermanently, undefined);
     assert.deepEqual(f.calls, []);
   });
 }
 
-test('an eligible unknown failure permits only an explicit retry of the original target', async () => {
+test('an eligible unknown failure is surfaced once and never auto-escalates to permanent deletion', async () => {
   const f = fixture();
   f.deps.deleteFolder = async () => ({ deletedCount: 0, canDeletePermanently: true, error: 'Unknown failure', mayHavePartiallyCompleted: true });
   const actions = f.run();
@@ -137,9 +140,15 @@ test('an eligible unknown failure permits only an explicit retry of the original
   assert.deepEqual(f.calls, []);
   assert.equal(f.deps.folderTrashFailure.value.error, 'Unknown failure');
   assert.equal(f.deps.folderTrashFailure.value.mayHavePartiallyCompleted, true);
-  f.deps.selection.folderPath.value = '/album';
-  await actions.confirmTrashFailedFolderDelete();
-  assert.deepEqual(f.calls, [['permanent', folder.path, 'one', 'identity-one']]);
+  assert.equal(f.deps.showTrashFailedFolderMsgbox.value, true);
+  assert.equal(source.includes('confirmTrashFailedFolderDelete'), false);
+});
+
+test('the trash failure dialog only acknowledges the error', () => {
+  const block = source.slice(source.indexOf('v-if="showTrashFailedFolderMsgbox"'),
+    source.indexOf('<!-- move within library -->'));
+  assert.match(block, /@ok="showTrashFailedFolderMsgbox = false"/);
+  assert.doesNotMatch(block, /clickTrashFolder/);
 });
 
 test('failure to identify the directory prevents opening a destructive confirmation', async () => {
@@ -149,6 +158,7 @@ test('failure to identify the directory prevents opening a destructive confirmat
   assert.equal(f.deps.pendingFolderDelete.value, null);
   assert.equal(f.deps.showTrashFolderMsgbox.value, false);
   assert.deepEqual(f.calls, []);
+  assert.equal(f.errors.length, 1);
 });
 
 test('library switching during identity preparation discards the prepared target', async () => {
@@ -162,7 +172,7 @@ test('library switching during identity preparation discards the prepared target
 test('partial-operation warning is shown only when a trash attempt may have partially completed', () => {
   const f = fixture();
   f.deps.pendingFolderDelete.value = { ...folder, libraryId: 'one', identity: 'identity-one' };
-  f.deps.folderTrashFailure.value = { canDeletePermanently: true, error: 'Unknown', mayHavePartiallyCompleted: true };
+  f.deps.folderTrashFailure.value = { mayHavePartiallyCompleted: true, error: 'Unknown' };
   const messageSource = source.slice(source.indexOf('const folderTrashFailureMessage ='), source.indexOf('const folderContextMenus ='));
   const deps = { ...f.deps, computed };
   const message = new Function(...Object.keys(deps), ts.transpile(messageSource) + ';return folderTrashFailureMessage;')(...Object.values(deps));

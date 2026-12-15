@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { reactive, ref, watch, nextTick, effectScope } from 'vue';
 import ts from 'typescript';
 
-const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8')
+  .replace(/\r\n/g, '\n');
 function between(start, end) {
   const a = source.indexOf(start);
   const b = source.indexOf(end, a);
@@ -49,7 +50,8 @@ function fixture(index = 1) {
     resetSelectionSummary() { selectedFileIds.clear(); selectedCount.value = 0; selectedSize.value = 0; },
     syncSelectionVersions() {}, isRealFileItem: file => typeof file?.id === 'number',
     getAppConfig: async () => ({ last_selected_item_index: 7 }), updateSelectedImage() {},
-    groupedModeActive: ref(false),
+    groupedModeActive: ref(false), showQuickView: ref(false), suppressImageViewerSync: false,
+    syncSelectionToImageViewer() {},
     getCurrentQueryFilePosition: id => positionQuery(id), resolveGroupedFileIndex: id => positionQuery(id),
     waitForGroupedGridLayout: () => layoutWait(), getGroupedRowIndexForFileIndex: index => index,
     isGeometryGridStyle: ref(false),

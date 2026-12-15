@@ -22,7 +22,7 @@ function setup(deferred = false) {
     containerSize: ref(deferred ? { width: 0, height: 0 } : { width: 1000, height: 800 }),
     isZoomFit: ref(false), isGrabbing: ref(true), isLoading: ref(true),
     noTransition: ref(false), suppressViewportEmit: ref(false), minScale: ref(0.1), maxScale: ref(10),
-    gestureType: ref('none'), props: { fileId: 42 }, loadingTimeout: null,
+    gestureType: ref('none'), props: { fileId: 42 }, loadingTimeout: null, hasManualZoom: false,
   };
   const events = [];
   let resize;
@@ -45,7 +45,7 @@ test('non-fit buffer switch publishes the new file viewport after silent restore
   assert.equal(t.events.length, 1);
   assert.equal(t.events[0].event, 'viewport-change');
   assert.deepEqual(t.events[0].value, {
-    fileId: 42, scale: 1, normX: 0.4, normY: 0.6, sourceWidth: 2000, sourceHeight: 1000,
+    fileId: 42, scale: 1, isZoomFit: false, normX: 0.4, normY: 0.6, sourceWidth: 2000, sourceHeight: 1000,
     viewportWidth: 1000, viewportHeight: 800, rotate: 0, pannable: true,
   });
 });

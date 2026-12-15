@@ -1,60 +1,84 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import ts from 'typescript';
 
-const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+// Favorites are owned by the unified browser filter panel; config.search.favoritesOnly is the
+// legacy flag that migrates into browserFilters.favorite.
+const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8')
+  .replace(/\r\n/g, '\n');
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-const functions = between('const FILE_TYPE_IMAGE =', 'const emptyFilesMessage =')
-  + between('const activeFileTypeMask =', 'const handleSortTypeSelect =');
-function fixture(smart = false) {
-  const config = reactive({ search: { fileType: 0, favoritesOnly: false } });
-  const album = { query: { rules: [{ field: 'rating', value: 5 }] } };
-  const deps = { config, computed, isFixedAiResultView: ref(false), isSmartAlbumView: ref(smart),
-    smartAlbumFileTypeMask: ref(0), tempViewMode: ref('none'), isScanStreamingMode: ref(false),
-    rememberFocusedFileForPresentationRefresh() {}, getActiveCustomSmartAlbum: () => album,
-    fileTypeOptions: ref([{value:0,label:'All'},{value:5,label:'Images'},{value:4,label:'RAW'},{value:2,label:'Video'}]) };
-  const api = new Function(...Object.keys(deps), ts.transpile(functions, {target: ts.ScriptTarget.ES2022})
-    + ';return {toggleFavoritesFilter, handleFileTypeSelect, activeFavoritesOnly, fileTypeSelectedIndex};')(...Object.values(deps));
-  return { ...deps, ...api, album };
+const fileTypeHelpers = between('const FILE_TYPE_IMAGE =', 'const emptyFilesMessage =');
+const filterState = between('const activeFileTypeMask =', 'const handleSortTypeSelect =');
+const SIDEBAR = { LIBRARY: 0, ALBUM: 1, SMART_ALBUM: 2, SEARCH: 3, TAG: 4 };
+
+function fixture({ favoritesOnly = false, sidebarIndex = SIDEBAR.ALBUM, streaming = false, fakeWatch = true } = {}) {
+  const config = reactive({
+    search: { fileType: 0, favoritesOnly, sortType: 0, sortOrder: 0 },
+    settings: {},
+    main: { sidebarIndex },
+  });
+  const browserFilters = reactive({ favorite: -1, rating: -1, culling: -1, tags: -1, ratingOp: 'gte' });
+  const tempViewMode = ref('none');
+  const isScanStreamingMode = ref(streaming);
+  const focusCalls = [];
+  const deps = {
+    config, browserFilters, tempViewMode, isScanStreamingMode, SIDEBAR, ref, computed,
+    watch: fakeWatch ? () => {} : watch,
+    rememberFocusedFileForPresentationRefresh: () => focusCalls.push(1),
+  };
+  const api = new Function(...Object.keys(deps), ts.transpile(fileTypeHelpers + filterState, {
+    target: ts.ScriptTarget.ES2022,
+  }) + ';return {normalizeFileTypeMask, activeFileTypeMask, isFavoritesFilterDisabled, activeFavoritesOnly, setBrowserFileType};')(
+    ...Object.values(deps),
+  );
+  return { ...deps, ...api, focusCalls };
 }
 
-test('Favorites only composes with media types, and All does not clear it', () => {
+test('media type selection normalizes masks and never clears the independent favorite filter', () => {
   const f = fixture();
-  f.handleFileTypeSelect(1);
-  f.toggleFavoritesFilter();
+  f.browserFilters.favorite = 1;
+  f.setBrowserFileType(5);
   assert.equal(f.config.search.fileType, 5);
-  assert.equal(f.activeFavoritesOnly.value, true);
-  assert.equal(f.fileTypeSelectedIndex.value, 1);
-  f.handleFileTypeSelect(0);
+  assert.equal(f.browserFilters.favorite, 1);
+  assert.equal(f.activeFileTypeMask.value, 5);
+  assert.equal(f.focusCalls.length, 1);
+  f.setBrowserFileType(0);
   assert.equal(f.config.search.fileType, 0);
-  assert.equal(f.activeFavoritesOnly.value, true);
-  f.toggleFavoritesFilter();
-  assert.equal(f.activeFavoritesOnly.value, false);
+  assert.equal(f.browserFilters.favorite, 1);
+  f.setBrowserFileType(7);
+  assert.equal(f.config.search.fileType, 0);
+  assert.equal(f.normalizeFileTypeMask(4), 4);
+  assert.equal(f.normalizeFileTypeMask(-3), 0);
 });
 
-test('favorite filtering never edits saved smart album rules', () => {
-  const f = fixture(true);
-  const before = structuredClone(f.album);
-  f.toggleFavoritesFilter();
-  assert.deepEqual(f.album, before);
-  assert.equal(f.activeFavoritesOnly.value, true);
-});
-
-test('fixed AI ordering allows Favorite filtering, while temporary fixed views remain disabled', () => {
-  const f = fixture();
-  f.isFixedAiResultView.value = true;
-  f.toggleFavoritesFilter();
+test('legacy favorites flag is disabled inside temporary views, smart albums and streaming scans', () => {
+  const f = fixture({ favoritesOnly: true });
   assert.equal(f.activeFavoritesOnly.value, true);
   for (const mode of ['similar', 'person', 'album']) {
     f.tempViewMode.value = mode;
-    f.toggleFavoritesFilter();
-    assert.equal(f.config.search.favoritesOnly, true);
-    assert.equal(f.activeFavoritesOnly.value, false);
+    assert.equal(f.isFavoritesFilterDisabled.value, true, mode);
+    assert.equal(f.activeFavoritesOnly.value, false, mode);
   }
   f.tempViewMode.value = 'none';
   assert.equal(f.activeFavoritesOnly.value, true);
+  f.config.main.sidebarIndex = SIDEBAR.SMART_ALBUM;
+  assert.equal(f.activeFavoritesOnly.value, false);
+  f.config.main.sidebarIndex = SIDEBAR.ALBUM;
+  f.isScanStreamingMode.value = true;
+  assert.equal(f.activeFavoritesOnly.value, false);
+  f.isScanStreamingMode.value = false;
+  assert.equal(f.activeFavoritesOnly.value, true);
+});
+
+test('legacy favorites-only state migrates into the browser favorite filter', async () => {
+  const f = fixture({ fakeWatch: false });
+  assert.equal(f.browserFilters.favorite, -1);
+  f.config.search.favoritesOnly = true;
+  await nextTick();
+  assert.equal(f.browserFilters.favorite, 1);
+  assert.equal(f.config.search.favoritesOnly, false);
 });
 
 test('ordinary and collection query snapshots include the independent Favorite condition', async () => {
@@ -62,7 +86,7 @@ test('ordinary and collection query snapshots include the independent Favorite c
   const deps = { config, activeFavoritesOnly: ref(true), currentQueryParams: ref({}),
     currentQuerySource: ref('query'), currentCollectionId: ref(null), currentSmartQueryParams: ref(null),
     currentSearchFileIds: ref([]), createRandomSeed: () => 1, categorySortForGroup: () => 0,
-    effectiveGroupBy: ref(0) };
+    effectiveGroupBy: ref(0), hasActiveToolbarSearch: ref(false) };
   const queryStart = between('async function getFileList(', "  if (sourceContext?.source === 'smart') {");
   const collectionStart = between('async function getCollectionFileList(', '  isLoading.value = true;');
   const api = new Function(...Object.keys(deps), ts.transpile(queryStart + '}\n' + collectionStart + '}\n',
@@ -77,13 +101,26 @@ test('ordinary and collection query snapshots include the independent Favorite c
   assert.equal(deps.currentQueryParams.value.searchFileType, 5);
 });
 
-test('toolbar media filter does not rewrite smart album rules', () => {
-  const f = fixture(true);
-  f.album.query.rules.push({ field: 'file_type', operator: 'is_not', value: 4 });
-  const before = structuredClone(f.album);
-  f.handleFileTypeSelect(2);
-  assert.equal(f.config.search.fileType, 4);
-  assert.deepEqual(f.album, before);
-  f.handleFileTypeSelect(0);
-  assert.deepEqual(f.album, before);
+test('favorite filtering composes with the other browser filters instead of replacing them', () => {
+  const module = ts.transpile(
+    readFileSync(new URL('../src/common/browserFilters.ts', import.meta.url), 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/^import[\s\S]*?from ['"][^'"]+['"];?\n/gm, '')
+      .replace(/export /g, ''),
+    { target: ts.ScriptTarget.ES2022 },
+  );
+  const { passesBrowserFilters } = new Function('reactive', `${module};return {passesBrowserFilters};`)(reactive);
+  const file = { is_favorite: 1, rating: 3, culling_flag: 1, has_tags: true };
+  const filters = { favorite: 1, rating: -1, culling: -1, tags: -1, ratingOp: 'gte' };
+  assert.equal(passesBrowserFilters(file, filters), true);
+  filters.rating = 5;
+  assert.equal(passesBrowserFilters(file, filters), false);
+  filters.rating = 3;
+  filters.tags = 0;
+  assert.equal(passesBrowserFilters(file, filters), false);
+  filters.tags = -1;
+  filters.favorite = 0;
+  assert.equal(passesBrowserFilters(file, filters), false);
+  filters.favorite = -1;
+  assert.equal(passesBrowserFilters({ ...file, is_favorite: 0 }, filters), true);
 });

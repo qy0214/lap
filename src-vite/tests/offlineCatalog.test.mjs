@@ -315,18 +315,22 @@ test('RAW grouping reconciles catalog pairs before refreshing the current view',
 });
 
 test('complete RAW pairs use the file clipboard format without a single-image preview', () => {
-  const config = { settings: { groupRawJpegPairs: true } };
-  const resolve = new Function('config', 'getClipboardItemPaths',
-    extractFunction(contentSource, 'const getClipboardFilePaths =', 'async function clickCopyFilePaths')
-    + '; return getClipboardFilePaths;'
-  )(config, getClipboardItemPaths);
+  const fileActionsSource = fs.readFileSync(new URL('../src/common/fileActions.ts', import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const resolve = new Function('getClipboardItemPaths',
+    ts.transpile(fileActionsSource.slice(fileActionsSource.indexOf('export function getClipboardFilePaths('),
+      fileActionsSource.indexOf('export interface CopyFilesResult')).replace(/export /g, ''),
+    { target: ts.ScriptTarget.ES2022 }) + '; return getClipboardFilePaths;'
+  )(getClipboardItemPaths);
   const pair = { file_path: '/photos/a.nef', media_subtype: 'raw_jpeg_pair', live_photo_video_path: '/photos/a.jpg' };
-  assert.deepEqual(resolve([pair]), { paths: ['/photos/a.nef', '/photos/a.jpg'], filesOnly: true });
-  assert.deepEqual(resolve([pair], 1), { paths: [], filesOnly: false });
-  config.settings.groupRawJpegPairs = false;
-  assert.deepEqual(resolve([pair]), { paths: ['/photos/a.nef'], filesOnly: false });
+  assert.deepEqual(resolve([pair], true), { paths: ['/photos/a.nef', '/photos/a.jpg'], filesOnly: true });
+  assert.deepEqual(resolve([pair], true, 1), { paths: [], filesOnly: false });
+  assert.deepEqual(resolve([pair], false), { paths: ['/photos/a.nef'], filesOnly: false });
   const live = { file_path: '/photos/live.heic', media_subtype: 'live_photo', live_photo_video_path: '/photos/live.mov' };
-  assert.deepEqual(resolve([live]), { paths: ['/photos/live.heic', '/photos/live.mov'], filesOnly: true });
+  assert.deepEqual(resolve([live], true), { paths: ['/photos/live.heic', '/photos/live.mov'], filesOnly: true });
+  // Companion paths shared with an earlier item are not copied twice.
+  assert.deepEqual(resolve([pair, { file_path: '/photos/a.jpg' }], true),
+    { paths: ['/photos/a.nef', '/photos/a.jpg'], filesOnly: true });
 });
 
 test('clipboard selection checks and hydrates only the items it can copy', async () => {
@@ -387,20 +391,24 @@ test('image viewer copy action follows RAW grouping for the active file', async 
   const deps = {
     getActiveFilePane: () => 'right',
     getFileInfoByPane: pane => { assert.equal(pane, 'right'); return file; },
-    isOriginalStorageUnavailable: () => false, getClipboardItemPaths,
+    copyFilesToClipboard: async (files, options) => {
+      calls.push(['copy', files.map(item => item.file_path), options]);
+      return { copiedCount: 1, offline: false };
+    },
     config: { settings: { groupRawJpegPairs: false } },
-    checkFileAccessibility: async path => { calls.push(['check', path]); return true; },
-    copyImages: async paths => { calls.push(['copy', paths]); return paths.length; },
     toast: { success: () => {}, warning: () => {}, error: () => {} },
     t: key => key,
   };
   const handle = new Function(...Object.keys(deps),
-    extractFunction(viewer, 'async function copyActiveFiles(', '// Handle keyboard shortcuts')
+    extractFunction(viewer, 'async function copyActiveFiles(', 'const viewerContextMenuItems = useFileMenuItems(')
     + extractFunction(viewer, 'const handleItemAction =', '</script>')
     + '; return handleItemAction;'
   )(...Object.values(deps));
   await handle({ action: 'copy' });
-  assert.deepEqual(calls, [['check', '/photos/active.nef'], ['copy', ['/photos/active.nef']]]);
+  assert.deepEqual(calls, [['copy', ['/photos/active.nef'], { groupRawJpegPairs: false }]]);
+  deps.config.settings.groupRawJpegPairs = true;
+  await handle({ action: 'copy' });
+  assert.deepEqual(calls[1], ['copy', ['/photos/active.nef'], { groupRawJpegPairs: true }]);
 });
 
 test('clipboard paste distinguishes an unavailable destination from an empty clipboard', async () => {
@@ -566,6 +574,7 @@ test('album recovery preserves similar pagination and selection while refreshing
   const deps = {
     libConfig, rawGroups: ref([]), similarGroups: groups, activeTab: ref('similar'),
     selectedSimilarGroupId: selected, selectedGroupId: ref(1),
+    markSimilarCandidatesChanged: () => calls.push(['changed']),
     hydrateSimilarThumbnails: async (list, id) => calls.push([list, id]),
     hydrateGroupThumbnails: () => { throw new Error('Inactive panel must not be reloaded'); },
   };
@@ -575,7 +584,8 @@ test('album recovery preserves similar pagination and selection while refreshing
   assert.equal(groups.value, original);
   assert.equal(selected.value, 50);
   assert.equal(groups.value[0].items[0].file.album_accessible, true);
-  assert.equal(calls[0][1], 50);
+  assert.deepEqual(calls[0], ['changed']);
+  assert.equal(calls[1][1], 50);
 });
 
 test('rechecking one album preserves unavailable state in unrelated albums', () => {
@@ -630,25 +640,33 @@ test('oversized drag selection skips native preview and hydration while keeping 
 });
 
 
-test('cloud indexing menu falls back to English when the locale has no new label', () => {
-  const menu = useFileMenuItems(ref(null), ref({ menu: { file: {}, meta: {} }, rating: words(), culling: words() }), true, key => key, () => {}, {
-    selectMode: ref(true), selectionCount: ref(1), selectionHasCloudOnly: ref(true),
+test('cloud-only selections block local-content actions without a download step', () => {
+  const cloudOnly = ref(true);
+  const menu = useFileMenuItems(ref(null), locale, true, key => key, () => {}, {
+    selectMode: ref(true), selectionCount: ref(2), selectionMediaKind: ref('image'), selectionHasCloudOnly: cloudOnly,
   });
-  assert.equal(action(menu.value, 'index-cloud-files').label, 'Download, index, then free up space');
-  assert.equal(action(menu.value, 'index-cloud-files').disabled, false);
+  const actions = menu.value.map(item => item.action?.actionName).filter(Boolean);
+  assert.equal(actions.includes('index-cloud-files'), false);
+  assert.equal(action(menu.value, 'save-xmp').disabled, true);
+  assert.equal(action(menu.value, 'compare-selected-images').disabled, true);
+  assert.equal(action(menu.value, 'create-montage').disabled, true);
+  cloudOnly.value = false;
+  assert.equal(action(menu.value, 'save-xmp').disabled, false);
+  assert.equal(action(menu.value, 'compare-selected-images').disabled, false);
+  assert.equal(action(menu.value, 'create-montage').disabled, false);
 });
 
 const warmupBody = ts.transpile(imageSource.slice(imageSource.indexOf('let warmImageRequest ='), imageSource.indexOf('function clearStalePreloadEntries')), { target: ts.ScriptTarget.ES2022 });
-function warmupFixture(checkCloud) {
+function warmupFixture() {
   const props = { filePath: '/current.jpg', nextFilePath: '/next.jpg', fileType: 1 };
   const scheduled = new Map();
   const reads = [];
-  const fixture = new Function('props', 'isCloudOnlyFile', 'loadImageResource', 'shouldUseBackendPreview', 'setTimeout', 'clearTimeout', 'queueMicrotask', `
+  const fixture = new Function('props', 'loadImageResource', 'shouldUseBackendPreview', 'setTimeout', 'clearTimeout', 'queueMicrotask', `
     let warmImageTimeout = null;
     let warmImageIdleId = null;
     ${warmupBody}
     return { warmImage, cancelWarmImageScheduling };
-  `)(props, checkCloud, async path => reads.push(path), () => false,
+  `)(props, async path => reads.push(path), () => false,
     callback => { scheduled.set(1, callback); return 1; }, id => scheduled.delete(id), callback => callback());
   return { ...fixture, props, reads, flush: async () => {
     const callbacks = [...scheduled.values()]; scheduled.clear();
@@ -657,24 +675,26 @@ function warmupFixture(checkCloud) {
   } };
 }
 
-test('neighbor warmup reads local files but never reads cloud-only originals', async () => {
-  for (const cloud of [true, false]) {
-    const fixture = warmupFixture(async () => cloud);
-    fixture.warmImage('/next.jpg');
-    await fixture.flush();
-    assert.deepEqual(fixture.reads, cloud ? [] : ['/next.jpg']);
-  }
+test('neighbor warmup reads the next local file and leaves the cloud guard to the asset protocol', async () => {
+  const fixture = warmupFixture();
+  fixture.warmImage('/next.jpg');
+  await fixture.flush();
+  assert.deepEqual(fixture.reads, ['/next.jpg']);
+  // The asset protocol (open_local_content) refuses cloud-only placeholders, so warmup
+  // no longer repeats the catalog attribute check in JavaScript.
+  assert.doesNotMatch(warmupBody, /isCloudOnlyFile/);
+  fixture.props.nextFilePath = fixture.props.filePath;
+  fixture.warmImage('/current.jpg');
+  await fixture.flush();
+  assert.deepEqual(fixture.reads, ['/next.jpg']);
 });
 
-test('cancelled or superseded warmup cannot read an original after the attribute check resolves', async () => {
+test('cancelled or superseded warmup cannot read the original', async () => {
   for (const cancel of [true, false]) {
-    let resolveCheck;
-    const fixture = warmupFixture(() => new Promise(resolve => { resolveCheck = resolve; }));
+    const fixture = warmupFixture();
     fixture.warmImage('/next.jpg');
-    await fixture.flush();
     if (cancel) fixture.cancelWarmImageScheduling();
     else fixture.props.nextFilePath = '/another.jpg';
-    resolveCheck(false);
     await fixture.flush();
     assert.deepEqual(fixture.reads, []);
   }
