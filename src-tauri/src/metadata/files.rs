@@ -357,6 +357,21 @@ fn key(path: &Path) -> PathBuf {
         path
     }
 }
+/// Sidecar names derived from the media name, confirmed on disk so a sidecar
+/// created after the directory snapshot is still planned. Windows refreshes
+/// directory timestamps lazily, so the cached listing alone is not authoritative.
+fn sidecars_on_disk(media: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for base in [media.file_name(), media.file_stem()].into_iter().flatten() {
+        let mut name = base.to_os_string();
+        name.push(".xmp");
+        let candidate = parent(media).join(name);
+        if !found.contains(&candidate) && fs::symlink_metadata(&candidate).is_ok() {
+            found.push(candidate);
+        }
+    }
+    found
+}
 // Only media paths participate; non-media mappings (XMP/AAE) are filtered out.
 fn plan<'a>(
     mappings: impl IntoIterator<Item = (&'a Path, &'a Path)>,
@@ -386,7 +401,14 @@ fn plan<'a>(
             .file_name()
             .and_then(|n| directory.sidecars.get(n))
             .is_some();
-        for sidecar in directory.associated(old) {
+        let mut sources = directory.associated(old);
+        let mut source_keys: HashSet<_> = sources.iter().map(|path| key(path)).collect();
+        for candidate in sidecars_on_disk(old) {
+            if source_keys.insert(key(&candidate)) {
+                sources.push(candidate);
+            }
+        }
+        for sidecar in sources {
             let metadata = fs::symlink_metadata(&sidecar).map_err(|e| e.to_string())?;
             if !metadata.is_file() {
                 return Err(format!(
@@ -469,11 +491,20 @@ fn plan<'a>(
             continue;
         }
         let full_target = target_bases.contains(&(parent(new), new.file_name()));
-        for existing in directories[parent(new)].associated(new) {
+        let mut existing_targets = directories[parent(new)].associated(new);
+        let mut target_keys: HashSet<_> = existing_targets.iter().map(|path| key(path)).collect();
+        for candidate in sidecars_on_disk(new) {
+            if target_keys.insert(key(&candidate)) {
+                existing_targets.push(candidate);
+            }
+        }
+        for existing in existing_targets {
             if full_target && existing.file_stem() != new.file_name() {
                 continue;
             }
-            if !movable.contains(&key(&existing)) {
+            if !movable.contains(&key(&existing))
+                && fs::symlink_metadata(&existing).is_ok()
+            {
                 conflicts.push(existing);
             }
         }
