@@ -106,6 +106,12 @@ jobs:
         working-directory: src-vite
         run: pnpm run typecheck:js
 
+      # vue-tsc covers the SFC <script> blocks (~32k lines) that tsc cannot see,
+      # ratcheted against TYPE_ERRORS_VUE_BASELINE.txt.
+      - name: Frontend SFC type check
+        working-directory: src-vite
+        run: pnpm run typecheck:vue
+
       - name: Frontend build
         working-directory: src-vite
         run: pnpm build

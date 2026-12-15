@@ -69,6 +69,7 @@
 | 运行期日志（第五轮 T1/T4） | 本轮 | 新增 `t_log.rs`：写 `%LOCALAPPDATA%\com.julyx10.lap\lap.log`（2 MiB 轮转）+ stderr；接入 4 处静默失败与连接池 >32 告警 |
 | 调试输出清理（第五轮 T14） | 本轮 | 61 处 `console.log`：28 删除、33 处 catch 失败上报升级为 `console.error`；`vite.config` 加 `esbuild.pure` 兜底，产物 `console.log` = 0 |
 | JS 类型门禁棘轮（第五轮 T5） | 本轮 | `assets.d.ts` 资源声明（TS2307 208→0）、`tsconfig.jscheck.json`（checkJs，仅关 noImplicitAny）、`typecheck:js` + `TYPE_ERRORS_BASELINE.txt`（基线 9，只降不升）；CI 新增 `Frontend JavaScript type check` 阻断步骤 |
+| SFC 类型门禁棘轮（第五轮 T16 ①②） | 本轮 | 新增 `vue-tsc 3.4.1`（唯一新增的构建期 devDependency）、`tsconfig.vue.json`（`--noEmit`，仅关 `noImplicitAny`）、`typecheck:vue` + `TYPE_ERRORS_VUE_BASELINE.txt`（基线 278，只降不升）；首次把 87 个 SFC 的 31,970 行 `<script>` 纳入检查；CI 新增 `Frontend SFC type check` 阻断步骤 |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
 
@@ -109,7 +110,7 @@
 
 > 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮修复与优化计划**。
 > 阶段 1（P1，可观测性）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`；T2 的「只重试一次」需计数列暂缓；T3 迁移 31 的 FTS 重建改为「分块 + 进度、仍同步」，未开始 —— §9。
-> 阶段 2（P2，门禁覆盖）：`checkJs` 三步走（696 → 9，棘轮已进 CI；余 9 条待清）、`.vue` 盲区（**T16**：`vue-tsc` 覆盖 87 个 SFC 的 31,970 行 `<script>`，现 0 覆盖，先出基线再棘轮）、cast 收敛（121 → ≤80）、补 3 个高危组件用例、`t_sqlite.rs` 第二刀 —— §9 T5–T8/T16。
+> 阶段 2（P2，门禁覆盖）：`checkJs` 三步走（696 → 9，棘轮已进 CI；余 9 条待清）、`.vue` 盲区（**T16 ①② 已完成**：`vue-tsc 3.4.1` 覆盖 87 个 SFC 的 31,970 行 `<script>`，基线 **278** 条已落 `TYPE_ERRORS_VUE_BASELINE.txt` 并进 CI 只降不升，实测全量 8.9 s；③ 收敛 278 条待做）、cast 收敛（121 → ≤80）、补 3 个高危组件用例、`t_sqlite.rs` 第二刀 —— §9 T5–T8/T16。
 > 阶段 3（长期）：cargo-fuzz、Playwright、机械修 `uninlined_format_args`、R4/R5 周快照 —— §9 T9–T13。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。

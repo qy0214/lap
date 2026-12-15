@@ -342,7 +342,7 @@ pnpm audit --prod                                            → No known vulner
 - **已出基线**（临时开 `checkJs` + `include` 加 `src/**/*.js` 一次实跑，配置未落库）：**696 个错误** —— `TS7006` 隐式 `any` 参数 **443**、`TS2307` 缺 `*.svg` 模块声明 **208**（`src/common/icons.js` 的图标 import）、`TS7031` 解构隐式 `any` 13、其余 32。结论：现在直接进门禁会红一片，先补一份 `*.svg` 声明（可消掉约 200 条）+ 按文件 `@ts-nocheck`/`@param` 分批收敛，才有资格谈阻断。
 - **T5 已落地三步**：① 新增 `src/assets.d.ts`（`*.svg` 声明为 `DefineComponent`，`?raw`/`?url`/`*.jpg|webp|gif|avif|woff2|css` 声明为字符串，外加一个最小 `ImportMeta.glob`）→ **696 → 488**（208 条 TS2307 清零）；② 新增 `tsconfig.jscheck.json`（`checkJs` + 只关 `noImplicitAny`，`.ts` 仍由主 `tsconfig.json` 的 strict 把关）→ **488 → 12**；③ 顺手修掉 `utils.ts` 的 `never[]` 与两处声明后 → **9**，并把这 9 条装成棘轮：`src-vite/scripts/typecheck-js.mjs` + `TYPE_ERRORS_BASELINE.txt`（只降不升），CI 以 `Frontend JavaScript type check` 步骤阻断。
 - **剩余 9 条**（全部是「state 默认值把类型推断成 `null`/`never[]`」）：`main.js:40` 的 `statusBarFields`、`configStore.js:318/319` 的 `externalApps`、`libraryStore.js:44/253` 的 `activateTick`、`uiStore.js:47/48/66/72` 的 `resize`/`inputStack`。修法是给默认值补 JSDoc 或补字段，属于 R6 的收尾（§9 T5 ③）。
-- **`.vue` 盲区（未修，计划 §9 T16）**：87 个 SFC **全部**有 `<script>` 块 —— 79 个 `lang="ts"`（**30,126 行**）、8 个纯 JS（**1,844 行**），合计 **31,970 行**，是当前已受检的 `.ts`+`.js`（10,308 行）的 **3.1 倍**；`vue-tsc` 未安装。也就是说：R6 修完 `.js` 只覆盖了前端的 17%，**真正的大头还没进任何门禁**。
+- **`.vue` 盲区（T16 ①② 已落地）**：87 个 SFC **全部**有 `<script>` 块 —— 79 个 `lang="ts"`（**30,126 行**）、8 个纯 JS（**1,844 行**），合计 **31,970 行**；`vue-tsc` 原本未安装。现已安装 `vue-tsc 3.4.1` 并出基线：**278 条**（远比预估的四位数少，说明上游 TS 迁移质量不差）。分布：`TS2339` 95、`TS2345` 59、`TS2367` 45、`TS2322` 43、`TS1804` 14、`TS2503` 8（`NodeJS.Timeout` 一类缺命名空间），其余 14。已装棘轮：`scripts/typecheck-vue.mjs` + `TYPE_ERRORS_VUE_BASELINE.txt`（278，只降不升），CI 以 `Frontend SFC type check` 阻断。
 
 ### R7 ⛔ cast 仍有 458 处（危险三类）
 
@@ -574,7 +574,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | ✅ T5 ①② | R6 | `.js` 已进 `checkJs`（696→9）并装棘轮（`typecheck:js`，CI 阻断）；`.ts` 的 strict 保持不动 | 中 |
-| P2 | R6 的 `.vue` 盲区（T16） | 引入 `vue-tsc` 覆盖 31,970 行 SFC `<script>`（现为 0 覆盖），先出基线再棘轮，见 §9 T16 | 大 |
+| P2 | R6 的 `.vue` 盲区（T16） | `vue-tsc` 已覆盖 31,970 行 SFC `<script>`（原 0 覆盖），基线 **278** 落库并进 CI（只降不升）；收敛这 278 条仍是 P2，见 §9 T16 | 大 |
 | P2 | R7 | cast 收敛：**数量锁已加**（`scripts/count_casts.py`，基线 121/58/72，CI 阻断）；剩余 458 处按链路逐步收敛 | 中 |
 | ✅ 已完成 | N7 | 上游通道在通道切换处显式写出「会覆盖实验版」并用警示色显示 | 小 |
 | ✅ 已完成 | N11/N12 | 钉死 `packageManager: pnpm@12.29.0` + `engines`，CI 改 corepack（顺带修掉 pnpm 9 装不上 workspace 的真实故障）；模型下载缓存命中即跳过，缺 token 显式 `::warning::` | 小 |
@@ -607,7 +607,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | T6 | R7 按文件收敛 `cast_possible_truncation`：先 `t_sqlite.rs`（lint 热点 374） | `t_sqlite.rs`、`CAST_BASELINE.txt` | 121 → ≤80，每降一档同步下调基线（只降不升） |
 | T7 | R2 补三个高危组件的交互用例：`Settings.vue`、`ImageViewer.vue`、`BackupDialog.vue` | `src-vite/tests/*.test.mjs` + `test:component` | 组件测试从 3 → 6 个文件；每个至少 1 条"破坏性操作前需确认"的断言 |
 | T8 | R1 第二刀：`get_page` / `query_files` 出 `t_sqlite.rs` | 新 `t_sqlite_paging.rs` | 12,524 行 → ≤11,700；492 测试为门槛；禁止跨模块 `pub(crate)` 泛滥（pedantic `redundant_pub_crate` 不得增加） |
-| T16 | **R6 的 `.vue` 盲区**：引入 `vue-tsc` 覆盖 87 个 SFC 的 `<script>`（79 个 `lang="ts"` 30,126 行 + 8 个 JS 1,844 行 = **31,970 行**，是已受检代码的 3.1 倍）。分四步：① 只做类型检查（`--noEmit`），新建 `tsconfig.vue.json`，**先关 `noImplicitAny`** 以免上万条隐式 `any` 淹没真实错误；② 与 `typecheck:js` 同模式出棘轮（`scripts/typecheck-vue.mjs` + `TYPE_ERRORS_VUE_BASELINE.txt`），CI 阻断、只降不升；③ 按 `stores/` → `common/` → `views/` → `components/` 顺序收敛；④ 模板表达式的检查**单独一步**，不与脚本基线混算 | `src-vite/tsconfig.vue.json`、`scripts/typecheck-vue.mjs`、`TYPE_ERRORS_VUE_BASELINE.txt`、`package.json`、CI | 基线落库且 CI 只降不升；`vue-tsc` 全量 ≤60 s；最终与 `.js` 一起归零。**代价**：新增唯一一个构建期 devDependency（Vue language tools），首次全量预计 30–60 s |
+| ✅ T16 ①② / ⏳ ③④ | **R6 的 `.vue` 盲区**：引入 `vue-tsc` 覆盖 87 个 SFC 的 `<script>`（79 个 `lang="ts"` 30,126 行 + 8 个 JS 1,844 行 = **31,970 行**，是已受检代码的 3.1 倍）。分四步：① 只做类型检查（`--noEmit`），新建 `tsconfig.vue.json`，**先关 `noImplicitAny`** 以免上万条隐式 `any` 淹没真实错误；② 与 `typecheck:js` 同模式出棘轮（`scripts/typecheck-vue.mjs` + `TYPE_ERRORS_VUE_BASELINE.txt`），CI 阻断、只降不升；③ 按 `stores/` → `common/` → `views/` → `components/` 顺序收敛；④ 模板表达式检查**无法与脚本错误分账**（`vue-tsc` 一次诊断输出、不标注来源），因此合并计数，模板专属的 `TS1804`/`TS2503` 在 §4 R6 单列 | `src-vite/tsconfig.vue.json`、`scripts/typecheck-vue.mjs`、`TYPE_ERRORS_VUE_BASELINE.txt`、`package.json`、CI | ①② 已完成且 CI 阻断：基线 **278**（`TS2339` 95 / `TS2345` 59 / `TS2367` 45 / `TS2322` 43 / `TS1804` 14 / `TS2503` 8 / 其余 14），本机实测全量 **8.9 s**（远低于 60 s 上限）；③④ 待做。**已付代价**：新增唯一一个构建期 devDependency `vue-tsc 3.4.1`（连带 `pnpm-lock` 变更，安装时 pnpm 提示 `glob@13` 废弃与 `vite` peer 告警，不影响构建） |
 
 ### 阶段 3：长期项（人力允许再做）
 

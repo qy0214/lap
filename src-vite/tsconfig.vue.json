@@ -1,0 +1,11 @@
+{
+  // Type-checks the <script> blocks of the 87 SFCs through vue-tsc. The main
+  // tsconfig cannot see them (tsc does not parse .vue), so this is the only
+  // gate that covers those ~32k lines. `noImplicitAny` is off for the same
+  // reason as tsconfig.jscheck.json: without JSDoc every parameter would be an
+  // error and hide the real ones.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noImplicitAny": false
+  }
+}
