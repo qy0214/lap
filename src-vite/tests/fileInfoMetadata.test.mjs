@@ -2,23 +2,21 @@ import ts from 'typescript';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { compile, computed, createSSRApp, ref, reactive } from 'vue';
+import { computed, createSSRApp, ref, reactive } from 'vue';
 import { renderToString } from 'vue/server-renderer';
+import { compileTemplate, readSource, sliceBetween } from './helpers/sliceSource.mjs';
 
-// Normalise line endings: the template slices below assume LF, and a Windows
-// checkout with autocrlf would otherwise make them fail on CRLF.
-const source = (await readFile(new URL('../src/components/FileInfo.vue', import.meta.url), 'utf8'))
-  .replace(/\r\n/g, '\n');
+const FILE = 'FileInfo.vue';
+const source = await readSource(new URL('../src/components/FileInfo.vue', import.meta.url));
 
 test('searchable source metadata displays the indexed values, including empty values', () => {
-  const start = source.indexOf('const sourceKeys =');
-  const end = source.indexOf('const organizationMetadata', start);
   const keys = ['software'];
   const fields = ['e_software'];
   const details = Object.fromEntries(keys.map(key => [key, { values: [`stale ${key}`] }]));
-  const rows = fileInfo => new Function('props', 'metadataDetails', 't', 'fieldVisible', 'displayField', ts.transpile(
-    `${source.slice(start, end)}; return detailRows('source', ${JSON.stringify(keys)});`, { target: ts.ScriptTarget.ES2022 }
-  ))({ fileInfo }, { value: details }, key => key, () => true, () => true);
+  const detailRowsSource = sliceBetween(source, 'const sourceKeys =', 'const organizationMetadata', { file: FILE });
+  const rows = fileInfo => new Function('props', 'metadataDetails', 't', 'fieldVisible', 'displayField',
+    `${detailRowsSource}; return detailRows('source', ${JSON.stringify(keys)});`,
+  )({ fileInfo }, { value: details }, key => key, () => true, () => true);
   assert.deepEqual(rows(Object.fromEntries(fields.map((field, index) => [field, keys[index]]))).map(row => row.value), keys);
   assert.deepEqual(rows({}).map(row => row.value), keys.map(() => ''));
 });
@@ -56,7 +54,7 @@ async function render(key, overrides = {}) {
     config: { settings: { face: { enabled: false } } },
     fileInfo: { comments: '', e_description: 'ORIGINAL SOURCE TEXT' }, ...overrides,
   };
-  const app = createSSRApp({ data: () => context, render: compile(section(key)) });
+  const app = createSSRApp({ data: () => context, render: compileTemplate(section(key), { file: FILE }) });
   app.config.globalProperties.$t = key => key;
   for (const name of ['IconRight', 'FavoriteRatingControl', 'TButton', 'IconRotate', 'IconCollection', 'IconPerson']) {
     app.component(name, { render: () => null });
@@ -86,10 +84,8 @@ test('source metadata is hidden until expanded and displays source software', as
 });
 
 test('location accepts zero coordinates and rejects missing or invalid coordinates', () => {
-  const start = source.indexOf('const hasCoordinates = computed(');
-  const end = source.indexOf('const cameraText', start);
-  assert.ok(start >= 0 && end > start);
-  const valid = fileInfo => new Function('computed', 'props', `${source.slice(start, end)}; return hasCoordinates.value;`)(computed, { fileInfo });
+  const hasCoordinatesSource = sliceBetween(source, 'const hasCoordinates = computed(', 'const cameraText', { file: FILE });
+  const valid = fileInfo => new Function('computed', 'props', `${hasCoordinatesSource}; return hasCoordinates.value;`)(computed, { fileInfo });
   for (const [lat, lon, expected] of [[0,0,true], ['0','120',true], [null,0,false], ['',0,false], [91,0,false], [0,181,false], ['bad',0,false]]) {
     assert.equal(valid({ gps_latitude: lat, gps_longitude: lon }), expected);
   }
@@ -97,10 +93,9 @@ test('location accepts zero coordinates and rejects missing or invalid coordinat
 
 
 test('section visibility follows field choices even when values are empty', () => {
-  const start = source.indexOf('const hasCaptureInfo = computed(');
-  const end = source.indexOf('const showBasicInfoPanel', start);
+  const hasCaptureInfoSource = sliceBetween(source, 'const hasCaptureInfo = computed(', 'const showBasicInfoPanel', { file: FILE });
   const evaluate = selected => new Function('computed', 'hasVisibleFields', 'hideEmptyFields', 'sourceDetailRows',
-    `${source.slice(start, end)}; return [hasCaptureInfo.value, hasLocationInfo.value, hasSourceMetadata.value];`
+    `${hasCaptureInfoSource}; return [hasCaptureInfo.value, hasLocationInfo.value, hasSourceMetadata.value];`
   )(computed, section => selected.includes(section), { value: false }, { value: [{ key: 'description' }] });
   assert.deepEqual(evaluate([]), [false, false, true]);
   assert.deepEqual(evaluate(['capture', 'source']), [true, false, true]);
@@ -108,11 +103,9 @@ test('section visibility follows field choices even when values are empty', () =
 
 
 test('GPS display uses DMS and hemisphere letters with correct rounding at boundaries', async () => {
-  const utils = await readFile(new URL('../src/common/utils.ts', import.meta.url), 'utf8');
-  const start = utils.indexOf('export function formatGpsCoordinates(');
-  const end = utils.indexOf('/// format camera', start);
-  assert.ok(start >= 0 && end > start);
-  const code = ts.transpile(utils.slice(start, end).replace('export ', ''), { target: ts.ScriptTarget.ES2022 });
+  const utils = await readSource(new URL('../src/common/utils.ts', import.meta.url));
+  const raw = sliceBetween(utils, 'export function formatGpsCoordinates(', '/// format camera', { file: 'utils.ts', transpile: false }).replace('export ', '');
+  const code = ts.transpile(raw, { target: ts.ScriptTarget.ES2022 });
   const format = new Function(`${code}; return formatGpsCoordinates;`)();
   assert.equal(format(39.9042, 116.4074), '39°54′15.12″ N, 116°24′26.64″ E');
   assert.equal(format(-33.8688, -151.2093), '33°52′07.68″ S, 151°12′33.48″ W');
@@ -128,10 +121,8 @@ test('source metadata section is absent when no source fields are selected', asy
 
 
 test('altitude accepts sea level and negative elevations but not missing or invalid values', () => {
-  const start = source.indexOf('const hasAltitude = computed(');
-  const end = source.indexOf('const cameraText', start);
-  assert.ok(start >= 0 && end > start);
-  const valid = altitude => new Function('computed', 'props', `${source.slice(start, end)}; return hasAltitude.value;`)(computed, { fileInfo: { gps_altitude: altitude } });
+  const hasAltitudeSource = sliceBetween(source, 'const hasAltitude = computed(', 'const cameraText', { file: FILE });
+  const valid = altitude => new Function('computed', 'props', `${hasAltitudeSource}; return hasAltitude.value;`)(computed, { fileInfo: { gps_altitude: altitude } });
   for (const altitude of [0, -12.5, 1234, '0']) assert.equal(valid(altitude), true);
   for (const altitude of [null, undefined, '', ' ', NaN, Infinity, 'bad']) assert.equal(valid(altitude), false);
 });
@@ -235,7 +226,7 @@ test('empty-file message is shown only when the parent confirms the new view is 
   assert.ok(start >= 0 && end > start);
   const template = source.slice(start, end).replace('v-else-if="empty"', 'v-if="empty"');
   for (const empty of [false, true]) {
-    const app = createSSRApp({ data: () => ({ empty }), render: compile(template) });
+    const app = createSSRApp({ data: () => ({ empty }), render: compileTemplate(template, { file: FILE }) });
     app.config.globalProperties.$t = key => key;
     app.component('IconFile', { render: () => null });
     const html = await renderToString(app);
@@ -271,10 +262,9 @@ test('field choices allow no fields and reject unknown fields', async () => {
 
 
 test('auto-hide removes only empty fields, retaining zero values', () => {
-  const start = source.indexOf('const hideEmptyFields =');
-  const end = source.indexOf('const hasVisibleFields =', start);
+  const displayFieldSource = sliceBetween(source, 'const hideEmptyFields =', 'const hasVisibleFields =', { file: FILE });
   const config = reactive({ infoPanel: { hideEmptyFields: false } });
-  const display = new Function('computed', 'config', 'fieldVisible', `${ts.transpile(source.slice(start, end))}; return displayField;`)(computed, config, key => key !== 'hidden');
+  const display = new Function('computed', 'config', 'fieldVisible', `${displayFieldSource}; return displayField;`)(computed, config, key => key !== 'hidden');
   assert.equal(display('file.size', null), true);
   config.infoPanel.hideEmptyFields = true;
   for (const value of [null, undefined, '', '  ']) assert.equal(display('file.size', value), false);
@@ -285,8 +275,7 @@ test('auto-hide removes only empty fields, retaining zero values', () => {
 });
 
 test('auto-hide removes empty sections while retaining sections with selected content', () => {
-  const start = source.indexOf('const hasCaptureInfo =');
-  const end = source.indexOf('const showBasicInfoPanel', start);
+  const sectionsSource = sliceBetween(source, 'const hasCaptureInfo =', 'const showBasicInfoPanel', { file: FILE });
   const selected = new Set(['capture.camera', 'location.gps', 'source.title']);
   const deps = {
     computed, hideEmptyFields: { value: true },
@@ -296,7 +285,7 @@ test('auto-hide removes empty sections while retaining sections with selected co
     captureDetailRows: ref([]), locationMetadata: ref([]), locationDetailRows: ref([]), sourceDetailRows: ref([]),
     hasCoordinates: ref(false), hasAltitude: ref(false), formatGeoLocation: () => '', locale: ref('en'),
   };
-  const sections = new Function(...Object.keys(deps), `${source.slice(start, end)}; return [hasCaptureInfo, hasLocationInfo, hasSourceMetadata];`)(...Object.values(deps));
+  const sections = new Function(...Object.keys(deps), `${sectionsSource}; return [hasCaptureInfo, hasLocationInfo, hasSourceMetadata];`)(...Object.values(deps));
   assert.deepEqual(sections.map(section => section.value), [false, false, false]);
   deps.cameraText.value = 'Nikon';
   deps.hasAltitude.value = true;
@@ -336,15 +325,14 @@ test('EditCaptureMetadataDialog blocks save during reset preview and keeps sync 
 
 
 test('File section follows rendered fields and ignores the retired duration setting', () => {
-  const start = source.indexOf('const hasFileInfo =');
-  const end = source.indexOf('const hasCaptureInfo =', start);
+  const hasFileInfoSource = sliceBetween(source, 'const hasFileInfo =', 'const hasCaptureInfo =', { file: FILE });
   const generalFileInfo = ref({ file_type: 1 });
   const imageDetailRows = ref([]);
   const selected = new Set(['file.iccProfile']);
   let hideEmpty = true;
   const displayField = (key, value) => selected.has(key) && (!hideEmpty || (value != null && String(value).trim() !== ''));
   const hasInfo = new Function('computed', 'generalFileInfo', 'generalFolderBreadcrumbs', 'imageDetailRows', 'displayField',
-    `${source.slice(start, end)}; return hasFileInfo;`)(computed, generalFileInfo, ref([]), imageDetailRows, displayField);
+    `${hasFileInfoSource}; return hasFileInfo;`)(computed, generalFileInfo, ref([]), imageDetailRows, displayField);
   assert.equal(hasInfo.value, false, 'missing selected ICC profile must not leave an empty section');
   imageDetailRows.value = [{ key: 'iccProfile', value: 'sRGB' }];
   assert.equal(hasInfo.value, true);
@@ -367,10 +355,11 @@ test('File section follows rendered fields and ignores the retired duration sett
 
 
 test('File Info switches between paired files and shows duration only on MOV', async () => {
-  const utils = await readFile(new URL('../src/common/utils.ts', import.meta.url), 'utf8');
-  const helpers = utils.slice(utils.indexOf('export function formatVideoDurationBadge'), utils.indexOf('export function formatDuration'));
-  const code = source.slice(source.indexOf('const isLivePhoto ='), source.indexOf('const generalFileUnavailable'));
+  const utils = await readSource(new URL('../src/common/utils.ts', import.meta.url));
+  const helpers = sliceBetween(utils, 'export function formatVideoDurationBadge', 'export function formatDuration', { file: 'utils.ts', transpile: false });
+  const code = sliceBetween(source, 'const isLivePhoto =', 'const generalFileUnavailable', { file: FILE, transpile: false });
   const watchStart = source.lastIndexOf('watch(', source.indexOf('props.fileInfo?.id, hasFileCompanion.value'));
+  assert.ok(watchStart >= 0, `${FILE}: companion watch not found`);
   const watchCode = source.slice(watchStart, source.indexOf('const startRename', watchStart));
   const props = reactive({ fileInfo: {
     id: 1, name: 'IMG.HEIC', media_subtype: 'live_photo', live_photo_video_id: 2,
@@ -455,7 +444,7 @@ test('StatusBar shows a Live Photo as one item with the combined size', async ()
       hasRealSelectedFile: true, itemPosition: '2 / 4', totalFileSize: 500,
       isLivePhoto: true, rawPairBadge: '', formatFileSize, visibleFields, currentFile, getMediaItemSize,
     }),
-    render: compile(template),
+    render: compileTemplate(template, { file: 'StatusBar.vue' }),
   });
   app.config.globalProperties.$t = (key, args) => key === 'statusbar.items_summary'
     ? `${args.count} items (${args.size})`
@@ -467,13 +456,13 @@ test('StatusBar shows a Live Photo as one item with the combined size', async ()
 });
 
 test('inline metadata saves the captured file once and Escape discards edits', async () => {
-  const start = source.indexOf('const metadataEdit ='), end = source.indexOf('// Rename logic', start);
+  const metadataEditSource = sliceBetween(source, 'const metadataEdit =', '// Rename logic', { file: FILE });
   const calls = [], events = [];
   const props = {fileInfo:{id:10,e_title:'Old'}};
   const deps = {ref,props,libConfig:{_libraryId:'library'},fileInfoBusy:ref(false),uiStore:{pushInputHandler(){},removeInputHandler(){}},
     nextTick:async()=>{},watch(){},onBeforeUnmount(){},toast:{error(){}},t:key=>key,
     editFileMetadata:async(...args)=>{calls.push(args);},emit:(...args)=>events.push(args)};
-  const editor = new Function(...Object.keys(deps),ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022})+';return {startInlineMetadata,saveInlineMetadata,cancelInlineMetadata,metadataDraft};')(...Object.values(deps));
+  const editor = new Function(...Object.keys(deps),metadataEditSource+';return {startInlineMetadata,saveInlineMetadata,cancelInlineMetadata,metadataDraft};')(...Object.values(deps));
   await editor.startInlineMetadata('e_title');
   editor.metadataDraft.value='New';
   props.fileInfo={id:20,e_title:'Other'};
@@ -486,12 +475,12 @@ test('inline metadata saves the captured file once and Escape discards edits', a
 });
 
 test('metadata inline Enter is not forwarded to the global rename shortcut', async () => {
-  const app = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8');
-  const start = app.indexOf('const handleKeyDown ='), end = app.indexOf('function normalizeScale', start);
+  const app = await readSource(new URL('../src/App.vue', import.meta.url));
   const events = [];
   const deps = {handleMainWindowScaleShortcut:()=>false,isMac:true,matchesShortcut:()=>false,
     useUIStore:()=>({isInputActive:name=>name==='FileInfo-metadata'}),emit:(...args)=>events.push(args)};
-  const handler = new Function(...Object.keys(deps),ts.transpile(app.slice(start,end),{target:ts.ScriptTarget.ES2022})+';return handleKeyDown;')(...Object.values(deps));
+  const handler = new Function(...Object.keys(deps),
+    sliceBetween(app, 'const handleKeyDown =', 'function normalizeScale', { file: 'App.vue' })+';return handleKeyDown;')(...Object.values(deps));
   handler({key:'Enter'});
   assert.deepEqual(events,[]);
 });
@@ -499,7 +488,7 @@ test('metadata inline Enter is not forwarded to the global rename shortcut', asy
 test('dynamic metadata inputs display their draft and update it on native input events', () => {
   const start = source.indexOf('<component', source.indexOf('<!-- Metadata -->'));
   const end = source.indexOf('/>',start)+2;
-  const render = compile(source.slice(start,end));
+  const render = compileTemplate(source.slice(start,end), { file: FILE });
   for (const key of ['e_title','comments']) {
     const updates = [];
     const context = {$t:key=>key,metadataEdit:{key},field:{key},metadataDraft:'Existing value',setMetadataInput(){},handleInlineMetadataKeydown(){},saveInlineMetadata(){},cancelInlineMetadata(){},
@@ -516,9 +505,9 @@ test('dynamic metadata inputs display their draft and update it on native input 
 });
 
 test('inline metadata keys ignore IME composition and preserve modified Enter', () => {
-  const start = source.indexOf('function handleInlineMetadataKeydown('), end = source.indexOf('function cancelInlineMetadata(', start);
   let saved=0, cancelled=0, prevented=0;
-  const handler = new Function('saveInlineMetadata','cancelInlineMetadata',ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022})+';return handleInlineMetadataKeydown;')(()=>{saved++;},()=>{cancelled++;});
+  const handler = new Function('saveInlineMetadata','cancelInlineMetadata',
+    sliceBetween(source, 'function handleInlineMetadataKeydown(', 'function cancelInlineMetadata(', { file: FILE })+';return handleInlineMetadataKeydown;')(()=>{saved++;},()=>{cancelled++;});
   const event = (key, extra={}) => ({key,preventDefault(){prevented++;},...extra});
   handler(event('Enter',{isComposing:true}));
   handler(event('Escape',{isComposing:true}));
@@ -532,12 +521,12 @@ test('inline metadata keys ignore IME composition and preserve modified Enter', 
 });
 
 test('failed inline metadata saves restore the original draft for retry', async () => {
-  const start = source.indexOf('const metadataEdit ='), end = source.indexOf('// Rename logic', start);
+  const metadataEditSource = sliceBetween(source, 'const metadataEdit =', '// Rename logic', { file: FILE });
   let fail=true; const calls=[];
   const props={fileInfo:{id:10,e_title:'Old'}};
   const deps={ref,props,libConfig:{_libraryId:'library'},fileInfoBusy:ref(false),uiStore:{pushInputHandler(){},removeInputHandler(){}},nextTick:async()=>{},watch(){},onBeforeUnmount(){},toast:{error(){}},t:key=>key,
     editFileMetadata:async(...args)=>{calls.push(args);if(fail)throw new Error('test failure');},emit(){},console:{error(){}}};
-  const editor=new Function(...Object.keys(deps),ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022})+';return {startInlineMetadata,saveInlineMetadata,metadataEdit,metadataDraft};')(...Object.values(deps));
+  const editor=new Function(...Object.keys(deps),metadataEditSource+';return {startInlineMetadata,saveInlineMetadata,metadataEdit,metadataDraft};')(...Object.values(deps));
   await editor.startInlineMetadata('e_title');editor.metadataDraft.value='  Draft  ';
   await editor.saveInlineMetadata();
   assert.equal(editor.metadataEdit.value.key,'e_title');

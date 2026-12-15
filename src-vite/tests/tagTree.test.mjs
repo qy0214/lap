@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import { computed, ref } from "vue";
+import { readSource, sliceBetween } from "./helpers/sliceSource.mjs";
 
 function componentFunction(source, name) {
   const script = source.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
@@ -13,10 +13,7 @@ function componentFunction(source, name) {
   return fn.getText(parsed);
 }
 
-const treeSource = await readFile(
-  new URL("../src/common/tagTree.ts", import.meta.url),
-  "utf8",
-);
+const treeSource = await readSource(new URL("../src/common/tagTree.ts", import.meta.url));
 const exports = {};
 new Function(
   "exports",
@@ -104,20 +101,8 @@ test("deep tag trees do not depend on the JavaScript recursion limit", () => {
   assert.equal(subtreeIds(deep, 1).size, 2000);
 });
 
-const dialog = await readFile(
-  new URL("../src/components/TaggingDialog.vue", import.meta.url),
-  "utf8",
-);
-const beginMarker = "// TAG_SELECTION_TEST_BEGIN";
-const endMarker = "// TAG_SELECTION_TEST_END";
-assert.equal(dialog.split(beginMarker).length, 2);
-assert.equal(dialog.split(endMarker).length, 2);
-const begin = dialog.indexOf(beginMarker);
-const end = dialog.indexOf(endMarker);
-assert.ok(begin >= 0 && end > begin);
-const selection = ts.transpile(dialog.slice(begin, end), {
-  target: ts.ScriptTarget.ES2022,
-});
+const dialog = await readSource(new URL("../src/components/TaggingDialog.vue", import.meta.url));
+const selection = sliceBetween(dialog, "// TAG_SELECTION_TEST_BEGIN", "// TAG_SELECTION_TEST_END", { file: 'TaggingDialog.vue' });
 function fixture(initial = [], partial = []) {
   const ref = (value) => ({ value });
   const deps = {
@@ -212,13 +197,11 @@ test("tag list measures width after the modal slot mounts and ignores a closed d
 
 
 test("virtual scroll keeps an offscreen editor mounted without forcing its scroll position", async () => {
-  const source = await readFile(new URL('../src/components/VirtualScroll.vue', import.meta.url), 'utf8');
-  const start = source.indexOf('const visibleItems = computed(');
-  const end = source.indexOf('function getItemKey', start);
+  const source = await readSource(new URL('../src/components/VirtualScroll.vue', import.meta.url));
   const props = { items: Array.from({ length: 400 }, (_, id) => ({ id })), gridItems: 1, pinnedIndex: 399 };
   const range = ref({ start: 0, end: 12 });
   const rows = new Function('computed', 'props', 'visibleRange', 'totalCount',
-    ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 }) + ';return visibleItems;')(computed, props, range, { value: 400 });
+    sliceBetween(source, 'const visibleItems = computed(', 'function getItemKey', { file: 'VirtualScroll.vue' }) + ';return visibleItems;')(computed, props, range, { value: 400 });
   assert.equal(rows.value.length, 13);
   assert.equal(rows.value.at(-1).index, 399);
   range.value = { start: 390, end: 400 };
@@ -254,9 +237,9 @@ test("selected-only tags retain unselected ancestors and combine with search", (
   assert.deepEqual(rows.value.map(tag => tag.id), [1, 2], 'keep the editor mounted if its selection changes');
 });
 
-const content = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
-const tagPanel = await readFile(new URL('../src/components/Tag.vue', import.meta.url), 'utf8');
-const imageViewer = await readFile(new URL('../src/views/ImageViewer.vue', import.meta.url), 'utf8');
+const content = await readSource(new URL('../src/components/Content.vue', import.meta.url));
+const tagPanel = await readSource(new URL('../src/components/Tag.vue', import.meta.url));
+const imageViewer = await readSource(new URL('../src/views/ImageViewer.vue', import.meta.url));
 
 function removalFixture(getTagsForFile) {
   const original = [1, 2, 3].map(id => ({ id, size: 10 }));
@@ -272,9 +255,7 @@ function removalFixture(getTagsForFile) {
     showTaggingDialog: ref(true), syncTagStates: async () => {},
     tauriEmit: (...args) => events.push(args), gridViewRef: ref({ getScrollTop: () => 128 }),
   };
-  const start = content.indexOf('async function updateFileHasTags');
-  const end = content.indexOf('async function syncTagStates', start);
-  const code = ts.transpile(content.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+  const code = sliceBetween(content, 'async function updateFileHasTags', 'async function syncTagStates', { file: 'Content.vue' });
   const run = new Function(...Object.keys(state), `
     let currentContentRequestId = 1, tagRemovalRestoreVersion = 0, visibleRangeSeqId = 0;
     let pendingTagRemovalAnchor = { index: 999 }, pendingScopeSelectionChange = false, contentQueryRefreshPending = false;
@@ -334,14 +315,13 @@ test('a query refresh starting during membership lookup blocks a stale patch and
 });
 
 test('tag sidebar reloads counts but skips query activation for a matching patched view', async () => {
-  const start = tagPanel.indexOf('      if (event.payload?.source === tagsChangeSource)');
-  const end = tagPanel.indexOf('\n    },', start);
+  const listenerSource = sliceBetween(tagPanel, '      if (event.payload?.source === tagsChangeSource)', '\n    },', { file: 'Tag.vue', transpile: false });
   const config = { main: { sidebarIndex: 7 } };
   const libConfig = { _libraryId: 'test', tag: { id: 10, activateTick: 0 } };
   let loads = 0;
   const run = new Function('config', 'libConfig', 'load', `
     const tagsChangeSource = 'sidebar', disposed = false, SIDEBAR = { TAG: 7 };
-    return async event => { ${tagPanel.slice(start, end)} };
+    return async event => { ${listenerSource} };
   `)(config, libConfig, async () => { loads++; });
   await run({ payload: { library: 'test', patchedTagId: 10 } });
   assert.equal(loads, 1);
@@ -351,12 +331,10 @@ test('tag sidebar reloads counts but skips query activation for a matching patch
 });
 
 test('ImageViewer tag edits still notify the main view to refresh', async () => {
-  const start = imageViewer.indexOf('async function updateFileHasTags');
-  const end = imageViewer.indexOf('async function syncTagStates', start);
   const events = [];
   const visible = ref(true);
   const handler = new Function('syncTagStates', 'showTaggingDialog', 'emit',
-    ts.transpile(imageViewer.slice(start, end)) + ';return updateFileHasTags;'
+    sliceBetween(imageViewer, 'async function updateFileHasTags', 'async function syncTagStates', { file: 'ImageViewer.vue' }) + ';return updateFileHasTags;'
   )(async () => {}, visible, event => events.push(event));
   await handler([]);
   assert.equal(visible.value, false);
@@ -364,8 +342,7 @@ test('ImageViewer tag edits still notify the main view to refresh', async () => 
 });
 
 test('fallback restoration skips removed photos and selects the next surviving candidate', async () => {
-  const start = content.indexOf('async function restoreTagRemovalAnchor');
-  const end = content.indexOf('watch([fileList, contentReady]', start);
+  const restoreSource = sliceBetween(content, 'async function restoreTagRemovalAnchor', 'watch([fileList, contentReady]', { file: 'Content.vue', transpile: false });
   const selected = [];
   const deps = {
     contentCountIsAuthoritative: ref(true),
@@ -383,7 +360,7 @@ test('fallback restoration skips removed photos and selects the next surviving c
     let pendingTagRemovalAnchor = { request: 1, library: 'test', tagId: 10, index: 0, ids: [2, 3, 1], scrollTop: 128 };
     const currentContentRequestId = 2, tagRemovalRestoreVersion = 1;
     const pendingScopeSelectionChange = false, contentQueryRefreshPending = false;
-    ${content.slice(start, end)}
+    ${restoreSource}
     return restoreTagRemovalAnchor;
   `)(...Object.values(deps));
   await restore();
@@ -391,8 +368,6 @@ test('fallback restoration skips removed photos and selects the next surviving c
 });
 
 test('restoring the same index refreshes the photo and syncs ImageViewer', async () => {
-  const start = content.indexOf('async function restoreRefreshedFileSelection');
-  const end = content.indexOf('async function restoreFocusedFileAfterListRefresh', start);
   const selectedItemIndex = ref(1);
   const calls = [];
   const deps = {
@@ -402,7 +377,7 @@ test('restoring the same index refreshes the photo and syncs ImageViewer', async
     syncSelectionToImageViewer: index => calls.push(['viewer', index]),
   };
   const restore = new Function(...Object.keys(deps),
-    ts.transpile(content.slice(start, end)) + ';return restoreRefreshedFileSelection;'
+    sliceBetween(content, 'async function restoreRefreshedFileSelection', 'async function restoreFocusedFileAfterListRefresh', { file: 'Content.vue' }) + ';return restoreRefreshedFileSelection;'
   )(...Object.values(deps));
   await restore(0, () => false);
   assert.equal(selectedItemIndex.value, 1);
@@ -412,7 +387,7 @@ test('restoring the same index refreshes the photo and syncs ImageViewer', async
 });
 
 test('TaggingDialog recent quick filter keeps assigned order, composes with selected/search, and formats breadcrumbs', async () => {
-  const dialog = await readFile(new URL('../src/components/TaggingDialog.vue', import.meta.url), 'utf8');
+  const dialog = await readSource(new URL('../src/components/TaggingDialog.vue', import.meta.url));
   assert.match(dialog, /v-if="showRecentOnly"[\s\S]*tagBreadcrumbSegments\(tag\)/);
   assert.match(dialog, /toggleFilterFlag\('recent'/);
 
@@ -534,7 +509,7 @@ test('TaggingDialog recent quick filter keeps assigned order, composes with sele
 });
 
 test('FileInfo opens TaggingDialog via editTags and supports quick tag removal without AssignTagsPanel', async () => {
-  const info = await readFile(new URL('../src/components/FileInfo.vue', import.meta.url), 'utf8');
+  const info = await readSource(new URL('../src/components/FileInfo.vue', import.meta.url));
   assert.ok(!info.includes('AssignTagsPanel'), 'FileInfo should no longer embed AssignTagsPanel');
   assert.match(info, /@click\.stop="emit\('editTags'\)"/);
 
@@ -571,13 +546,12 @@ test('FileInfo opens TaggingDialog via editTags and supports quick tag removal w
 });
 
 test('same-file tag invalidation keeps badges visible until replacement data arrives', async () => {
-  const info = await readFile(new URL('../src/components/FileInfo.vue', import.meta.url), 'utf8');
-  const start = info.indexOf('watch(() => [props.fileInfo?.id, props.fileInfo?.tags, libConfig._libraryId]');
-  const end = info.indexOf('onMounted(async () => { const stop = await listen', start);
+  const info = await readSource(new URL('../src/components/FileInfo.vue', import.meta.url));
   let callback;
   const props = {fileInfo: {id:10, tags:[{id:3,name:'Travel'}]}};
   const displayTags = ref([]);
-  new Function('watch','props','libConfig','displayTags','refreshTags', ts.transpile(info.slice(start,end), {target:ts.ScriptTarget.ES2022}))(
+  new Function('watch','props','libConfig','displayTags','refreshTags',
+    sliceBetween(info, 'watch(() => [props.fileInfo?.id, props.fileInfo?.tags, libConfig._libraryId]', 'onMounted(async () => { const stop = await listen', { file: 'FileInfo.vue' }))(
     (_, handler) => { callback = handler; }, props, {_libraryId:'library'}, displayTags, () => {});
   callback([10,props.fileInfo.tags,'library'], undefined);
   props.fileInfo.tags = undefined;
@@ -592,13 +566,13 @@ test('same-file tag invalidation keeps badges visible until replacement data arr
 });
 
 test('inline tag additions refresh the active query and removals reuse its patch path', async () => {
-  const source = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
-  const start = source.indexOf('async function handleInlineTagsChanged('), end = source.indexOf('async function updateFileHasTags(', start);
+  const source = await readSource(new URL('../src/components/Content.vue', import.meta.url));
   const notifications = [], removals = [];
   const context = {library:'library',source:'inline',tagId:7,branch:new Set([7]),add:true};
   const deps = {libConfig:{_libraryId:'library',tag:{multi:false}},syncTagStates:async()=>{},isTagRemovalView:()=>true,
     tauriEmit:(...args)=>notifications.push(args),updateFileHasTags:async(...args)=>removals.push(args)};
-  const handler = new Function(...Object.keys(deps),ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022})+';return handleInlineTagsChanged;')(...Object.values(deps));
+  const handler = new Function(...Object.keys(deps),
+    sliceBetween(source, 'async function handleInlineTagsChanged(', 'async function updateFileHasTags(', { file: 'Content.vue' })+';return handleInlineTagsChanged;')(...Object.values(deps));
   await handler([],context);
   assert.deepEqual(notifications,[['tags-changed',{source:'inline',library:'library'}]]);
   await handler([],{...context,add:false});
@@ -608,13 +582,13 @@ test('inline tag additions refresh the active query and removals reuse its patch
 });
 
 test('shared tag menu action respects selection mode and single-file mode', async () => {
-  const content = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
-  const start = content.indexOf('const clickTag = async'), end = content.indexOf('const clickAddToCollection', start);
+  const content = await readSource(new URL('../src/components/Content.vue', import.meta.url));
   const action = content.match(/'tag': (.+),/)[1];
   const deps = { selectMode:ref(true), selectedCount:ref(3), selectedItemIndex:ref(0),
     fileList:ref([{id:101},{id:102},{id:103}]), fileIdsToTag:ref([]), showTaggingDialog:ref(false),
     getActionableSelectedItemsForAction:async()=>[{id:101},{id:102},{id:103}], confirmLargeBatch:async()=>true };
-  const dispatch = new Function(...Object.keys(deps),ts.transpile(content.slice(start,end),{target:ts.ScriptTarget.ES2022})+`;return ${action};`)(...Object.values(deps));
+  const dispatch = new Function(...Object.keys(deps),
+    sliceBetween(content, 'const clickTag = async', 'const clickAddToCollection', { file: 'Content.vue' })+`;return ${action};`)(...Object.values(deps));
   await dispatch();
   assert.deepEqual(deps.fileIdsToTag.value,[101,102,103]);
   assert.equal(deps.showTaggingDialog.value,true);
@@ -645,7 +619,7 @@ test('File Info tag navigation opens a temporary view with tag breadcrumbs and s
     ],
   );
 
-  const content = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+  const content = await readSource(new URL('../src/components/Content.vue', import.meta.url));
   const start = content.indexOf('function handleNavigateMetadata(');
   const end = content.indexOf('async function removeFileFromCurrentCollection', start);
   const breadStart = content.indexOf('function handleBreadcrumbClick(');
