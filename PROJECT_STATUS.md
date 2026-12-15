@@ -1,7 +1,7 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-16（HEAD `36b21ad7`，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
+> 最近更新：2026-12-16（上游同步后的 HEAD，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
 > **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §8。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
@@ -14,7 +14,7 @@
 
 ## 2. 当前状态（一句话）
 
-性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页与只读查询三块，组件测试与 60 个前端测试文件全部进门禁。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
+性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页与只读查询三块，组件测试与 60 个前端测试文件全部进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
 
 ## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
 
@@ -65,6 +65,24 @@
 | 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 177 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
+
+## 3b. 上游同步（2026-12-16）
+
+上游 `julyx10/lap` 在 `7e658409` 之后有 11 个提交，逐条 `git am -3` 落到 `upstream-sync` 分支后 ff 合入 `main`。**`git fetch upstream` 在本机连不上 github（443 超时），patch 由 `curl` 下载到 `%TEMP%` 后本地应用**；`git am -3` 需要上游 pre-image blob 时，用 `gh api` 取父提交 + `raw.githubusercontent` 拉原文件再 `git hash-object -w` 喂进对象库（脚本思路见本次会话）。
+
+落地内容：`7c098857` IPTC Core 位置字段 + 重做 Edit Location；`8a38dca6` docs demo；`68f9d14a` 视图切换/删除菜单/设置布局；`b655ca6b` dedup 忽略 JPEG 元数据；`62942b58` 记住每视图焦点与滚动位置；`01a4b2da` 删最后一个相册回 Welcome；`321efbc4` 删除前校验 catalog 目标；`e986bd71` 16 种语言对齐；`d844a916` 视频全屏动画；`e36ae674` GPS 全 0 坐标忽略；`67abd86a` 新建相册打开侧边栏。
+
+**冲突与取舍**（原则：保留我们的审计修复，接上游新行为）：
+- **迁移版本号**：上游把 IPTC 位置列写成它的 28，而 28/29/30 已被我们的排序索引、FTS5 搜索索引、触发器收敛占用 → 上游这条改判为 **31**，所有 `PRAGMA user_version` 断言同步到 31。
+- **`build_base_query` / `build_search_query_parts` / `search_exclusion_condition`**：我们在 `t_sqlite_query.rs` 拆走了，上游又在 `t_sqlite.rs` 里写同名函数 → 删上游重复实现，只把新增 5 列（`e_sublocation/e_city/e_state/e_country/e_country_code`）补进拆分后的版本，`from_row` 列号 66-70 对齐。
+- **FTS5 索引同步扩到 12 列**：否则 ≥3 字符的搜索只走 FTS，会静默搜不到城市/州/国家（1-2 字符走 LIKE 反而能搜到）。迁移 31 在加列后 `rebuild_search_index` 重建，老库（7 列索引）不会漏。
+- **`EmbeddedText` 5 → 10**（`t_xmp_queue.rs` 类型别名），XMP 后台队列透传位置字段。
+- `AFile::new` 在上游改用 `new_with_raw_info_and_status` 后只剩测试在用 → 标 `#[cfg(test)]`；上游 dedup 代码的两处 clippy 报点在合并时修掉（`-D warnings` 门禁要求，`038269b2`）。
+- 上游 `captureMetadata.test.mjs` 仍在断言 #643 之前的 `file-info-grid` 布局（组件已删该 class）→ 断言改为「经纬度输入在 MapView 之前、Clear 在 Cancel 之前」，保留原意、不锁死旧 DOM（`7ede9a4c`）。
+- 语言缺口棘轮 `localeKeys` 基线从 ar:74 / 其余:110 / tr:124 收紧到 **全部 37**（`7ede9a4c`）。
+- **本机 git 配置**：`core.autocrlf` 由全局的 `true` 改为仓库级 `false`。autocrlf=true 时 `git am`/`checkout` 会把工作区写成 CRLF，而仓库里存的是 LF，直接让 `cullingPersistence.test.mjs` 这类按 `\n}\n` 切源码的测试红掉（本次合并就踩了）。
+
+合并后门禁：clippy 0、`cargo test` **490/0/11 ignored**、`count_unwraps` 166≤166、typecheck 0、`test:all` **540/0**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。
 
 ## 4. 关键实测数字（可复现）
 

@@ -18,14 +18,16 @@
 
 ---
 
-## 1. 基线快照（2026-12-16，HEAD `030efa20`）
+## 1. 基线快照（2026-12-16，上游同步后 HEAD `7ede9a4c`）
 
 > `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。修复轮（`7472030d`→`030efa20`）动了 `.rs`（`t_utils::authorize_directory_scope`）、`tauri.conf.json`、capabilities、CI 与依赖，因此 Rust 三套门禁与前端五套在该 HEAD 上重跑，结果见下表与下方命令块。
+>
+> 之后合并上游 `julyx10/lap` 的 11 个提交（`f6875ce0..fbc4106a`，含 IPTC 位置字段与 Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等）再补两个收尾提交（`038269b2` clippy、`7ede9a4c` 前端测试基线），**下列数字已在该 HEAD 重跑**：Rust 476 → 490 通过（上游新增 14 个用例）、前端 `test:all` 537 → 540 用例、`clippy -D warnings` 与 `count_unwraps` 基线不变（0 / 166）；`tauri.conf.json`、capabilities、`Cargo.toml` 在上游同步中未被改动，CSP 与能力面收窄保持原样。
 
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
 | Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 63,450** |
-| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **476 / 0 / 11 ignored**（35.91 s） |
+| 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **490 / 0 / 11 ignored**（32.73 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,802**（JSON 口径）/ 2,517（short 口径） |
 | cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **452**（198+116+138） |
@@ -39,26 +41,26 @@
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
 | release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
 | 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
-| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **60 / 61 文件**（`test:all` 59 文件 / 537 用例 + `test:locales` 1 文件 / 2 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主） |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **60 / 61 文件**（`test:all` 59 文件 / 540 用例 + `test:locales` 1 文件 / 2 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主） |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 | CSP（`app.security.csp`） | 无 | 无 | 无 | 无 | **有**：`default-src 'self'`，只放开 thumb/preview/asset 自定义协议、`127.0.0.1:*` 回环媒流、`blob:`/`data:`、三家地图瓦片域名、`api.github.com`、`ipc:`；`withGlobalTauri` 已关 |
 | capabilities 授予面 | 未审 | 未审 | 未审 | 未审 | **fs/shell 整插件移除**（Cargo 依赖 + `init()` + 全部权限），`process` 收窄为 `allow-restart`；asset scope = `$APPCACHE/**` + 运行时注册的相册根 |
 
-本轮实跑命令与结果（Rust 为 `030efa20` 实测，前端为同一 HEAD 重跑）：
+本轮实跑命令与结果（Rust 与前端均为上游同步后 `7ede9a4c` 实测）：
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
-cargo test --bin Lap -- --test-threads=1                     → 476 passed / 0 failed / 11 ignored (28.89s)
+cargo test --bin Lap -- --test-threads=1                     → 490 passed / 0 failed / 11 ignored (32.73s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 139 个 crate-version 条目
 pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
-pnpm run test:component                                      → 3 files / 8 tests passed (2.40s)
-pnpm run test:all                                            → 537 passed / 0 failed（59 个文件，3.28s）
-pnpm run test:locales                                        → 2 passed / 0 failed
-pnpm run build                                               → 通过（1.55s）
+pnpm run test:component                                      → 3 files / 8 tests passed (5.79s)
+pnpm run test:all                                            → 540 passed / 0 failed（59 个文件）
+pnpm run test:locales                                        → 2 passed / 0 failed（基线已收紧到 37）
+pnpm run build                                               → 通过（1.98s）
 pnpm audit --prod                                            → No known vulnerabilities
 ```
 
@@ -401,7 +403,7 @@ cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clipp
 cd src-vite
 pnpm run typecheck
 pnpm run test:component
-pnpm run test:all        # 59 个文件 / 537 用例（CI 门禁）
+pnpm run test:all        # 59 个文件 / 540 用例（CI 门禁）
 pnpm run test:locales    # 语言包键集合棘轮（CI 门禁）
 pnpm audit --prod
 pnpm outdated
@@ -420,7 +422,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ## 8. 结论与建议优先级
 
-**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 476/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
+**总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 490/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
 本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（59 文件 / 537 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。
 
