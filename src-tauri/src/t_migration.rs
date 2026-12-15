@@ -367,8 +367,25 @@ fn has_search_index(conn: &Connection) -> Result<bool, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Rows inserted between two progress callbacks during an index rebuild.
+const SEARCH_INDEX_REBUILD_CHUNK: i64 = 5_000;
+
 /// (Re)create the trigram index and its triggers over [`SEARCH_INDEX_COLUMNS`].
 fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
+    rebuild_search_index_with_progress(conn, SEARCH_INDEX_REBUILD_CHUNK, &|_, _| {})
+}
+
+/// Rebuild the index in id-range chunks, reporting `(done, total)` after each.
+///
+/// FTS5's `'rebuild'` command indexes the whole catalog in one statement, so a
+/// 400k-row library looks frozen for the entire rebuild. Inserting the same rows
+/// by id range keeps the work synchronous (a half-built index would make search
+/// silently return nothing) while giving the caller a hook between chunks.
+fn rebuild_search_index_with_progress(
+    conn: &Connection,
+    chunk: i64,
+    on_progress: &dyn Fn(i64, i64),
+) -> Result<(), String> {
     let columns = SEARCH_INDEX_COLUMNS.join(", ");
     let names = format!("rowid, {columns}");
     let new_values = search_index_values("new");
@@ -380,9 +397,44 @@ fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
          DROP TABLE IF EXISTS afiles_fts;
          CREATE VIRTUAL TABLE afiles_fts USING fts5(
              {columns}, content='afiles', content_rowid='id', tokenize='trigram'
-         );
-         INSERT INTO afiles_fts(afiles_fts) VALUES('rebuild');
-         CREATE TRIGGER afiles_fts_ai AFTER INSERT ON afiles BEGIN
+         );"
+    ))
+    .map_err(|e| e.to_string())?;
+
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM afiles", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut done: i64 = 0;
+    on_progress(done, total);
+
+    let mut last_id: i64 = 0;
+    loop {
+        let chunk_max: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(id) FROM (SELECT id FROM afiles WHERE id > ?1 ORDER BY id LIMIT ?2)",
+                rusqlite::params![last_id, chunk],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let Some(chunk_max) = chunk_max else {
+            break;
+        };
+        let selected = search_index_values("afiles");
+        conn.execute(
+            &format!(
+                "INSERT INTO afiles_fts(rowid, {columns})
+                 SELECT {selected} FROM afiles WHERE id > ?1 AND id <= ?2"
+            ),
+            rusqlite::params![last_id, chunk_max],
+        )
+        .map_err(|e| e.to_string())?;
+        done = done.saturating_add(i64::try_from(conn.changes()).unwrap_or(i64::MAX));
+        last_id = chunk_max;
+        on_progress(done, total);
+    }
+
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER afiles_fts_ai AFTER INSERT ON afiles BEGIN
              INSERT INTO afiles_fts({names}) VALUES ({new_values});
          END;
          CREATE TRIGGER afiles_fts_ad AFTER DELETE ON afiles BEGIN
@@ -797,7 +849,14 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 // The search index was built before these columns existed, so it
                 // has to be widened to cover them.
                 if added_location_column && has_search_index(&tx)? {
-                    rebuild_search_index(&tx)?;
+                    let on_progress = |done: i64, total: i64| {
+                        crate::t_log::lap_info!("search index rebuild {done}/{total} rows");
+                    };
+                    rebuild_search_index_with_progress(
+                        &tx,
+                        SEARCH_INDEX_REBUILD_CHUNK,
+                        &on_progress,
+                    )?;
                 }
                 tx.pragma_update(None, "user_version", migration.version).map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())?;
@@ -1221,5 +1280,61 @@ mod tag_tree_migration_tests {
                 .unwrap(),
             2
         );
+    }
+}
+
+#[cfg(test)]
+mod search_index_rebuild_tests {
+    use super::{SEARCH_INDEX_COLUMNS, rebuild_search_index_with_progress};
+    use rusqlite::Connection;
+    use std::cell::RefCell;
+
+    fn fixture() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        let columns = SEARCH_INDEX_COLUMNS
+            .iter()
+            .map(|column| format!("{column} TEXT"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        conn.execute_batch(&format!(
+            "CREATE TABLE afiles(id INTEGER PRIMARY KEY, {columns});
+             INSERT INTO afiles(id, name, e_title) VALUES
+                (1,'alpha.jpg','alpha'),(2,'bravo.jpg','bravo'),(3,'charlie.jpg','charlie'),
+                (4,'delta.jpg','delta'),(5,'echo.jpg','echo');"
+        ))
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn chunked_rebuild_reports_monotonic_progress_and_indexes_the_last_chunk() {
+        let conn = fixture();
+        let progress = RefCell::new(Vec::new());
+        rebuild_search_index_with_progress(&conn, 2, &|done, total| {
+            progress.borrow_mut().push((done, total));
+        })
+        .unwrap();
+
+        let progress = progress.into_inner();
+        assert_eq!(progress.first(), Some(&(0, 5)));
+        assert_eq!(progress.last(), Some(&(5, 5)));
+        assert!(
+            progress.len() >= 3,
+            "expected one callback per chunk: {progress:?}"
+        );
+        assert!(
+            progress.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+            "progress must not go backwards: {progress:?}"
+        );
+
+        // The tail of the catalog is indexed too, not just the first chunk.
+        let hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM afiles_fts WHERE afiles_fts MATCH 'echo'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
     }
 }

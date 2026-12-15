@@ -43,6 +43,29 @@ pub use crate::t_sqlite_query::{ACamera, AGpsMapPoint, ALens, ALocation};
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
 static THUMB_BACKGROUND_TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static THUMB_BACKGROUND_GENERATION_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+/// File ids whose "deferred merge did not clear the flag" warning was already
+/// written by this process.
+///
+/// The clear runs once per merged file, so a row whose flag can never be
+/// cleared would otherwise warn on every scan and every start. The cap stops a
+/// broken library from filling the 2 MiB log with the same message.
+static METADATA_PENDING_WARNED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+const METADATA_PENDING_WARN_LIMIT: usize = 1024;
+
+fn take_metadata_pending_warning_slot(file_id: i64) -> bool {
+    take_metadata_pending_warning_slot_with_limit(file_id, METADATA_PENDING_WARN_LIMIT)
+}
+
+fn take_metadata_pending_warning_slot_with_limit(file_id: i64, limit: usize) -> bool {
+    let Ok(mut warned) = METADATA_PENDING_WARNED.lock() else {
+        return false;
+    };
+    if warned.contains(&file_id) || warned.len() >= limit {
+        return false;
+    }
+    warned.push(file_id);
+    true
+}
 /// Adaptive concurrency for background thumbnail generation.
 /// Auto mode scales with CPU cores (keeping headroom for the UI thread) and
 /// caps so very large machines do not decode dozens of images at once.
@@ -4787,7 +4810,9 @@ impl AFile {
             ) {
                 // The flag stays set, so the merge is retried on the next start;
                 // record why it did not clear instead of hiding the failure.
-                crate::t_log::lap_warn!("metadata_pending not cleared for file {file_id}: {error}");
+                if take_metadata_pending_warning_slot(file_id) {
+                    crate::t_log::lap_warn!("metadata_pending not cleared for file {file_id}: {error}");
+                }
             }
         }
     }
@@ -11075,7 +11100,29 @@ fn create_db_internal() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
+    report_metadata_pending_backlog(&conn);
+
     Ok(())
+}
+
+/// Make a deferred-merge backlog visible at startup.
+///
+/// A row whose `metadata_pending` flag never clears is retried on every start
+/// and every scan; without a count the only evidence was a repeating warning.
+/// One INFO line per start is enough to spot a growing backlog, and it needs no
+/// retry-count column.
+fn report_metadata_pending_backlog(conn: &Connection) {
+    match conn.query_row(
+        "SELECT COUNT(*) FROM afiles WHERE metadata_pending = 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    ) {
+        Ok(count) if count > 0 => {
+            crate::t_log::lap_info!("{count} file(s) still waiting for the deferred metadata merge");
+        }
+        Ok(_) => {}
+        Err(error) => crate::t_log::lap_warn!("metadata_pending backlog unknown: {error}"),
+    }
 }
 
 #[cfg(test)]
@@ -13503,5 +13550,28 @@ mod update_column_sql_tests {
             );
         }
         assert!(update_column_statement("afiles; --", "is_favorite").is_err());
+    }
+}
+
+#[cfg(test)]
+mod metadata_pending_warning_tests {
+    use super::take_metadata_pending_warning_slot_with_limit;
+
+    #[test]
+    fn one_warning_per_file_and_a_hard_cap_on_distinct_files() {
+        let first = i64::MAX - 1;
+        let second = i64::MAX - 2;
+        let third = i64::MAX - 3;
+
+        assert!(take_metadata_pending_warning_slot_with_limit(first, 2));
+        assert!(
+            !take_metadata_pending_warning_slot_with_limit(first, 2),
+            "the same file must not warn twice"
+        );
+        assert!(take_metadata_pending_warning_slot_with_limit(second, 2));
+        assert!(
+            !take_metadata_pending_warning_slot_with_limit(third, 2),
+            "a full slot table must stop the flood instead of growing"
+        );
     }
 }

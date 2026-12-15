@@ -52,12 +52,19 @@ pub(crate) fn write_line(level: &str, message: std::fmt::Arguments<'_>) {
     }
 }
 
+macro_rules! lap_info {
+    ($($arg:tt)*) => {
+        $crate::t_log::write_line("INFO", format_args!($($arg)*))
+    };
+}
+
 macro_rules! lap_warn {
     ($($arg:tt)*) => {
         $crate::t_log::write_line("WARN", format_args!($($arg)*))
     };
 }
 
+pub(crate) use lap_info;
 pub(crate) use lap_warn;
 
 #[cfg(test)]
