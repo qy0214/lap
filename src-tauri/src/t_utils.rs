@@ -73,8 +73,10 @@ pub fn guard_command<T>(name: &str, body: impl FnOnce() -> Result<T, String>) ->
 }
 
 pub fn trash_path(path: &str) -> Result<(), String> {
-    if !path_exists(path) {
-        return Err(format!("Path does not exist: {}", path));
+    let metadata = fs::metadata(path)
+        .map_err(|_| format!("Path does not exist: {}", path))?;
+    if !metadata.is_file() {
+        return Err(format!("Trash only supports files: {}", path));
     }
 
     move_to_trash(path).map_err(|error| error.to_string())?;
