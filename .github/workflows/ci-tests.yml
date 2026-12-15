@@ -100,6 +100,12 @@ jobs:
         working-directory: src-vite
         run: pnpm run typecheck
 
+      # checkJs over the JavaScript tree, ratcheted against
+      # TYPE_ERRORS_BASELINE.txt: the count may fall, never rise.
+      - name: Frontend JavaScript type check
+        working-directory: src-vite
+        run: pnpm run typecheck:js
+
       - name: Frontend build
         working-directory: src-vite
         run: pnpm build

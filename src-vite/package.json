@@ -13,6 +13,7 @@
     "dev:clean": "vite --config vite.config.js --force",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json",
+    "typecheck:js": "node scripts/typecheck-js.mjs",
     "test:xmp": "node --test tests/xmpWriteback.test.mjs tests/cloudFileRefresh.test.mjs",
     "test:drop": "node --experimental-vm-modules --test tests/external-drop.test.mjs tests/external-drag.test.mjs",
     "test:startup": "node --experimental-vm-modules --test tests/startup.test.mjs",

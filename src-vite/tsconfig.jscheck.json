@@ -1,0 +1,18 @@
+{
+  // Second gate for the JavaScript half of the tree. `tsconfig.json` keeps
+  // `strict` for the TypeScript files; here `noImplicitAny` is off because the
+  // JS files carry no JSDoc yet and every parameter would be an error. Turn it
+  // back on once the ratchet in TYPE_ERRORS_BASELINE.txt reaches zero.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "noImplicitAny": false
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.d.ts",
+    "src/**/*.tsx",
+    "src/**/*.vue",
+    "src/**/*.js"
+  ]
+}

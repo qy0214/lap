@@ -30,7 +30,7 @@ export const SCALE_VALUES = [0.8, 0.9, 1, 1.1, 1.2];
 
 /// get the select options for a dropdown list
 export function getSelectOptions(options: string[]): { label: string, value: number }[] {
-  const result = [];
+  const result: { label: string, value: number }[] = [];
   for (let i = 0; options && i < options.length; i++) {
     result.push({ label: options[i], value: i });
   }

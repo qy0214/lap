@@ -333,13 +333,15 @@ pnpm audit --prod                                            → No known vulner
 - 缓解：XMP/EXIF 解析侧已有 `catch_unwind`（`t_image.rs:1039-1040`），单文件解析失败不会带崩进程。
 - 跟踪动作：上游发版后 `cargo update -p little_exif`。
 
-### R6 🟡 前端类型门禁只覆盖 9.6% 的代码
+### R6 🟡 前端类型门禁：`.js` 已纳入棘轮（696→9），`.vue` 仍是 0 覆盖
 
 - 现状：`package.json` `typecheck = tsc -p tsconfig.json`；`tsconfig.json` 的 `include` 只有 `src/**/*.ts`、`*.d.ts`、`*.tsx`、`*.vue`。
 - 实测规模：`.ts` 45 文件 / 5,921 行（被检查）、`.js` 16 文件 / 3,996 行（**未检查**：`allowJs` 为 true 但 `include` 不含 `*.js`）、`.vue` 87 文件 / 51,743 行（**未检查**：`tsc` 不解析 `.vue`，工程里也没有 `vue-tsc`）。
-- 结论：`strict: true` 实际只作用于 `.ts`，覆盖率 9.6%（5,921 / 61,660 行）；第四轮「F2 已修」的结论应下调为「门禁已建立、覆盖面 9.6%」。上游同步带来 `.ts` +258 行、`.js` +20 行、`.vue` +1,115 行，比例基本不变。
+- 结论：`strict: true` 只对 `.ts` 生效；`.js` 现由 `tsconfig.jscheck.json` 覆盖（见下，棘轮 9），`.vue` 的 `<script>` 仍完全未检查，整体覆盖率约 17%（`.ts` 5,921 + `.js` 4,387 / 61,660 行）。
 - 建议：加 `checkJs` + 把 `src/**/*.js` 纳入 `include`，或引入 `vue-tsc` 覆盖 `.vue` 的 `<script>` 块。
 - **已出基线**（临时开 `checkJs` + `include` 加 `src/**/*.js` 一次实跑，配置未落库）：**696 个错误** —— `TS7006` 隐式 `any` 参数 **443**、`TS2307` 缺 `*.svg` 模块声明 **208**（`src/common/icons.js` 的图标 import）、`TS7031` 解构隐式 `any` 13、其余 32。结论：现在直接进门禁会红一片，先补一份 `*.svg` 声明（可消掉约 200 条）+ 按文件 `@ts-nocheck`/`@param` 分批收敛，才有资格谈阻断。
+- **T5 已落地三步**：① 新增 `src/assets.d.ts`（`*.svg` 声明为 `DefineComponent`，`?raw`/`?url`/`*.jpg|webp|gif|avif|woff2|css` 声明为字符串，外加一个最小 `ImportMeta.glob`）→ **696 → 488**（208 条 TS2307 清零）；② 新增 `tsconfig.jscheck.json`（`checkJs` + 只关 `noImplicitAny`，`.ts` 仍由主 `tsconfig.json` 的 strict 把关）→ **488 → 12**；③ 顺手修掉 `utils.ts` 的 `never[]` 与两处声明后 → **9**，并把这 9 条装成棘轮：`src-vite/scripts/typecheck-js.mjs` + `TYPE_ERRORS_BASELINE.txt`（只降不升），CI 以 `Frontend JavaScript type check` 步骤阻断。
+- **剩余 9 条**（全部是「state 默认值把类型推断成 `null`/`never[]`」）：`main.js:40` 的 `statusBarFields`、`configStore.js:318/319` 的 `externalApps`、`libraryStore.js:44/253` 的 `activateTick`、`uiStore.js:47/48/66/72` 的 `resize`/`inputStack`。修法是给默认值补 JSDoc 或补字段，属于 R6 的收尾（§9 T5 ③）。
 
 ### R7 ⛔ cast 仍有 458 处（危险三类）
 
@@ -599,7 +601,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 编号 | 动作 | 落点 | 验收 |
 |---|---|---|---|
-| T5 | R6 分三步：① 补 `*.svg` 模块声明（消 ~208 条 TS2307）；② `checkJs` 只白名单 `src/common/*.js`；③ 全量开门禁 | `src-vite/types/*.d.ts`、`tsconfig.json`、CI `typecheck` | 错误数 696 → ① 后 ≤490 → ② 后 ≤120 → ③ 进门禁时 0 |
+| ✅ T5 ①② / ⏳ ③ | R6 分三步：① 补 `*.svg` 等资源声明（208 条 TS2307 清零，696→488）；② `tsconfig.jscheck.json`（`checkJs`，只关 `noImplicitAny`）+ 棘轮脚本与 CI 步骤（488→12→9，基线 9）；③ 收尾 9 条 state 默认值推断问题后开门禁为 0 | `src/assets.d.ts`、`tsconfig.jscheck.json`、`scripts/typecheck-js.mjs`、`TYPE_ERRORS_BASELINE.txt`、CI | ①② 已完成且 CI 阻断；③ 剩 9 条（`statusBarFields`/`externalApps`/`activateTick`/`resize`/`inputStack`） |
 | T6 | R7 按文件收敛 `cast_possible_truncation`：先 `t_sqlite.rs`（lint 热点 374） | `t_sqlite.rs`、`CAST_BASELINE.txt` | 121 → ≤80，每降一档同步下调基线（只降不升） |
 | T7 | R2 补三个高危组件的交互用例：`Settings.vue`、`ImageViewer.vue`、`BackupDialog.vue` | `src-vite/tests/*.test.mjs` + `test:component` | 组件测试从 3 → 6 个文件；每个至少 1 条"破坏性操作前需确认"的断言 |
 | T8 | R1 第二刀：`get_page` / `query_files` 出 `t_sqlite.rs` | 新 `t_sqlite_paging.rs` | 12,524 行 → ≤11,700；492 测试为门槛；禁止跨模块 `pub(crate)` 泛滥（pedantic `redundant_pub_crate` 不得增加） |

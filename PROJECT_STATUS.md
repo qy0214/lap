@@ -68,6 +68,7 @@
 | dedup 忽略 JPEG 元数据回归 | `2c6f5805` 后 | Rust：开关关闭只按整文件哈希、开启只多一个 `jpeg:{content_hash}` 组、非 JPEG 分组不变；前端：`ignoreJpegMetadata` 默认值必须为 `false`（棘轮） |
 | 运行期日志（第五轮 T1/T4） | 本轮 | 新增 `t_log.rs`：写 `%LOCALAPPDATA%\com.julyx10.lap\lap.log`（2 MiB 轮转）+ stderr；接入 4 处静默失败与连接池 >32 告警 |
 | 调试输出清理（第五轮 T14） | 本轮 | 61 处 `console.log`：28 删除、33 处 catch 失败上报升级为 `console.error`；`vite.config` 加 `esbuild.pure` 兜底，产物 `console.log` = 0 |
+| JS 类型门禁棘轮（第五轮 T5） | 本轮 | `assets.d.ts` 资源声明（TS2307 208→0）、`tsconfig.jscheck.json`（checkJs，仅关 noImplicitAny）、`typecheck:js` + `TYPE_ERRORS_BASELINE.txt`（基线 9，只降不升）；CI 新增 `Frontend JavaScript type check` 阻断步骤 |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
 
