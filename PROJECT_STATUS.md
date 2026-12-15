@@ -110,15 +110,14 @@
 
 ## 5. 已知待办（按优先级）
 
-> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮修复与优化计划**。
-> 阶段 1（P1，可观测性）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`；T2 的「只重试一次」需计数列暂缓；T3 迁移 31 的 FTS 重建改为「分块 + 进度、仍同步」，未开始 —— §9。
-> 阶段 2（P2，门禁覆盖）：`checkJs` 完成（696 → **0**，棘轮已进 CI）、`.vue` 盲区完成（**T16 ①②③④**：`vue-tsc 3.4.1` 覆盖 87 个 SFC 的 31,970 行 `<script>`，278 → **0**，实测全量 8.9 s，顺带修掉 4 处上游死引用）、cast 收敛（121 → ≤80）、补 3 个高危组件用例、`t_sqlite.rs` 第二刀 —— §9 T5–T8/T16。
-> 阶段 3（长期）：cargo-fuzz、Playwright、机械修 `uninlined_format_args`、R4/R5 周快照 —— §9 T9–T13。
+> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）** 与 **§10 第六轮修复与优化计划**。
+> 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
+> 第六轮（§10）阶段 A：T2 启动期 pending 计数 + 告警去重（不加 schema 列）、T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」；阶段 B：T6 cast（121 → ≤80）、T17 切片测试助手、T7 组件用例 3 → 6 文件；阶段 C：T8 `impl Person`/`Face` 搬出（生产行 11,080 → ≤10,300）、T15 `Home` chunk 469 KB → ≤300 KB；阶段 D：T9–T13 长期项。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
-3. **M6 继续拆 `t_sqlite.rs`**（当前 12,524 行 / 546 KB，占 Rust 19.1%）：按 §9 T8，下一刀是 `get_page` / `query_files` 分页读取。
-4. **N6 清理**：门禁口径 166 处生产 `unwrap/expect`（`count_unwraps.py --check`，只降不升），按 §9 逐步清理。
+3. **M6 继续拆 `t_sqlite.rs`**（当前 13,507 行 = 生产 11,080 + 22 个测试模块约 2,430，占 Rust 20.6%；单块最大 `impl AFile` 5,030 行）：按 §10 T8，下一刀是 `impl Person` + `impl Face`（834 行）。
+4. **N6 清理**：门禁口径 166 处生产 `unwrap/expect`（`count_unwraps.py --check`，只降不升），按 §10 逐步清理。
 5. **M3 更真实语料**：heif / libraw 需要真实 HEIC / RAW 样本（本机暂无）。
 6. **CUDA 真机验收**：需装 1.1 GB 加速包；已知 GPU 探测在本机从未超过 20% 提速门槛。
 
@@ -128,15 +127,23 @@
 # 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
 . C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
 cargo check --all-targets
-cargo test -- --test-threads=1            # 470 通过 / 0 失败 / 11 ignored
-cargo clippy --all-targets                # 140 条告警（基线）
-python ..\scripts\count_unwraps.py --check # 177 <= 177
+cargo test --bin Lap -- --test-threads=1   # 493 通过 / 0 失败 / 11 ignored（31.28 s）
+cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
+python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
+python ..\scripts\count_casts.py           # 121 / 58 / 72（只降不升）
 
-# 前端（pnpm 本机不可用，直接调用 vite）
+# 前端（pnpm 经 corepack，子命令要写两次）
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
-& 'C:\Program Files\nodejs\node.exe' .\node_modules\vite\bin\vite.js build
-& 'C:\Program Files\nodejs\node.exe' --test tests/updateChannel.test.ts
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck      # 0
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:js   # 0（基线 0）
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:vue  # 0（基线 0，8.9 s）
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 555 / 60 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 8 / 3 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run build
+```
 
+```powershell
 # 本地测试程序（不打包）
 cargo build --release
 powershell -File .\scripts\make_portable_windows.ps1 -Version 0.0.4 -SkipZip
@@ -144,8 +151,8 @@ powershell -File .\scripts\make_portable_windows.ps1 -Version 0.0.4 -SkipZip
 
 # 正式打包（发布时）
 node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles msi
-# 注意：tauri.conf.json 的 beforeBuildCommand 是 pnpm，本机无 pnpm；
-# 先手动 vite build，再临时把 beforeBuildCommand 清空跑 msi，跑完还原。
+# 注意：tauri.conf.json 的 beforeBuildCommand 走 pnpm，需 corepack enable 后可用；
+# 若本机 corepack 不可用，则先手动 vite build，再临时清空 beforeBuildCommand 跑 msi，跑完还原。
 ```
 
 ## 7. 踩过的坑（重要）
