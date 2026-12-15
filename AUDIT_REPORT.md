@@ -54,7 +54,7 @@ cargo clippy --all-targets -- -D warnings                    → 0 警告
 cargo test --bin Lap -- --test-threads=1                     → 492 passed / 0 failed / 11 ignored (33.25s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
-cargo tree -d                                                → 139 个 crate-version 条目
+cargo tree -d                                                → 136 个顶层 crate-version 条目（56 个重复包名）
 pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
 pnpm run test:component                                      → 3 files / 8 tests passed (5.79s)
@@ -157,10 +157,30 @@ pnpm audit --prod                                            → No known vulner
 2. **构建产物带 sourcemap 泄露源码** —— 否证：`vite.config` 里 `build.sourcemap: false`，`dist/**/*.map` 数量为 0。
 3. **RAW 预览缓存写入非原子会留半截文件** —— 否证：`write_raw_preview_disk`（`t_image.rs:2052-2059`）是 temp + rename，且末尾 `remove_file(temp)` 兜底；即使失败也只是缓存未命中。
 
-### 1c.6 本轮未发现
+### 1c.6 本轮度量补充（口径写明，便于下轮对比）
+
+| 指标 | 值 | 口径 |
+|---|---|---|
+| `SELECT *` | **0** | `src-tauri/src` 全量，忽略大小写 |
+| `unsafe` | **83 行**（66 个 `unsafe {}`，0 个 `unsafe fn/impl`） | 全部集中在 FFI/GPU 解码 |
+| `Command::new` | **19**（exiftool ×3、sips ×2、powershell ×2、open ×2、ffmpeg、gst-inspect-1.0、explorer、nice、reg 等） | 见下"已验证" |
+| `TODO/FIXME/HACK` | Rust **0**、前端 **1**（`components/Image.vue`） | 命中行数 |
+| 前端 `console.log(` | **61** | 见 V4 |
+| `v-html`/`innerHTML`/`dangerously` | **0 / 0 / 0** | 与四轮一致 |
+| 迁移与库结构 | 28 条迁移（版本 1–5、9–31，跳 6/7/8）、**28 个索引**（含 3 个唯一索引）、9 个触发器 | `t_migration.rs` |
+| 前端产物 | `dist` 3.56 MB / 101 个资源；最大 `Home` chunk **469.5 KB**、`Video` 282.4 KB、CSS 275.9 KB | `vite build` 产物 |
+
+**新增低危 V4 🟢**：`src-vite/src` 里有 **61 处 `console.log(`**，且 `vite.config` 没有 `esbuild.drop: ['console']` —— 生产包里会带着这些调试输出（压缩但未剔除）。不影响功能，但会在用户控制台刷日志、也可能把路径/文件名打进 devtools。计划见 §9 T14。
+
+**已验证（本轮核对，非缺陷）**：
+- 19 处子进程调用里唯一走 shell 的 2 处 PowerShell 都不拼接用户输入 —— `t_startup.rs:174-179` 的 URL 由编译期 `arch` 常量拼出；`t_utils.rs:1396-1400` 把路径走 `LAP_APP_PATH` 环境变量传给固定脚本。其余（exiftool/ffmpeg/sips…）都是 `Command` 参数数组，不经 shell。
+- `cargo audit` **本轮不可用**：advisory-db 拉取超时（沙箱内外一致）。因此 §4 R5 的 `quick-xml` 结论仍是第三轮的数据，不是本轮复测；这也是 §9 T12 要改成"周快照"的原因。
+- `cargo tree -d` 本轮实测 **136** 个顶层重复条目 / **56** 个重复包名（前五：`windows-sys` ×5、`windows` ×5、`windows-core` ×4、`windows-strings` ×4、`windows-result` ×4），比 §4 记的 139 略降。
+
+### 1c.7 本轮未发现
 
 - **0 个阻断项、0 个高危项**。
-- 新增 **3 项低危**（V1–V3，均为静默失败），已并入 §9 阶段 1。
+- 新增 **4 项低危**（V1–V3 静默失败 + V4 `console.log` 残留），已并入 §9 阶段 1。
 - 静态度量与门禁数字见 §1 表格（本轮复跑结论：clippy 0、`cargo test` 492/0、unwrap 166、cast 锁 121/58/72、前端 `test:all` 555/0）。
 
 ---
@@ -177,7 +197,7 @@ pnpm audit --prod                                            → No known vulner
 | **本次复核** | `521dd24b` | 四轮合并 + 全项目文件复查（含此前未覆盖的 CI/权限/i18n/测试接线） | 阻断项 0；新增 12 项非阻断缺陷 | **N1–N12（见 §5）** |
 | **本次复核（续）** | `ff3be38d` | 和解 N2 遗留的 13 个测试文件，并在该 HEAD 上重跑前端四套门禁 | 阻断项 0；N1/N2/N3 全部闭环 | —（未新增；1 处产品小修：`fileMenu.ts`） |
 | **N4–N12 修复轮** | `030efa20` | 逐项取证后按「配置/CI/文档」三类落刀（`7472030d` 安全面、`5c4d98e8` 更新通道、`030efa20` CI） | 阻断项 0；N4–N7/N9/N11/N12 全部闭环 | — |
-| **第五轮** | `8a3d24a1` | 换轴：只看运行时行为 —— 并发写入（4 个连接工厂）、迁移原子性、静默失败、破坏性守卫覆盖面；并主动否证 3 个假设 | 阻断项 0、高危 0；新增 3 项低危 | **V1–V3（见 §1c）** |
+| **第五轮** | `8a3d24a1` | 换轴：只看运行时行为 —— 并发写入（4 个连接工厂）、迁移原子性、静默失败、破坏性守卫覆盖面；并主动否证 3 个假设 | 阻断项 0、高危 0；新增 4 项低危 | **V1–V4（见 §1c）** |
 
 四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。第五轮（§1c）**未新增阻断项**，新增 3 项低危静默失败（V1–V3）。
 
@@ -247,7 +267,7 @@ pnpm audit --prod                                            → No known vulner
 | M4 | clippy 324 告警 | 一 | ✅ | 0（`-D warnings` 进 CI） |
 | M6 | `t_sqlite.rs` 巨型文件（588 KB / 24% 的 Rust 代码） | 一 | 🟡 | 14,401 → **12,294 行**；已拆出 `t_sqlite_paging.rs` 与 `t_sqlite_query.rs`（1,151 行，20 个只读查询 + 4 个 facet） |
 | M8 | 前端无组件/交互测试 | 一 | 🟡 | vitest 5.1.2 + @vue/test-utils + jsdom，3 文件 / 8 用例进 CI 门禁 |
-| L1 | 重复依赖版本 | 一 | ⛔ | 139 个 crate-version 条目；`windows-sys ×6 / windows ×5` 由 Tauri 工具链代际决定 |
+| L1 | 重复依赖版本 | 一 | ⛔ | 136 个顶层条目 / 56 个重复包名；`windows-sys ×5 / windows ×5` 由 Tauri 工具链代际决定 |
 | L3 | `t_*` 命名前缀不统一 | 一 | ⛔ | 未处理（纯可读性） |
 | F3（四轮） | `windows-sys ×6`、`windows ×5` 上游连锁 | 四 | ⛔ | 只能等上游统一 MSRV，不建议手工 pin 强拆 |
 
@@ -297,7 +317,7 @@ pnpm audit --prod                                            → No known vulner
 - 缺口：heif/libraw 没有真实相机语料回归集；没有 cargo-fuzz / afl 目标。
 - 未修原因：需要样本集与长时间运行的 CI 预算，属专项工作。
 
-### R4 ⛔ L1/F3：依赖版本分裂（139 个 crate-version 条目）
+### R4 ⛔ L1/F3：依赖版本分裂（136 个顶层 crate-version 条目 / 56 个重复包名）
 
 - 现状：`cargo tree -d` 输出 139 条（上一轮同口径为 193 条，`cargo update` 已收敛一部分）；`windows` 0.44/0.48/0.52/0.61/0.62、`windows-sys` ×6、`windows-core` ×3、`hashbrown` ×3、`getrandom` ×3、`base64` 0.13/0.22/0.23、`brotli` 8/9。
 - 判定：不是安全项，代价是编译时间与体积；来源是 Tauri 2.12 工具链与各系统 FFI crate 的代际差异，只能跟踪上游。
@@ -530,7 +550,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 **总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 492/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 3 项低危「静默失败」（V1–V3），不改变可发布判定。修复与优化路线见 **§9**。
+第五轮（§1c）换到运行时视角复验：并发写入的 `busy_timeout`/WAL 配置齐全、迁移与 `user_version` 同事务、两条破坏性守卫覆盖全部 destructive 命令；新增 4 项低危（V1–V3 静默失败、V4 `console.log` 残留），不改变可发布判定。修复与优化路线见 **§9**。
 
 本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（合并后 60 文件 / 555 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。上游同步轮（`f6875ce0..781dfe31`）再按 §1b 复审一遍新增面：门禁因新测试文件漏接而复发的 N2、上游过期的布局断言、CRLF 引发的假失败全部修掉后才判定可发布。
 
@@ -538,7 +558,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 | 优先级 | 项 | 动作 | 成本 |
 |---|---|---|---|
-| P1 | V1–V3（五轮） | 4 处静默失败加 `log::warn!`（不改变语义），`metadata_pending` 失败后只重试一次 —— §9 T1/T2 | 小 |
+| P1 | V1–V4（五轮） | 4 处静默失败加 `log::warn!`（不改变语义）、`metadata_pending` 失败后只重试一次、清 61 处 `console.log` —— §9 T1/T2/T14 | 小 |
 | P1 | §1c.1 观察 | 连接池加高水位告警；迁移 31 的 FTS 重建改后台执行 + 进度事件 —— §9 T3/T4 | 中 |
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
@@ -569,6 +589,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | T2 | `metadata_pending` 清理失败改为「保留标志 + 记 warn」，并让启动扫描只对 pending 行重试 | `t_sqlite.rs:4782-4789`、扫描入口 | 新增注入失败的用例，断言失败后标志仍为 1 且只重试一次 |
 | T3 | 迁移 31 的 FTS 重建改为**后台执行 + 进度事件**，首启不阻塞主线程 | `t_migration.rs`（迁移 31）、`t_cmds.rs` 启动序列 | `tests/startup.test.mjs` 仍绿；大库（构造 5 万行）重建期间 UI 可响应 |
 | T4 | 连接池高水位告警：`pool.len() > 32` 时 warn 一次 | `t_sqlite.rs:10493` | 并发压测下只告警一次，不重复刷日志 |
+| T14 | 清掉 61 处 `console.log`（保留 `console.error/warn`），并在 `vite.config` 加 `build.esbuild.drop: ['console']` 兜底 | `src-vite/src/**`、`vite.config.js` | 生产产物中 `console.log` 字符串为 0；`test:all` 555 不变 |
 
 ### 阶段 2：把门禁覆盖率抬上来（对应 §4 R1/R2/R6/R7）
 
@@ -588,6 +609,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | T11 | R8 先机械修 `uninlined_format_args`（1,345 条，零语义风险） | pedantic 4,843 → ≤3,400，再评估是否入门禁 |
 | T12 | R4/R5 周任务：`cargo audit` + `cargo tree -d` 快照，漂移即开 issue | 连续 4 周有快照，`quick-xml` 修复版出现即升级 |
 | T13 | R10 体积实验：`strip="symbols"` + `opt-level="s"` 的产物对比（只测量） | 给出 75.68 MiB → ? 的实测数字，再决定是否切换 |
+| T15 | 前端首包拆分：`Home` chunk 469.5 KB 已占 dist 3.56 MB 的 13%，把地图/编辑器类重依赖改成路由级动态 import | 首包 ≤300 KB；`test:all` 与 `build` 均绿 |
 
 ### 明确不做
 

@@ -105,7 +105,7 @@
 ## 5. 已知待办（按优先级）
 
 > 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮修复与优化计划**。
-> 阶段 1（P1，可观测性）：静默失败加日志、`metadata_pending` 只重试一次、迁移 31 的 FTS 重建后台化、连接池高水位告警 —— §9 T1–T4。
+> 阶段 1（P1，可观测性）：静默失败加日志、`metadata_pending` 只重试一次、迁移 31 的 FTS 重建后台化、连接池高水位告警、清 61 处 `console.log` —— §9 T1–T4/T14。
 > 阶段 2（P2，门禁覆盖）：`checkJs` 三步走（696 → 0）、cast 收敛（121 → ≤80）、补 3 个高危组件用例、`t_sqlite.rs` 第二刀 —— §9 T5–T8。
 > 阶段 3（长期）：cargo-fuzz、Playwright、机械修 `uninlined_format_args`、R4/R5 周快照 —— §9 T9–T13。
 
