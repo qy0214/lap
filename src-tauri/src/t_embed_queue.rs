@@ -38,6 +38,19 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
+/// First failure this process hit. Without it a missing AI runtime only shows
+/// up as a large "failed" counter with no explanation.
+static FIRST_FAILURE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+fn record_failure(reason: String) {
+    if let Ok(mut slot) = FIRST_FAILURE.lock()
+        && slot.is_none()
+    {
+        eprintln!("[embed-queue] {reason}");
+        *slot = Some(reason);
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EmbeddingQueueStatus {
     /// Photos waiting for their first embedding.
@@ -47,6 +60,8 @@ pub struct EmbeddingQueueStatus {
     /// Photos whose embedding failed (missing file, engine error).
     pub failed: u64,
     pub queued_total: u64,
+    /// First error encountered, so the UI can say why the index is stalled.
+    pub failure: Option<String>,
 }
 
 pub fn status() -> EmbeddingQueueStatus {
@@ -55,6 +70,7 @@ pub fn status() -> EmbeddingQueueStatus {
         done: DONE.load(Ordering::Relaxed),
         failed: FAILED.load(Ordering::Relaxed),
         queued_total: QUEUED.load(Ordering::Relaxed),
+        failure: FIRST_FAILURE.lock().ok().and_then(|slot| slot.clone()),
     }
 }
 
@@ -63,9 +79,12 @@ pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
     STARTED.call_once(|| {
         for index in 0..WORKERS {
             let app = app.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(error) = std::thread::Builder::new()
                 .name(format!("lap-embed-{index}"))
-                .spawn(move || worker(app));
+                .spawn(move || worker(app))
+            {
+                record_failure(format!("could not start embedding worker {index}: {error}"));
+            }
         }
     });
     if let Ok(mut queue) = QUEUE.0.lock() {
@@ -108,7 +127,8 @@ fn worker(app: AppHandle) {
             FAILED.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        if crate::t_startup::ensure_ai(&app, None).is_err() {
+        if let Err(error) = crate::t_startup::ensure_ai(&app, None) {
+            record_failure(format!("AI runtime unavailable: {error}"));
             FAILED.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -128,7 +148,12 @@ fn worker(app: AppHandle) {
                     let _ = app.emit("embedding_progress", status());
                 }
             }
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(error)) => {
+                record_failure(format!("embedding failed for file {file_id}: {error}"));
+                FAILED.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {
+                record_failure(format!("embedding panicked for file {file_id}"));
                 FAILED.fetch_add(1, Ordering::Relaxed);
             }
         }

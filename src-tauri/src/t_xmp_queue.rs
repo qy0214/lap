@@ -49,9 +49,14 @@ pub fn enqueue(
 ) {
     STARTED.call_once(|| {
         for index in 0..WORKERS {
-            let _ = std::thread::Builder::new()
+            if let Err(error) = std::thread::Builder::new()
                 .name(format!("lap-xmp-{index}"))
-                .spawn(worker);
+                .spawn(worker)
+            {
+                // Without a worker every job is dropped once the queue fills, so
+                // a failed start must not go unnoticed.
+                eprintln!("[xmp-queue] failed to start worker {index}: {error}");
+            }
         }
     });
     if let Ok(mut queue) = QUEUE.0.lock() {
