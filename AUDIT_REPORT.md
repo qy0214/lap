@@ -37,6 +37,8 @@
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
 | release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
 | 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **47 / 60 文件 / 441 用例全绿** |
+| CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 
 本轮实跑命令与结果：
@@ -49,6 +51,8 @@ cargo audit                                                  → 2 vulnerabiliti
 cargo tree -d                                                → 139 个 crate-version 条目
 pnpm run typecheck                                           → 0 错误
 pnpm run test:component                                      → 3 files / 8 tests passed (5.11s)
+pnpm run test:all                                            → 441 passed / 0 failed（47 个文件）
+pnpm run test:locales                                        → 2 passed / 0 failed
 pnpm audit --prod                                            → No known vulnerabilities
 ```
 
@@ -227,28 +231,30 @@ pnpm audit --prod                                            → No known vulner
 
 ## 5. 本轮新发现（四轮均未覆盖，本轮新增 12 项）
 
-### N1 🔵 CI 的「门禁」实际不阻断：作业级 `continue-on-error: true`
+### N1 🔵 CI 的「门禁」实际不阻断：作业级 `continue-on-error: true`（**已修复**）
 
-- 证据：[ci-tests.yml](file:///C:/Users/Admin/Desktop/lap-dev/.github/workflows/ci-tests.yml#L26) 第 26 行 `continue-on-error: true` 写在 **job 级**。
+- 证据（修复前）：[ci-tests.yml](file:///C:/Users/Admin/Desktop/lap-dev/.github/workflows/ci-tests.yml) 第 26 行 `continue-on-error: true` 写在 **job 级**。
 - 后果：尽管 `Frontend typecheck`、`Frontend component tests`、`Rust clippy -D warnings`、`Rust tests`、`Production unwrap baseline` 都已按「门禁」设计（第四轮 §8.3/§8.9 的表述），作业级开关会让整次运行始终显示成功。红的结果只体现在日志里，不会阻止合并或发布。
-- 建议：删掉第 26 行，只保留真正需要的步骤级 `continue-on-error`（现在只剩 `Frontend tests` 一步需要）。
+- 修复：删除作业级开关；现在只有步骤级豁免，且 `Frontend unit tests` 这一步本身也已转成门禁（见 N2）。作业头注释与 Summary 文案同步改写。
 
-### N2 🔵 前端 41/60 个测试文件从未被任何入口执行
+### N2 🔵 前端 41/60 个测试文件从未被任何入口执行（**部分修复：28 个已接线，13 个仍待和解**）
 
-- 证据：`src-vite/tests/` 共 60 个测试文件；`package.json` 的 16 个 `test:*` 脚本只引用 19 个文件；CI 只跑其中 10 个脚本。
-- 未接线清单（41 个）：`afAreaOverlay`、`afAreaPersistence`、`afAreaShortcut`、`albumRecovery`、`animatedHoverPreview`、`appearance`、`batchRename`、`browserFilterScope`、`captureMetadata`、`copyFilePaths`、`cullingPersistence`、`datePicker`、`dialogTitle`、`dragMoveReconcile`、`excludedFoldersTree`、`favoritesFilter`、`filterSelection`、`folderDeletion`、`folderRefresh`、`folderTempView`、`imageEditorPersistence`、`imageNavigator`、`imageNavigatorLifecycle`、`libraryPanelVisibility`、`map-clusters`、`montageLayout`、`montagePersistence`、`nativeDrag`、`nativeJxl`、`offlineCatalog`、`previewWindow`、`rawDisplay`、`selectionPanel`、`sidebarCounts`、`smartAlbumRules`、`systemLocale`、`tagFilter.browser`、`tagFilter`、`themes`、`thumbnailSpacing`、`videoDirectStream`。
-- 这些文件里 **5 个当前完全跑不起来**（逐个单独执行复测）：
-  - `montageLayout.test.ts` → `ERR_MODULE_NOT_FOUND: src/common/layout`（Node 原生 TS 不带扩展名的相对导入无法解析）
-  - `offlineCatalog.test.mjs` → `SyntaxError: Cannot use import statement outside a module`（`new Function` 剥离 import 的写法在 CRLF/多行场景下失效，与第四轮 §8.8 修过的 `test:xmp` 同类）
-  - `afAreaPersistence`、`filterSelection`、`libraryPanelVisibility` → 同类断言/加载失败
-- 影响：这不是产品回归，但意味着「有 41 个测试文件」这一说法在 CI 语义上不成立；其中若干是行为回归的第一道防线。
+- 证据：`src-vite/tests/` 共 60 个测试文件；修复前 `package.json` 的 16 个 `test:*` 脚本只引用 19 个文件，CI 只跑其中 10 个脚本。
+- 本轮实测（逐个文件单独运行 41 个未接线文件）：**24 个通过、17 个失败**（此前记录的「5 个」是抽样结论，已更正）。
+- 已修复的部分：
+  - 新增 `test:all`：一次性运行 **47 个文件 / 441 个用例，全绿**，CI 中以 `Frontend unit tests` 步骤**阻断**执行；这样任何文件都不会再从聚合入口里悄悄掉出去。
+  - 修好 4 个纯宿主环境问题的文件：`albumRecovery`、`afAreaPersistence`、`libraryPanelVisibility`（源码切片前未归一化 CRLF，与第四轮 §8.8 同类）与 `montageLayout`（`src/common/montageLayout.ts` 的 `./layout` 改为 `./layout.ts`，并开启 `allowImportingTsExtensions`；`pnpm run typecheck` 与 `pnpm run build` 均通过）。
+- 仍未接线的 13 个文件（按失败原因分类，用于下一批和解）：
+  - 源码提取标记漂移（切片锚点已不存在）：`copyFilePaths`（`/// get full path` 之后的内容仍含 `export`）、`tagFilter`（`function selectTag(` 锚点已改名）、`tagFilter.browser`（需要浏览器宿主，`node --test` 不适用）。
+  - 沙箱缺依赖（源码新增了测试未注入的变量）：`favoritesFilter`（`watch`）、`folderTempView`（`activeTagBreadcrumbs`）、`imageNavigatorLifecycle`（`hasManualZoom`）。
+  - 断言与现行为不一致（需判断是测试过时还是产品回归）：`afAreaShortcut`、`animatedHoverPreview`、`folderDeletion`、`rawDisplay`、`sidebarCounts`、`offlineCatalog`、`filterSelection`。
+- 影响：这不是产品回归，但「有 60 个测试文件」在 CI 语义上此前不成立；现在成立的是 47 个。
 
-### N3 🔵 18 个语言包里 17 个缺键，中文缺 3 个用户可见文案
+### N3 🔵 18 个语言包里 17 个缺键，中文缺 3 个用户可见文案（**已修复中文缺口并加棘轮守卫**）
 
-- 证据：以 `en.json`（1,428 个叶子键）为基准逐文件对比。
-- 缺口：`zh-CN` / `zh-TW` 各缺 3（`sidebar.show_sidebar`、`sidebar.hide_sidebar`、`toolbar.browser_filters.no_filter`）；`ar` 缺 74；`tr` 缺 124；其余 14 个语言各缺 110。
-- 表现：`i18n.js:6` 设了 `fallbackLocale: 'en'`，所以不会出现裸键，但中文界面这三处会显示英文。
-- 建议：把「locale 键集合 = en 的键集合」做成一个 node 单测（现在完全没有任何 i18n 完整性检查）。
+- 证据：以 `en.json`（1,428 个叶子键）为基准逐文件对比。修复前 `zh-CN` / `zh-TW` 各缺 3（`sidebar.show_sidebar`、`sidebar.hide_sidebar`、`toolbar.browser_filters.no_filter`），`ar` 缺 74，`tr` 缺 124，其余 14 个语言各缺 110。
+- 修复：补齐 `zh-CN`（显示侧边栏 / 隐藏侧边栏 / 不筛选）与 `zh-TW`（顯示側邊欄 / 隱藏側邊欄 / 不篩選），两者现在与英文键集合完全一致；新增 `tests/localeKeys.test.mjs`（`pnpm run test:locales`，0.2 s）做两件事：① 中文必须完整；② 其余语言缺失数不得超过记录的基线（只能变好，不能变差）。
+- 仍未做：其余 16 个语言的 1,700 余条文案未翻译（`fallbackLocale: 'en'` 保证不会出现裸键），需要人工翻译，不在自动修复范围。
 
 ### N4 🔵 打包配置没有 CSP
 
@@ -365,6 +371,8 @@ cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clipp
 cd src-vite
 pnpm run typecheck
 pnpm run test:component
+pnpm run test:all        # 47 个文件 / 441 用例（CI 门禁）
+pnpm run test:locales    # 语言包键集合棘轮（CI 门禁）
 pnpm audit --prod
 pnpm outdated
 
@@ -384,15 +392,16 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 **总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 476/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-但「CI 绿」目前不能作为证据，因为作业级 `continue-on-error` 把门禁变成了摆设（N1）。在修复 N1 之前，其余测试类结论都只能算「本地实测通过」。
+本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（47 文件 / 441 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。
 
 建议动作（按收益/成本比排序）：
 
 | 优先级 | 项 | 动作 | 成本 |
 |---|---|---|---|
-| P0 | N1 | 删掉 `ci-tests.yml:26` 的作业级 `continue-on-error`，确认 5 个门禁步骤真正阻断 | 1 行 |
-| P1 | N3 | 为 i18n 加「键集合一致性」单测，并补齐 `zh-CN`/`zh-TW` 缺的 3 个键 | 小 |
-| P1 | N2 | 把 41 个未接线测试分批接进 `test:*` + CI；先修 5 个跑不起来的（ESM 扩展名、import 剥离） | 中 |
+| ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
+| ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
+| ✅ 已完成（部分） | N2 | 新增 `test:all` 覆盖 47/60 文件（441 用例）进 CI；修好 4 个宿主环境导致的失败 | 中 |
+| P1 | N2 剩余 | 和解 13 个未接线文件：3 个锚点漂移、3 个沙箱缺依赖、7 个断言与现行为不一致（需逐个判断是测试过时还是产品回归） | 中 |
 | P2 | N4/N5/N6 | 加 CSP；删除未使用的 `fs`/`shell`/`process` 权限；收窄 asset scope | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
 | P2 | R7 | 把 cast 危险三类 452 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
