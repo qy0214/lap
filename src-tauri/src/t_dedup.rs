@@ -1514,11 +1514,11 @@ fn list_groups_with_conn(
         })
         .map_err(|e| e.to_string())?;
 
-    let protected_ids = protected_pair_delete_ids(&conn, group_raw_pairs)?;
+    let protected_ids = protected_pair_delete_ids(conn, group_raw_pairs)?;
     let mut groups = Vec::new();
     for mut group in groups_iter.flatten() {
         // Fetch items
-        group.items = get_group_items(&conn, group.id, group_raw_pairs, &protected_ids)?;
+        group.items = get_group_items(conn, group.id, group_raw_pairs, &protected_ids)?;
         groups.push(group);
     }
 
@@ -3218,11 +3218,13 @@ mod keep_rules_tests {
         flush_hash_writes(&mut conn, &mut writes).unwrap();
         assert!(writes.is_empty());
 
-        let mut file1 = AFile::default();
-        file1.id = Some(1);
-        file1.name = "a.jpg".to_string();
-        file1.size = 1234;
-        file1.modified_at = Some(500);
+        let file1 = AFile {
+            id: Some(1),
+            name: "a.jpg".to_string(),
+            size: 1234,
+            modified_at: Some(500),
+            ..Default::default()
+        };
         assert!(!check_if_needs_hash(&conn, &file1, true).unwrap());
 
         // Subsequent delete removes stale cache entry
