@@ -787,7 +787,7 @@ impl Album {
         value: &dyn rusqlite::ToSql,
     ) -> Result<usize, String> {
         let conn = open_conn()?;
-        let query = format!("UPDATE albums SET {} = ?1 WHERE id = ?2", column);
+        let query = update_column_statement("albums", column)?;
         let result = conn
             .execute(&query, params![value, id])
             .map_err(|e| e.to_string())?;
@@ -1706,7 +1706,7 @@ impl AFolder {
         value: &dyn rusqlite::ToSql,
     ) -> Result<usize, String> {
         let conn = open_conn()?;
-        let query = format!("UPDATE afolders SET {} = ?1 WHERE id = ?2", column);
+        let query = update_column_statement("afolders", column)?;
         let result = conn
             .execute(&query, params![value, id])
             .map_err(|e| e.to_string())?;
@@ -5429,7 +5429,7 @@ impl AFile {
         column: &str,
         value: &dyn rusqlite::ToSql,
     ) -> Result<usize, String> {
-        let query = format!("UPDATE afiles SET {} = ?1 WHERE id = ?2", column);
+        let query = update_column_statement("afiles", column)?;
         conn.execute(&query, params![value, file_id])
             .map_err(|e| e.to_string())
     }
@@ -6194,8 +6194,22 @@ impl AFile {
     // helper to build search query conditions and params
     // Returns (joins_clause, where_clause, params)
     /// True when this catalog has the FTS5 search index (migration 29).
+    ///
+    /// The answer is cached per database file: the table is created once by the
+    /// migration and never dropped, yet a search used to lease a pooled
+    /// connection and query `sqlite_master` on every keystroke. The cache is
+    /// cleared by `clear_conn_pool` (library switch/removal) and after the
+    /// search-index migration runs.
     fn search_index_available() -> bool {
-        open_conn()
+        let path = current_db_key();
+        if let Ok(cache) = SEARCH_INDEX_CACHE.lock() {
+            if let (Some(key), Some((cached_key, available))) = (path.as_ref(), cache.as_ref()) {
+                if key == cached_key {
+                    return *available;
+                }
+            }
+        }
+        let available = open_conn()
             .ok()
             .and_then(|conn| {
                 conn.query_row(
@@ -6205,7 +6219,11 @@ impl AFile {
                 )
                 .ok()
             })
-            .is_some()
+            .is_some();
+        if let (Some(key), Ok(mut cache)) = (path, SEARCH_INDEX_CACHE.lock()) {
+            *cache = Some((key, available));
+        }
+        available
     }
 
     fn build_search_query_parts(params: &QueryParams) -> (String, String, Vec<Box<dyn ToSql>>) {
@@ -11413,6 +11431,25 @@ impl AGpsMapPoint {
     }
 }
 
+/// Build `UPDATE <table> SET <column> = ?1 WHERE id = ?2` for the three
+/// `update_column` helpers. Both names are interpolated into the SQL text, so
+/// they must be bare lower-case identifiers: the values stay parameterized and
+/// the identifiers cannot smuggle in extra clauses (audit item M2).
+fn update_column_statement(table: &str, column: &str) -> Result<String, String> {
+    fn is_identifier(text: &str) -> bool {
+        !text.is_empty()
+            && text.len() <= 64
+            && text
+                .bytes()
+                .enumerate()
+                .all(|(index, byte)| byte.is_ascii_lowercase() || byte == b'_' || (index > 0 && byte.is_ascii_digit()))
+    }
+    if !is_identifier(table) || !is_identifier(column) {
+        return Err(format!("refusing a non-identifier column name: {table}.{column}"));
+    }
+    Ok(format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"))
+}
+
 /// get connection to the db
 static CONN_POOL: Mutex<Vec<(String, Connection)>> = Mutex::new(Vec::new());
 /// Path of the library db currently known to be corrupt. Corruption state is stored per-path
@@ -11559,6 +11596,28 @@ fn create_conn() -> Result<(String, Connection), String> {
 pub(crate) fn clear_conn_pool() {
     if let Ok(mut pool) = CONN_POOL.lock() {
         pool.clear();
+    }
+    invalidate_search_index_cache();
+}
+
+/// Cached answer of "does the current catalog have the FTS5 search index",
+/// keyed by the database file it was computed for.
+static SEARCH_INDEX_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// Identity of the catalog in use, used as the cache key. Tests that swap
+/// `TEST_DB_PATH` must not read another catalog's cache entry.
+fn current_db_key() -> Option<String> {
+    #[cfg(test)]
+    if let Some(path) = TEST_DB_PATH.with(|path| path.borrow().clone()) {
+        return Some(path);
+    }
+    t_storage::get_current_db_path().ok()
+}
+
+/// Drop the cached FTS5 answer, e.g. after the search-index migration created it.
+pub(crate) fn invalidate_search_index_cache() {
+    if let Ok(mut cache) = SEARCH_INDEX_CACHE.lock() {
+        *cache = None;
     }
 }
 
@@ -14368,5 +14427,46 @@ mod search_param_tests {
             !bound.is_empty(),
             "search text must be passed as a bound value"
         );
+    }
+}
+
+#[cfg(test)]
+mod update_column_sql_tests {
+    use super::update_column_statement;
+
+    #[test]
+    fn accepts_the_identifier_literals_the_callers_use() {
+        for (table, column) in [
+            ("afiles", "is_favorite"),
+            ("afiles", "motion_photo_offset"),
+            ("afiles", "metadata_pending"),
+            ("albums", "cover_file_id"),
+            ("afolders", "is_excluded_from_search"),
+        ] {
+            assert_eq!(
+                update_column_statement(table, column).unwrap(),
+                format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_anything_that_is_not_a_bare_identifier() {
+        for column in [
+            "",
+            "is_favorite = 1, embeds = NULL",
+            "is_favorite; DROP TABLE afiles",
+            "Is_Favorite",
+            "1st",
+            "is favorite",
+            "is_favorite\" --",
+            "is_favorite)",
+        ] {
+            assert!(
+                update_column_statement("afiles", column).is_err(),
+                "accepted {column:?}"
+            );
+        }
+        assert!(update_column_statement("afiles; --", "is_favorite").is_err());
     }
 }

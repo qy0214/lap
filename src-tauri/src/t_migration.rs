@@ -376,6 +376,7 @@ fn migrate_search_index(conn: &Connection) -> Result<(), String> {
          END;"
     ))
     .map_err(|e| format!("Migration 29 failed creating the search triggers: {e}"))?;
+    crate::t_sqlite::invalidate_search_index_cache();
     Ok(())
 }
 
