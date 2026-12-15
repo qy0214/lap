@@ -124,7 +124,7 @@ fn read_uncached(path: &str) -> Result<Vec<AfArea>, ()> {
     let orientation = exif
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
-        .unwrap_or(1) as u8;
+        .map_or(1, |value| u8::try_from(value).unwrap_or(1));
     Ok(nikon_maker_note(data, orientation).into_iter().collect())
 }
 
@@ -224,7 +224,7 @@ fn from_tags(tags: &[Tag]) -> Vec<AfArea> {
         .find(|tag| tag.name == "Orientation" && tag.group.family1 == "IFD0")
         .and_then(|tag| tag.raw_value.as_u64())
         .filter(|value| (1..=8).contains(value))
-        .unwrap_or(1) as u8;
+        .map_or(1, |value| u8::try_from(value).unwrap_or(1));
     // GR IV uses Pentax AFInfoK3III: each area is seven unsigned words:
     // frame width/height, center X/Y, area width/height, and status flags.
     if tags.iter().any(|tag| {
@@ -711,7 +711,7 @@ mod tests {
             (0.2, 0.6, 0.4, 0.3),
         ];
         for (i, (x, y, w, h)) in expected.into_iter().enumerate() {
-            let area = region(0.1, 0.2, 0.3, 0.4, None, (i + 1) as u8).unwrap();
+            let area = region(0.1, 0.2, 0.3, 0.4, None, u8::try_from(i + 1).unwrap()).unwrap();
             assert!((area.x - x).abs() < 1e-10);
             assert!((area.y - y).abs() < 1e-10);
             assert!((area.width - w).abs() < 1e-10);
@@ -761,7 +761,7 @@ mod tests {
         data.extend_from_slice(&1u16.to_le_bytes());
         data.extend_from_slice(&0x927cu16.to_le_bytes());
         data.extend_from_slice(&7u16.to_le_bytes());
-        data.extend_from_slice(&(note.len() as u32).to_le_bytes());
+        data.extend_from_slice(&(u32::try_from(note.len()).unwrap()).to_le_bytes());
         data.extend_from_slice(&74u32.to_le_bytes());
         data.extend_from_slice(&0u32.to_le_bytes());
         data.extend_from_slice(&note);
@@ -772,7 +772,7 @@ mod tests {
     fn reads_nikon_jpeg_and_raw_with_current_metadata_backend() {
         let tiff = nikon_tiff();
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
-        jpeg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&(u16::try_from(tiff.len() + 8).unwrap()).to_be_bytes());
         jpeg.extend_from_slice(b"Exif\0\0");
         jpeg.extend_from_slice(&tiff);
         jpeg.extend_from_slice(&[0xff, 0xd9]);

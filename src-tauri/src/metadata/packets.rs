@@ -1,6 +1,25 @@
 //! Read only container-designated XMP payloads; never search image or comment data.
 const LIMIT: usize = 16 * 1024 * 1024;
 
+/// Length fields of the packets encoded by the fixtures in this module and
+/// `embedded`.
+///
+/// JPEG segments carry a 16-bit length, PNG chunks and the Photoshop/XMP RIFF
+/// headers a 32-bit one. A payload that does not fit cannot be encoded
+/// correctly at all, so saturating keeps the fixtures deterministic instead of
+/// wrapping to a small length that the reader would then misparse.
+///
+/// `u32_len` is only reached from test fixtures, so it stays out of the binary.
+#[cfg(test)]
+pub(crate) fn u16_len(len: usize) -> u16 {
+    u16::try_from(len).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+pub(crate) fn u32_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Option<String> {
     if bytes.len() > LIMIT {
         return None;
@@ -291,7 +310,7 @@ mod tests {
     use super::*;
     fn jpeg_segment(marker: u8, data: &[u8]) -> Vec<u8> {
         let mut out = vec![0xff, marker];
-        out.extend(((data.len() + 2) as u16).to_be_bytes());
+        out.extend(u16_len(data.len() + 2).to_be_bytes());
         out.extend(data);
         out
     }
@@ -308,7 +327,7 @@ mod tests {
         let extension = |offset: u32, data: &[u8]| {
             let mut out = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
             out.extend(guid.as_bytes());
-            out.extend((packet.len() as u32).to_be_bytes());
+            out.extend(u32_len(packet.len()).to_be_bytes());
             out.extend(offset.to_be_bytes());
             out.extend(data);
             jpeg_segment(0xe1, &out)
@@ -331,7 +350,7 @@ mod tests {
     fn webp_uses_only_xmp_chunk_within_declared_riff_boundary() {
         let chunk = |kind: &[u8], data: &[u8]| {
             let mut v = kind.to_vec();
-            v.extend((data.len() as u32).to_le_bytes());
+            v.extend(u32_len(data.len()).to_le_bytes());
             v.extend(data);
             if !data.len().is_multiple_of(2) {
                 v.push(0);
@@ -342,7 +361,7 @@ mod tests {
         body.extend(chunk(b"JUNK", b"<fake/>"));
         body.extend(chunk(b"XMP ", b"<real/>"));
         let mut bytes = b"RIFF".to_vec();
-        bytes.extend((body.len() as u32).to_le_bytes());
+        bytes.extend(u32_len(body.len()).to_le_bytes());
         bytes.extend(body);
         bytes.extend(chunk(b"XMP ", b"<trailer/>"));
         assert_eq!(extract(&bytes), vec![b"<real/>".to_vec()]);

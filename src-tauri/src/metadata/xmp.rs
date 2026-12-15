@@ -1438,9 +1438,9 @@ fn merge_with_capture(
     let mut had_photoshop_date_created = false;
     let mut digikam_pick = None;
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
         let event = reader.read_event().map_err(|e| e.to_string())?;
-        let end = reader.buffer_position() as usize;
+        let end = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let (ns, local) = reader.resolver().resolve_element(e.name());
@@ -2939,6 +2939,7 @@ mod import_tests {
 #[cfg(test)]
 mod export_tests {
     use super::*;
+    use crate::metadata::packets::u16_len;
     fn merge(
         xml: &str,
         rating: i32,
@@ -2985,7 +2986,7 @@ mod export_tests {
         writer.write(&mut tiff, true).unwrap();
         let tiff = tiff.into_inner();
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
-        jpeg.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        jpeg.extend(u16_len(tiff.len() + 8).to_be_bytes());
         jpeg.extend(b"Exif\0\0");
         jpeg.extend(tiff);
         jpeg.extend([0xff, 0xd9]);

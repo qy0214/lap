@@ -57,7 +57,9 @@ pub fn read_tiff_metadata<R: Read + Seek>(source: &mut R) -> Result<Exif, String
         offset = u64::from(read_u32(next));
     }
     source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let mut metadata = vec![0; extent as usize];
+    let extent = usize::try_from(extent)
+        .map_err(|_| "metadata extent does not fit on this platform".to_string())?;
+    let mut metadata = vec![0; extent];
     source
         .read_exact(&mut metadata)
         .map_err(|e| e.to_string())?;
@@ -138,7 +140,7 @@ pub fn select<R: Read + Seek>(
     source
         .seek(SeekFrom::Start(offset))
         .map_err(|e| e.to_string())?;
-    let mut data = vec![0; len as usize];
+    let mut data = vec![0; usize::try_from(len).unwrap_or(0)];
     source.read_exact(&mut data).map_err(|e| e.to_string())?;
     let orientation = exif::Reader::new()
         .read_from_container(&mut Cursor::new(&data))
@@ -194,11 +196,11 @@ mod tests {
         for (i, (jpeg, orientation)) in images.iter().enumerate() {
             let start = 8 + i * 42;
             data[start..start + 2].copy_from_slice(&u16bytes(3));
-            let offset = data.len() as u32;
+            let offset = u32::try_from(data.len()).unwrap_or(u32::MAX);
             for (j, (tag, typ, value)) in [
                 (0x112u16, 3u16, u32::from(*orientation)),
                 (0x201, 4, offset),
-                (0x202, 4, jpeg.len() as u32),
+                (0x202, 4, u32::try_from(jpeg.len()).unwrap_or(u32::MAX)),
             ]
             .into_iter()
             .enumerate()
@@ -208,13 +210,13 @@ mod tests {
                 data[at + 2..at + 4].copy_from_slice(&u16bytes(typ));
                 data[at + 4..at + 8].copy_from_slice(&u32bytes(1));
                 if typ == 3 {
-                    data[at + 8..at + 10].copy_from_slice(&u16bytes(value as u16));
+                    data[at + 8..at + 10].copy_from_slice(&u16bytes(u16::try_from(value).unwrap_or(u16::MAX)));
                 } else {
                     data[at + 8..at + 12].copy_from_slice(&u32bytes(value));
                 }
             }
             if i + 1 < images.len() {
-                data[start + 38..start + 42].copy_from_slice(&u32bytes((start + 42) as u32));
+                data[start + 38..start + 42].copy_from_slice(&u32bytes(u32::try_from(start + 42).unwrap_or(u32::MAX)));
             }
             data.extend_from_slice(jpeg);
         }
@@ -291,7 +293,7 @@ mod tests {
             .unwrap()
             .is_none());
         // JPEGInterchangeFormatLength exceeds the bounded allocation limit.
-        data[42..46].copy_from_slice(&((MAX_JPEG_BYTES + 1) as u32).to_le_bytes());
+        data[42..46].copy_from_slice(&u32::try_from(MAX_JPEG_BYTES + 1).unwrap_or(u32::MAX).to_le_bytes());
         let exif = metadata(&data);
         assert!(select(&mut Cursor::new(&data), &exif, None)
             .unwrap()
@@ -351,7 +353,7 @@ mod tests {
         let mut app1 = b"Exif\0\0".to_vec();
         app1.extend_from_slice(&tiff[..50]);
         let mut segment = vec![0xff, 0xe1];
-        segment.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(&u16::try_from(app1.len() + 2).unwrap_or(u16::MAX).to_be_bytes());
         segment.extend(app1);
         jpeg.splice(2..2, segment);
         let data = fixture(false, &[(jpeg, 6)]);

@@ -818,7 +818,7 @@ fn extract_exif_orientation(exif_payload: &[u8]) -> Option<u8> {
             if field_type == 3 && field_count == 1 {
                 let val = read_u16(entry_off + 8)?;
                 if (1..=8).contains(&val) {
-                    return Some(val as u8);
+                    return u8::try_from(val).ok();
                 }
             }
             return None;
@@ -3035,7 +3035,7 @@ mod keep_rules_tests {
         payload.extend_from_slice(&1u32.to_le_bytes()); // count = 1
         payload.extend_from_slice(&orientation.to_le_bytes());
         payload.extend_from_slice(&0u16.to_le_bytes());
-        let len = (payload.len() + 2) as u16;
+        let len = u16::try_from(payload.len() + 2).unwrap();
         let mut seg = vec![0xFF, 0xE1, (len >> 8) as u8, (len & 0xFF) as u8];
         seg.extend_from_slice(&payload);
         seg
@@ -3058,7 +3058,7 @@ mod keep_rules_tests {
         // 2. Same JPEG with EXIF (orientation 1) + XMP + COM
         let mut meta_segs = build_exif_app1(1);
         let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>gps</x:xmpmeta>";
-        let xmp_len = (xmp.len() + 2) as u16;
+        let xmp_len = u16::try_from(xmp.len() + 2).unwrap();
         meta_segs.extend_from_slice(&[0xFF, 0xE1, (xmp_len >> 8) as u8, (xmp_len & 0xFF) as u8]);
         meta_segs.extend_from_slice(xmp);
         meta_segs.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x06, b't', b'e', b's', b't']);
@@ -3069,7 +3069,7 @@ mod keep_rules_tests {
 
         // 4. Same JPEG with APP2 ICC_PROFILE
         let icc = b"ICC_PROFILE\0\x01\x01P3DATA";
-        let icc_len = (icc.len() + 2) as u16;
+        let icc_len = u16::try_from(icc.len() + 2).unwrap();
         let mut icc_seg = vec![0xFF, 0xE2, (icc_len >> 8) as u8, (icc_len & 0xFF) as u8];
         icc_seg.extend_from_slice(icc);
         std::fs::write(&p_icc, build_minimal_jpeg(&icc_seg)).unwrap();

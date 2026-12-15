@@ -5,6 +5,6 @@
 # Counts are deduplicated across targets: `--all-targets` reports every finding
 # once for the bin and once for the test target, so the raw stream says 204 /
 # 116 / 138 while a single logical finding is counted once here.
-cast_possible_truncation=121
+cast_possible_truncation=78
 cast_sign_loss=58
 cast_possible_wrap=72

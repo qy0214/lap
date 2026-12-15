@@ -143,6 +143,7 @@ pub fn read_system(path: &Path) -> SystemMetadata {
 #[cfg(test)]
 mod tests {
     use super::super::merge::merge_system;
+    use super::super::packets::{u16_len, u32_len};
     use super::*;
 
     #[test]
@@ -196,12 +197,12 @@ mod tests {
         exif.extend_from_slice(&1u16.to_le_bytes());
         exif.extend_from_slice(&40092u16.to_le_bytes());
         exif.extend_from_slice(&1u16.to_le_bytes());
-        exif.extend_from_slice(&(utf16.len() as u32).to_le_bytes());
+        exif.extend_from_slice(&u32_len(utf16.len()).to_le_bytes());
         exif.extend_from_slice(&26u32.to_le_bytes());
         exif.extend_from_slice(&0u32.to_le_bytes());
         exif.extend_from_slice(&utf16);
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
-        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&u16_len(exif.len() + 2).to_be_bytes());
         jpeg.extend_from_slice(&exif);
         jpeg.extend_from_slice(&[0xff, 0xd9]);
         let path = std::env::temp_dir().join(format!("lap-xpcomment-{}.jpg", uuid::Uuid::new_v4()));

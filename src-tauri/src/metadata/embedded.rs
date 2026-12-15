@@ -268,8 +268,10 @@ fn text(tag: &Tag) -> Option<String> {
 }
 
 fn source_rank(tag: &Tag) -> u8 {
-    schema::SOURCE_PRIORITY.iter().position(|source| *source == tag.group.family0)
-        .unwrap_or(schema::SOURCE_PRIORITY.len()) as u8
+    schema::SOURCE_PRIORITY
+        .iter()
+        .position(|source| *source == tag.group.family0)
+        .map_or(u8::MAX, |rank| u8::try_from(rank).unwrap_or(u8::MAX))
 }
 
 fn embedded_description(tags: &[Tag], names: &[&str]) -> Option<String> {
@@ -473,6 +475,7 @@ fn coordinate(value: &Value, reference: Option<&str>, limit: f64) -> Option<f64>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use super::xmp_packets::{u16_len, u32_len};
 
     #[test]
     fn description_prefers_standard_fields_then_legacy_aliases() {
@@ -694,7 +697,7 @@ pub(crate) mod tests {
         let mut payload = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
         payload.extend(xmp);
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
-        jpeg.extend(((payload.len() + 2) as u16).to_be_bytes());
+        jpeg.extend(u16_len(payload.len() + 2).to_be_bytes());
         jpeg.extend(payload);
         jpeg.extend([0xff, 0xd9]);
         jpeg
@@ -750,18 +753,18 @@ pub(crate) mod tests {
             (120, "IPTC caption"),
         ] {
             iim.extend([0x1c, 2, dataset]);
-            iim.extend((value.len() as u16).to_be_bytes());
+            iim.extend(u16_len(value.len()).to_be_bytes());
             iim.extend(value.as_bytes());
         }
         let mut payload = b"Photoshop 3.0\0".to_vec();
         payload.extend(b"8BIM\x04\x04\0\0");
-        payload.extend((iim.len() as u32).to_be_bytes());
+        payload.extend(u32_len(iim.len()).to_be_bytes());
         payload.extend(&iim);
         if iim.len() % 2 != 0 {
             payload.push(0);
         }
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xed];
-        jpeg.extend(((payload.len() + 2) as u16).to_be_bytes());
+        jpeg.extend(u16_len(payload.len() + 2).to_be_bytes());
         jpeg.extend(payload);
         jpeg.extend([0xff, 0xd9]);
         let tags = ExifTool::new()
@@ -919,7 +922,7 @@ pub(crate) mod tests {
                 packet.extend(xml.as_bytes());
             }
             let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-            bytes.extend((packet.len() as u32).to_be_bytes());
+            bytes.extend(u32_len(packet.len()).to_be_bytes());
             bytes.extend(b"iTXt");
             bytes.extend(packet);
             bytes.extend([0; 4]);
@@ -956,7 +959,7 @@ mod jpeg_comment_tests {
         let comment = packet(-1);
         let real = tests::jpeg_with_xmp_packet(packet(1).as_bytes());
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xfe];
-        jpeg.extend(((comment.len() + 2) as u16).to_be_bytes());
+        jpeg.extend(crate::metadata::packets::u16_len(comment.len() + 2).to_be_bytes());
         jpeg.extend(comment.as_bytes());
         jpeg.extend(&real[2..]);
         let tags = ExifTool::with_options(Options {
@@ -1028,11 +1031,11 @@ mod extended_xmp_precedence_tests {
         jpeg.truncate(jpeg.len() - 2);
         let mut data = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
         data.extend(guid.as_bytes());
-        data.extend((extended.len() as u32).to_be_bytes());
+        data.extend(crate::metadata::packets::u32_len(extended.len()).to_be_bytes());
         data.extend(0u32.to_be_bytes());
         data.extend(extended.as_bytes());
         jpeg.extend([0xff, 0xe1]);
-        jpeg.extend(((data.len() + 2) as u16).to_be_bytes());
+        jpeg.extend(crate::metadata::packets::u16_len(data.len() + 2).to_be_bytes());
         jpeg.extend(data);
         jpeg.extend([0xff, 0xd9]);
         assert_eq!(
@@ -1055,7 +1058,7 @@ mod mov_xmp_tests {
             crate::metadata::xmp::NS_XMP_DM
         );
         let atom = |kind: &[u8], data: &[u8]| {
-            let mut v = ((data.len() + 8) as u32).to_be_bytes().to_vec();
+            let mut v = crate::metadata::packets::u32_len(data.len() + 8).to_be_bytes().to_vec();
             v.extend(kind);
             v.extend(data);
             v
@@ -1115,7 +1118,7 @@ mod jpeg2000_xmp_tests {
             crate::metadata::xmp::NS_XMP_DM
         );
         let atom = |kind: &[u8], data: &[u8]| {
-            let mut v = ((data.len() + 8) as u32).to_be_bytes().to_vec();
+            let mut v = crate::metadata::packets::u32_len(data.len() + 8).to_be_bytes().to_vec();
             v.extend(kind);
             v.extend(data);
             v
@@ -1187,7 +1190,7 @@ mod favorite_tests {
             let mut chunk = b"XML:com.adobe.xmp\0\x01\0\0\0".to_vec();
             chunk.extend(encoder.finish().unwrap());
             let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-            png.extend((chunk.len() as u32).to_be_bytes());
+            png.extend(crate::metadata::packets::u32_len(chunk.len()).to_be_bytes());
             png.extend(b"iTXt");
             png.extend(chunk);
             png.extend([0; 4]);

@@ -75,7 +75,7 @@ pub fn detect_motion_photo(path: &Path) -> Option<u64> {
     // Bounded header read first: XMP (the authoritative offset) is near the
     // start of the file, so most motion photos resolve without a full read.
     if let Some(header) = read_prefix(path, XMP_HEADER_READ_SIZE) {
-        if let Some(offset) = find_xmp_video_offset(&header, size as usize) {
+        if let Some(offset) = find_xmp_video_offset(&header, usize::try_from(size).ok()?) {
             if is_mp4_at_offset(path, offset as u64) && size - offset as u64 >= MIN_VIDEO_SIZE {
                 return Some(offset as u64);
             }
@@ -161,13 +161,13 @@ fn find_xmp_video_offset(data: &[u8], file_size: usize) -> Option<usize> {
         if let Some(length) = xmp_attribute_u64(tag, "ItemLength")
             .or_else(|| xmp_attribute_u64(tag, "Item:Length"))
         {
-            return file_size.checked_sub(length as usize);
+            return usize::try_from(length).ok().and_then(|length| file_size.checked_sub(length));
         }
     }
 
     // Legacy MicroVideoOffset has the same end-relative semantics.
     let name_pos = find_subslice(data, b"MicroVideoOffset")?;
-    let offset = quoted_u64_at(data, name_pos + b"MicroVideoOffset".len())? as usize;
+    let offset = usize::try_from(quoted_u64_at(data, name_pos + b"MicroVideoOffset".len())?).ok()?;
     file_size.checked_sub(offset)
 }
 
@@ -365,7 +365,7 @@ mod tests {
         data.extend_from_slice(&video);
         // Assert on the XMP path directly: the data also contains a valid
         // ftyp-after-EOI pattern the fallback could match.
-        assert_eq!(find_xmp_video_offset(&data, data.len()), Some(offset as usize));
+        assert_eq!(find_xmp_video_offset(&data, data.len()), Some(usize::try_from(offset).unwrap()));
         assert_eq!(find_video_offset(&data), Some(offset));
     }
 
@@ -379,7 +379,7 @@ mod tests {
         data.extend_from_slice(&[0xFF, 0xD9]);
         let offset = data.len() as u64;
         data.extend_from_slice(&video);
-        assert_eq!(find_xmp_video_offset(&data, data.len()), Some(offset as usize));
+        assert_eq!(find_xmp_video_offset(&data, data.len()), Some(usize::try_from(offset).unwrap()));
     }
 
     #[test]
