@@ -1,11 +1,11 @@
 # LAP Performance Experiment — 审计总报告（四轮合并 + 全项目复核）
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `521dd24b`
-合并日期：2026-12-16
+审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `ff3be38d`
+最后更新：2026-12-16（记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
 合并来源：`AUDIT_REPORT.md`（第一轮，`de97694d`）、`AUDIT_REPORT_2.md`（第二轮，`9b4fbe40`）、`AUDIT_REPORT_3.md`（第三轮，`eec8c939`）、`AUDIT_REPORT_4.md`（第四轮 + 收尾轮，`fad425b6`→`521dd24b`）
-合并后：前三份分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。
+合并后：分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。`521dd24b` 之后的修复轮（`ca5ec8cf` 合并报告、`52076c55`+`e5e35288` 让 CI 真阻断并接线 47 个测试文件、`16f8bba2`→`ff3be38d` 和解最后 13 个测试文件）已全部回填进本报告。
 
-本报告 = **四轮结论去重合并** + **以 HEAD `521dd24b` 为基准的全项目重新取证**。凡"已修"条目都给出当前代码位置或实测数字；凡"未修"条目给出为什么还没修、卡在哪。
+本报告 = **四轮结论去重合并** + **以 HEAD `ff3be38d` 为基准的复核**。凡"已修"条目都给出当前代码位置或实测数字；凡"未修"条目给出为什么还没修、卡在哪。
 
 状态图例：
 
@@ -18,7 +18,9 @@
 
 ---
 
-## 1. 基线快照（本轮实测，2026-12-16，HEAD `521dd24b`）
+## 1. 基线快照（2026-12-16，HEAD `ff3be38d`）
+
+> `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。
 
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
@@ -41,7 +43,7 @@
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 
-本轮实跑命令与结果：
+本轮实跑命令与结果（Rust 与依赖审计为 `521dd24b` 实测；前端四行为 `ff3be38d` 重跑）：
 
 ```text
 cargo clippy --all-targets -- -D warnings                    → 0 警告
@@ -50,9 +52,10 @@ python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
 cargo tree -d                                                → 139 个 crate-version 条目
 pnpm run typecheck                                           → 0 错误
-pnpm run test:component                                      → 3 files / 8 tests passed (5.11s)
-pnpm run test:all                                            → 537 passed / 0 failed（59 个文件）
+pnpm run test:component                                      → 3 files / 8 tests passed (2.36s)
+pnpm run test:all                                            → 537 passed / 0 failed（59 个文件，3.18s）
 pnpm run test:locales                                        → 2 passed / 0 failed
+pnpm run build                                               → 通过（1.52s）
 pnpm audit --prod                                            → No known vulnerabilities
 ```
 
@@ -68,8 +71,9 @@ pnpm audit --prod                                            → No known vulner
 | 第四轮 | `fad425b6` | 许可证全量、`tree -d`、pedantic 全量、cast 定向、动态 SQL 溯源、执行面 | 无新增阻断项；只剩系统性上限 | F1–F8 + G1–G7 |
 | 收尾轮 | `521dd24b` | 把剩余项逐条做掉（L2/N7/M1/C1/M2/M3/F4 + M6 第一刀 + M8） | 阻断项清零 | — |
 | **本次复核** | `521dd24b` | 四轮合并 + 全项目文件复查（含此前未覆盖的 CI/权限/i18n/测试接线） | 阻断项 0；新增 12 项非阻断缺陷 | **N1–N12（见 §5）** |
+| **本次复核（续）** | `ff3be38d` | 和解 N2 遗留的 13 个测试文件，并在该 HEAD 上重跑前端四套门禁 | 阻断项 0；N1/N2/N3 全部闭环 | —（未新增；1 处产品小修：`fileMenu.ts`） |
 
-四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）。
+四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：N1/N2/N3 已修复，N8/N10 随本轮文档与清理完成，其余 7 项（N4–N7、N9、N11、N12）列在 §8 待办。
 
 ---
 
@@ -239,7 +243,7 @@ pnpm audit --prod                                            → No known vulner
 
 ### N2 🔵 前端 41/60 个测试文件从未被任何入口执行（**已修复：60/61 接线，539 用例全绿**）
 
-- 证据：`src-vite/tests/` 共 60 个测试文件；修复前 `package.json` 的 16 个 `test:*` 脚本只引用 19 个文件，CI 只跑其中 10 个脚本。
+- 证据：`src-vite/tests/` 当时共 60 个测试文件（本轮新增 `localeKeys.test.mjs` 后为 61）；修复前 `package.json` 的 16 个 `test:*` 脚本只引用 19 个文件，CI 只跑其中 10 个脚本。
 - 本轮实测（逐个文件单独运行 41 个未接线文件）：**24 个通过、17 个失败**（此前记录的「5 个」是抽样结论，已更正）。
 - 已修复的部分：
   - 新增 `test:all`：一次性运行 **59 个文件 / 537 个用例，全绿**，CI 中以 `Frontend unit tests` 步骤**阻断**执行；这样任何文件都不会再从聚合入口里悄悄掉出去（`localeKeys` 由 `test:locales` 覆盖，合计 60/61 文件）。
@@ -292,7 +296,7 @@ pnpm audit --prod                                            → No known vulner
 
 ### N9 🔵 `PROJECT_STATUS.md` 已落后 30 个提交
 
-- 证据：文档头部写「最近更新：2026-12-15 00:15（HEAD `64d881d8`）」，而 `git log 64d881d8..HEAD` 有 30 个提交；当前 HEAD `521dd24b`。
+- 证据：文档头部写「最近更新：2026-12-15 00:15（HEAD `64d881d8`）」，而 `git log 64d881d8..HEAD` 已有 36 个提交；当前 HEAD `ff3be38d`。
 - 影响：这是给「下一个接手的人」看的交接文档，过期会让接手者误判进度（例如它仍把 `t_sqlite.rs` 拆分列为未开始、把组件测试列为空）。
 - 建议：把状态段落的数字改为引用本报告 §1 的基线表，避免两处各写一份。
 
