@@ -65,6 +65,7 @@
 | 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 177 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
 | cast 危险三类数量锁 | `d26b3d02` 后 | `scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72，按 lint+文件+行+消息去重）；新增 truncation/sign/wrap 转换即红 |
 | 位置搜索 query 限长 | `59c5e5d2` 后 | `search_geo_locations` 超 120 字符（按 `chars()` 计）直接报错，空白串返回空且不进 `spawn_blocking`；前端该调用点已有 try/catch |
+| dedup 忽略 JPEG 元数据回归 | `2c6f5805` 后 | Rust：开关关闭只按整文件哈希、开启只多一个 `jpeg:{content_hash}` 组、非 JPEG 分组不变；前端：`ignoreJpegMetadata` 默认值必须为 `false`（棘轮） |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
 
@@ -84,7 +85,7 @@
 - 语言缺口棘轮 `localeKeys` 基线从 ar:74 / 其余:110 / tr:124 收紧到 **全部 37**（`7ede9a4c`）。
 - **本机 git 配置**：`core.autocrlf` 由全局的 `true` 改为仓库级 `false`。autocrlf=true 时 `git am`/`checkout` 会把工作区写成 CRLF，而仓库里存的是 LF，直接让 `cullingPersistence.test.mjs` 这类按 `\n}\n` 切源码的测试红掉（本次合并就踩了）。
 
-合并后门禁：clippy 0、`cargo test` **490/0/11 ignored**、`count_unwraps` 166≤166、typecheck 0、`test:all` **554/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
+合并后门禁：clippy 0、`cargo test` **492/0/11 ignored**、`count_unwraps` 166≤166、cast 数量锁 121/58/72、typecheck 0、`test:all` **555/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
 
 ## 4. 关键实测数字（可复现）
 

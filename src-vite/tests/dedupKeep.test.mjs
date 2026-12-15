@@ -83,3 +83,16 @@ test('Dedup navigation selects a standalone JPEG or falls back to its visible RA
   files.value = [{ id: 11 }];
   assert.equal(await findIndex(11), 0);
 });
+
+// "Ignore JPEG metadata" collapses photos that only differ in EXIF/XMP into one
+// duplicate group, so it must stay opt-in: a default of true would change what
+// the scan considers a duplicate for every user without them asking for it.
+test('the ignore-JPEG-metadata mode is off unless the config says true', () => {
+  const store = fs.readFileSync(new URL('../src/stores/configStore.js', import.meta.url), 'utf8');
+  const declared = store.match(/ignoreJpegMetadata:\s*(true|false)/);
+  assert.ok(declared, 'configStore should keep an explicit default for the flag');
+  assert.equal(declared[1], 'false');
+
+  const api = fs.readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
+  assert.match(api, /ignoreJpegMetadata:\s*Boolean\(ignoreJpegMetadata\)/);
+});

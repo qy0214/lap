@@ -3272,4 +3272,65 @@ mod keep_rules_tests {
             .expect("byte-identical group");
         assert!(!byte_eq_group.has_different_metadata);
     }
+
+    /// The ignore-metadata mode must only add JPEG-content grouping. Files
+    /// without a content hash (everything that is not a JPEG) have to keep
+    /// falling back to the full hash, otherwise enabling the option would
+    /// silently merge unrelated PNGs and HEICs.
+    #[test]
+    fn ignore_jpeg_metadata_only_relaxes_jpegs_and_leaves_full_hash_dedup_untouched() {
+        fn seeded() -> Connection {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE afolders(id INTEGER PRIMARY KEY, path TEXT);
+                 INSERT INTO afolders VALUES (1, '/photos');
+                 CREATE TABLE afiles(id INTEGER PRIMARY KEY, folder_id INTEGER, name TEXT, file_type INTEGER, width INTEGER, height INTEGER, created_at INTEGER, taken_date INTEGER, media_subtype TEXT, live_photo_video_id INTEGER, format_label TEXT, modified_at INTEGER, size INTEGER);
+                 INSERT INTO afiles VALUES
+                     (1, 1, 'meta_a.jpg', 1, 1600, 1200, 100, 100, NULL, NULL, 'JPEG', 100, 250000),
+                     (2, 1, 'meta_b.jpg', 1, 1600, 1200, 200, 200, NULL, NULL, 'JPEG', 200, 251000),
+                     (3, 1, 'same_a.png', 1, 800, 600, 100, 100, NULL, NULL, 'PNG', 100, 400000),
+                     (4, 1, 'same_b.png', 1, 800, 600, 200, 200, NULL, NULL, 'PNG', 200, 400000);
+                 CREATE TABLE file_hashes(file_id INTEGER PRIMARY KEY, hash TEXT, content_hash TEXT, file_size INTEGER, mtime INTEGER, computed_at INTEGER);
+                 INSERT INTO file_hashes VALUES
+                     (1, 'jpeg-full-a', 'jpeg-content-same', 250000, 100, 1),
+                     (2, 'jpeg-full-b', 'jpeg-content-same', 251000, 200, 1),
+                     (3, 'png-full', NULL, 400000, 100, 1),
+                     (4, 'png-full', NULL, 400000, 200, 1);
+                 CREATE TABLE duplicate_groups(id INTEGER PRIMARY KEY, hash TEXT, file_size INTEGER, file_count INTEGER, total_size INTEGER, reviewed INTEGER DEFAULT 0, updated_at INTEGER);
+                 CREATE TABLE duplicate_group_items(group_id INTEGER, file_id INTEGER, is_keep INTEGER, is_selected INTEGER, score REAL);",
+            )
+            .unwrap();
+            conn
+        }
+
+        // Off: only the byte-identical PNG pair is a duplicate.
+        let mut conn = seeded();
+        rebuild_duplicate_groups(&mut conn, None, None, false, false).unwrap();
+        let off = list_groups_with_conn(&conn, 10, 0, "size_desc", "all", false).unwrap();
+        assert_eq!(off.len(), 1, "metadata-only JPEG twins must not group when the mode is off");
+        assert_eq!(off[0].hash, "png-full");
+
+        // On: the JPEG twins join, and the PNG group is byte-for-byte unchanged.
+        let mut conn = seeded();
+        rebuild_duplicate_groups(&mut conn, None, None, false, true).unwrap();
+        let on = list_groups_with_conn(&conn, 10, 0, "size_desc", "all", false).unwrap();
+        assert_eq!(on.len(), 2, "the jpeg content hash adds exactly one group");
+
+        let jpeg_group = on
+            .iter()
+            .find(|g| g.hash == "jpeg:jpeg-content-same")
+            .expect("metadata-only JPEG group");
+        assert!(jpeg_group.has_different_metadata);
+        assert_eq!(jpeg_group.file_count, 2);
+
+        // The full-hash fallback keys its groups as `file:{hash}:{size}` while the
+        // plain path uses the bare hash, so match on the hash part only.
+        let png_group = on
+            .iter()
+            .find(|g| g.hash.contains("png-full"))
+            .expect("png group");
+        assert_eq!(png_group.file_count, off[0].file_count);
+        assert_eq!(png_group.total_size, off[0].total_size);
+        assert!(!png_group.has_different_metadata);
+    }
 }
