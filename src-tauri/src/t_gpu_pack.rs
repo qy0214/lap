@@ -368,6 +368,25 @@ pub fn download_component<F: FnMut(u64, u64)>(
     }
     Err(format!("could not download {}", component.name))
 }
+/// One DLL larger than this is not a runtime the pack should ever contain.
+const MAX_DLL_BYTES: u64 = 512 * 1024 * 1024;
+/// Upper bound for everything extracted from one install, so a hostile or
+/// corrupt archive cannot fill the disk before the checksum is ever consulted.
+const MAX_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Last path component of an archive entry that is safe to join onto `dest`.
+///
+/// Zip entries may use either separator, and a name like `..\..\x.dll` must not
+/// be able to walk out of the destination, so only the final component is used
+/// and parent/empty components are rejected outright.
+fn dll_file_name(entry_name: &str) -> Option<&str> {
+    let name = entry_name.rsplit(['/', '\\']).next()?;
+    if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
+        return None;
+    }
+    name.to_ascii_lowercase().ends_with(".dll").then_some(name)
+}
+
 /// Extract every `.dll` from a zip archive into `dest` (flat), skipping folders
 /// we do not need (headers, static libs, samples).
 fn extract_dlls(archive: &Path, dest: &Path) -> Result<usize, String> {
@@ -375,26 +394,67 @@ fn extract_dlls(archive: &Path, dest: &Path) -> Result<usize, String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut extracted = 0usize;
+    let mut total = 0u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.to_string();
-        let is_dll = name.to_ascii_lowercase().ends_with(".dll");
-        if !is_dll {
+        let Some(file_name) = dll_file_name(&name) else {
             continue;
-        }
-        let file_name = match name.rsplit('/').next() {
-            Some(value) => value.to_string(),
-            None => continue,
         };
+        let file_name = file_name.to_string();
+        if entry.size() > MAX_DLL_BYTES {
+            return Err(format!("archive entry '{name}' is too large to install"));
+        }
+        if total.saturating_add(entry.size()) > MAX_EXTRACT_BYTES {
+            return Err("archive expands to more than the installer allows".to_string());
+        }
         let out_path = dest.join(file_name);
         let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        // The header size can lie; stop one byte past the limit to notice.
+        let written = std::io::copy(&mut (&mut entry).take(MAX_DLL_BYTES + 1), &mut out)
+            .map_err(|e| e.to_string())?;
+        if written > MAX_DLL_BYTES {
+            let _ = std::fs::remove_file(&out_path);
+            return Err(format!("archive entry '{name}' is too large to install"));
+        }
+        total += written;
         extracted += 1;
     }
     Ok(extracted)
+}
+
+/// Replace `dest` with `staging` as a unit. On Windows a directory cannot be
+/// renamed over an existing one, so the previous copy is moved aside first and
+/// restored if publishing the new one fails.
+fn replace_dir(staging: &Path, dest: &Path) -> Result<(), String> {
+    let previous = dest.with_extension("old");
+    if previous.exists() {
+        std::fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
+    }
+    if dest.exists() {
+        std::fs::rename(dest, &previous).map_err(|e| {
+            format!(
+                "Could not move the previous runtime aside ({}). Close any running inference and retry: {}",
+                previous.display(),
+                e
+            )
+        })?;
+    }
+    match std::fs::rename(staging, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir_all(&previous);
+            Ok(())
+        }
+        Err(error) => {
+            // Put the working copy back instead of leaving the pack unusable.
+            let _ = std::fs::rename(&previous, dest);
+            let _ = std::fs::remove_dir_all(staging);
+            Err(format!("Could not install the accelerated runtime: {error}"))
+        }
+    }
 }
 
 /// Install (or repair) the pack. Downloads into the pack cache, verifies, then
@@ -417,14 +477,28 @@ pub fn install<F: FnMut(&str, u64, u64)>(mut progress: F) -> Result<InstalledPac
     }
 
     let bin_dir = root.join("bin");
-    std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    // Extract beside the live directory and swap it in as a unit: a failed
+    // upgrade must not leave a half-old, half-new DLL set behind.
+    let staging = root.join("bin.new");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
     let mut dll_count = 0usize;
     for (_name, archive) in &archives {
-        dll_count += extract_dlls(archive, &bin_dir)?;
+        match extract_dlls(archive, &staging) {
+            Ok(count) => dll_count += count,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+        }
     }
     if dll_count == 0 {
+        let _ = std::fs::remove_dir_all(&staging);
         return Err("no DLLs found in the downloaded archives".to_string());
     }
+    replace_dir(&staging, &bin_dir)?;
 
     let installed = InstalledPack {
         cuda_version: plan.cuda_version,
