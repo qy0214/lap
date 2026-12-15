@@ -3503,7 +3503,11 @@ impl AFile {
         latitude: Option<f64>,
         longitude: Option<f64>,
     ) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
-        let Some(result) = latitude.zip(longitude).and_then(|point| t_utils::GEOCODER.search(point)) else {
+        let Some(result) = latitude
+            .zip(longitude)
+            .filter(|(lat, lon)| *lat != 0.0 || *lon != 0.0)
+            .and_then(|point| t_utils::GEOCODER.search(point))
+        else {
             return (None, None, None, None);
         };
         (
