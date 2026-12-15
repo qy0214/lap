@@ -37,7 +37,7 @@
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
 | release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
 | 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
-| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **47 / 60 文件 / 441 用例全绿** |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **60 / 61 文件**（`test:all` 59 文件 / 537 用例 + `test:locales` 1 文件 / 2 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主） |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 
@@ -51,7 +51,7 @@ cargo audit                                                  → 2 vulnerabiliti
 cargo tree -d                                                → 139 个 crate-version 条目
 pnpm run typecheck                                           → 0 错误
 pnpm run test:component                                      → 3 files / 8 tests passed (5.11s)
-pnpm run test:all                                            → 441 passed / 0 failed（47 个文件）
+pnpm run test:all                                            → 537 passed / 0 failed（59 个文件）
 pnpm run test:locales                                        → 2 passed / 0 failed
 pnpm audit --prod                                            → No known vulnerabilities
 ```
@@ -237,18 +237,21 @@ pnpm audit --prod                                            → No known vulner
 - 后果：尽管 `Frontend typecheck`、`Frontend component tests`、`Rust clippy -D warnings`、`Rust tests`、`Production unwrap baseline` 都已按「门禁」设计（第四轮 §8.3/§8.9 的表述），作业级开关会让整次运行始终显示成功。红的结果只体现在日志里，不会阻止合并或发布。
 - 修复：删除作业级开关；现在只有步骤级豁免，且 `Frontend unit tests` 这一步本身也已转成门禁（见 N2）。作业头注释与 Summary 文案同步改写。
 
-### N2 🔵 前端 41/60 个测试文件从未被任何入口执行（**部分修复：28 个已接线，13 个仍待和解**）
+### N2 🔵 前端 41/60 个测试文件从未被任何入口执行（**已修复：60/61 接线，539 用例全绿**）
 
 - 证据：`src-vite/tests/` 共 60 个测试文件；修复前 `package.json` 的 16 个 `test:*` 脚本只引用 19 个文件，CI 只跑其中 10 个脚本。
 - 本轮实测（逐个文件单独运行 41 个未接线文件）：**24 个通过、17 个失败**（此前记录的「5 个」是抽样结论，已更正）。
 - 已修复的部分：
-  - 新增 `test:all`：一次性运行 **47 个文件 / 441 个用例，全绿**，CI 中以 `Frontend unit tests` 步骤**阻断**执行；这样任何文件都不会再从聚合入口里悄悄掉出去。
+  - 新增 `test:all`：一次性运行 **59 个文件 / 537 个用例，全绿**，CI 中以 `Frontend unit tests` 步骤**阻断**执行；这样任何文件都不会再从聚合入口里悄悄掉出去（`localeKeys` 由 `test:locales` 覆盖，合计 60/61 文件）。
   - 修好 4 个纯宿主环境问题的文件：`albumRecovery`、`afAreaPersistence`、`libraryPanelVisibility`（源码切片前未归一化 CRLF，与第四轮 §8.8 同类）与 `montageLayout`（`src/common/montageLayout.ts` 的 `./layout` 改为 `./layout.ts`，并开启 `allowImportingTsExtensions`；`pnpm run typecheck` 与 `pnpm run build` 均通过）。
-- 仍未接线的 13 个文件（按失败原因分类，用于下一批和解）：
-  - 源码提取标记漂移（切片锚点已不存在）：`copyFilePaths`（`/// get full path` 之后的内容仍含 `export`）、`tagFilter`（`function selectTag(` 锚点已改名）、`tagFilter.browser`（需要浏览器宿主，`node --test` 不适用）。
-  - 沙箱缺依赖（源码新增了测试未注入的变量）：`favoritesFilter`（`watch`）、`folderTempView`（`activeTagBreadcrumbs`）、`imageNavigatorLifecycle`（`hasManualZoom`）。
-  - 断言与现行为不一致（需判断是测试过时还是产品回归）：`afAreaShortcut`、`animatedHoverPreview`、`folderDeletion`、`rawDisplay`、`sidebarCounts`、`offlineCatalog`、`filterSelection`。
-- 影响：这不是产品回归，但「有 60 个测试文件」在 CI 语义上此前不成立；现在成立的是 47 个。
+  - 后 13 个文件的逐类和解（本轮）：
+    - 锚点漂移：`copyFilePaths`（`availability.ts` 切片内新增 `requiresLocalContent` 导出，改为剥离全部 `export`）、`tagFilter`（`activateTagPanel` 与 `isTagSelected` 之间新增 8 个 computed，切片尾锚点改为 `const selectedTagIds`）。
+    - 沙箱缺依赖：`favoritesFilter`（`watch`/`browserFilters`/`hasActiveToolbarSearch`）、`folderTempView`（`activeTagBreadcrumbs`）、`imageNavigatorLifecycle`（`hasManualZoom`，另补 `isZoomFit` 字段到 viewport 断言——`getViewportState()` 现在会回传该字段用于恢复）。
+    - 断言与现行为不一致的 7 个文件，逐个判定为「测试过时」或「产品回归」：
+      - 测试过时（产品已改，源码未动）：`afAreaShortcut`（AF 快捷键由 `A` 改为 `Alt+A`，标签 `⌥A`/`Alt+A`，见 `shortcuts.ts:494`）；`folderDeletion`（`confirmTrashFailedFolderDelete` 已删除，失败弹窗只做确认关闭，不再提供「永久删除」二次入口）；`animatedHoverPreview`（云/不可用判定前移到 `canPreviewAnimatedImage` computed，定时器回调不再重复查询，`isCloudOnlyFile` 依赖从沙箱移除）；`rawDisplay`（`getPreviewUrl` 与 `shouldUseBackendPreview` 之间新增 `isPreviewOnlyDocument` 导出，同样改为剥离全部 `export`）；`offlineCatalog`（`getClipboardFilePaths` 迁到 `common/fileActions.ts`、云文件「下载后索引」菜单项已移除、dedup 专辑恢复新增 `markSimilarCandidatesChanged`、邻图预热不再在 JS 侧查云属性——该守卫在提交 `a11887e2` 中移到 Rust 资产协议 `open_local_content`/`require_local_content`，用实时文件属性判断）；`favoritesFilter`（favorites 已并入 `browserFilters.favorite`，`toggleFavoritesFilter`/`handleFileTypeSelect`/`fileTypeSelectedIndex` 全部移除，测试按新架构重写并新增「旧 `favoritesOnly` 迁移」与 `passesBrowserFilters` 组合断言）；`filterSelection`（`// watch for file list changes` 之后的 watch 体改为 `() => JSON.stringify({...})`，CRLF 导致多行锚点失配）；`sidebarCounts`（侧边栏统计现在同时清零 `browserFilters`，并新增 `searchScopeCountAndSum` 快捷路径与「Subjects 只统计视觉匹配」逻辑，补测）。
+      - 产品回归（改源码）：`offlineCatalog` 的 `compare-selected-images` 在未传 `selectionHasCloudOnly` 时 `disabled` 求值为 `undefined`，与菜单其他项的类型不一致；已在 [fileMenu.ts](file:///C:/Users/Admin/Desktop/lap-dev/src-vite/src/common/fileMenu.ts#L126) 用 `Boolean(...)` 收敛为布尔。
+    - 唯一未接线：`tagFilter.browser` 依赖 Playwright（`createRequire('playwright')`，仓库未安装），其覆盖的「原生 Escape 事件优先级」已由 `tagFilter.test.mjs` 的 `preview consumption and modal/fullscreen contexts take priority over tag Escape` 在 node 侧等价覆盖；保留文件供本地装了 Playwright 时手动执行。
+- 影响：此前「有 60 个测试文件」在 CI 语义上不成立（只有 47 个真跑）；现在 60 个进门禁（`test:all` 59 + `test:locales` 1），`pnpm run test:all` 从 441 → 537 用例，只剩 `tagFilter.browser` 需要浏览器宿主。
 
 ### N3 🔵 18 个语言包里 17 个缺键，中文缺 3 个用户可见文案（**已修复中文缺口并加棘轮守卫**）
 
@@ -371,7 +374,7 @@ cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clipp
 cd src-vite
 pnpm run typecheck
 pnpm run test:component
-pnpm run test:all        # 47 个文件 / 441 用例（CI 门禁）
+pnpm run test:all        # 59 个文件 / 537 用例（CI 门禁）
 pnpm run test:locales    # 语言包键集合棘轮（CI 门禁）
 pnpm audit --prod
 pnpm outdated
@@ -392,7 +395,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 **总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 476/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（47 文件 / 441 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。
+本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（59 文件 / 537 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。
 
 建议动作（按收益/成本比排序）：
 
@@ -400,8 +403,8 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 |---|---|---|---|
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
-| ✅ 已完成（部分） | N2 | 新增 `test:all` 覆盖 47/60 文件（441 用例）进 CI；修好 4 个宿主环境导致的失败 | 中 |
-| P1 | N2 剩余 | 和解 13 个未接线文件：3 个锚点漂移、3 个沙箱缺依赖、7 个断言与现行为不一致（需逐个判断是测试过时还是产品回归） | 中 |
+| ✅ 已完成 | N2 | `test:all` 覆盖 59/61 文件（537 用例）+ `test:locales` 1 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性 | 中 |
+| P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | P2 | N4/N5/N6 | 加 CSP；删除未使用的 `fs`/`shell`/`process` 权限；收窄 asset scope | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
 | P2 | R7 | 把 cast 危险三类 452 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
