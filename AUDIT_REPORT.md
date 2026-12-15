@@ -18,15 +18,15 @@
 
 ---
 
-## 1. 基线快照（2026-12-16，上游同步后 HEAD `7ede9a4c`）
+## 1. 基线快照（2026-12-16，上游同步后 HEAD `781dfe31`）
 
 > `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。修复轮（`7472030d`→`030efa20`）动了 `.rs`（`t_utils::authorize_directory_scope`）、`tauri.conf.json`、capabilities、CI 与依赖，因此 Rust 三套门禁与前端五套在该 HEAD 上重跑，结果见下表与下方命令块。
 >
-> 之后合并上游 `julyx10/lap` 的 11 个提交（`f6875ce0..fbc4106a`，含 IPTC 位置字段与 Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等）再补两个收尾提交（`038269b2` clippy、`7ede9a4c` 前端测试基线），**下列数字已在该 HEAD 重跑**：Rust 476 → 490 通过（上游新增 14 个用例）、前端 `test:all` 537 → 540 用例、`clippy -D warnings` 与 `count_unwraps` 基线不变（0 / 166）；`tauri.conf.json`、capabilities、`Cargo.toml` 在上游同步中未被改动，CSP 与能力面收窄保持原样。
+> 之后合并上游 `julyx10/lap` 的 11 个提交（`f6875ce0..fbc4106a`，含 IPTC 位置字段与 Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等）再补两个收尾提交（`038269b2` clippy、`7ede9a4c` 前端测试基线），**下列数字已在该 HEAD 重跑**：Rust 476 → 490 通过（上游新增 14 个用例）、`clippy -D warnings` 与 `count_unwraps` 基线不变（0 / 166）；前端 `test:all` 在合并后一度把上游新文件 `viewFocus.test.mjs` 漏在门禁之外（详见 §1b.4 S1），补回后 537 → **554 用例 / 60 个文件**；`tauri.conf.json`、capabilities、`Cargo.toml` 在上游同步中未被改动，CSP 与能力面收窄保持原样。
 
 | 指标 | 第一轮 | 第二轮 | 第三轮 | 第四轮 | **本轮** |
 |---|---|---|---|---|---|
-| Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 63,450** |
+| Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **62 / 65,485** |
 | 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **490 / 0 / 11 ignored**（32.73 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,802**（JSON 口径）/ 2,517（short 口径） |
@@ -35,13 +35,13 @@
 | RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
 | 前端依赖漏洞 | 未测 | 未测 | 47（31 high） | 0 | **0**（`pnpm audit --prod`） |
 | 重复 crate 版本条目 | 129 | 未测 | 未测 | 193 | **139**（`cargo tree -d`） |
-| `#[tauri::command]` | 246 | 246 | 236 | 246 | **247** |
+| `#[tauri::command]` | 246 | 246 | 236 | 246 | **249** |
 | `unsafe` | 81 | 84 | 84 | 66 | **63**（`unsafe {` / `unsafe fn`） |
 | TODO / FIXME / HACK | 0 | 0 | 0 | 0 | **0** |
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
 | release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
 | 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **3 文件 / 8 用例全绿** |
-| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **60 / 61 文件**（`test:all` 59 文件 / 540 用例 + `test:locales` 1 文件 / 2 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主） |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **61 / 65 文件**（`test:all` 60 文件 / 554 用例 + `test:locales` 1 文件 / 2 用例 + `test:component` 3 文件 / 8 用例（vitest glob），全绿；仅 `tagFilter.browser` 需 Playwright 宿主。上游同步曾把新文件 `viewFocus.test.mjs` 漏在 `test:all` 外，见 §1b.4） |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端 `tsc` 门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **有，覆盖 9.6% 前端行数**（见 R6） |
 | CSP（`app.security.csp`） | 无 | 无 | 无 | 无 | **有**：`default-src 'self'`，只放开 thumb/preview/asset 自定义协议、`127.0.0.1:*` 回环媒流、`blob:`/`data:`、三家地图瓦片域名、`api.github.com`、`ipc:`；`withGlobalTauri` 已关 |
@@ -58,11 +58,57 @@ cargo tree -d                                                → 139 个 crate-v
 pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
 pnpm run test:component                                      → 3 files / 8 tests passed (5.79s)
-pnpm run test:all                                            → 540 passed / 0 failed（59 个文件）
+pnpm run test:all                                            → 554 passed / 0 failed（60 个文件）
 pnpm run test:locales                                        → 2 passed / 0 failed（基线已收紧到 37）
 pnpm run build                                               → 通过（1.98s）
 pnpm audit --prod                                            → No known vulnerabilities
 ```
+
+---
+
+## 1b. 上游同步复审（2026-12-16）
+
+把上游 `julyx10/lap` 在 `7e658409` 之后的 11 个提交合进 `main`（`f6875ce0..781dfe31`）后，只针对"这次合并新带进来的东西"重新取证，不重复四轮已有结论。
+
+### 1b.1 体量与面变化
+
+| 指标 | 合并前 | 合并后 |
+|---|---|---|
+| Rust 源文件 / 行数 | 62 / 63,450 | **62 / 65,485**（+2,035 行，全是既有文件内改动） |
+| `#[tauri::command]` | 247 | **249**（新增 `edit_capture_metadata`、`search_geo_locations`） |
+| 新增前端测试文件 | — | `tests/viewFocus.test.mjs`（14 用例） |
+| 前端运行期依赖 | — | **无新增**（`package.json` 只加了一条 `test:views` 脚本） |
+| `v-html/innerHTML/eval` | 0 / 0 / 0 | **0 / 0 / 0** |
+| TODO / FIXME / HACK | 0 | **0** |
+| CSP / capabilities / `Cargo.toml` | 见 §1 末两行 | **未改动**（`git diff` 为空，审计收窄原样保留） |
+
+### 1b.2 新增 IPC 面复审
+
+- `edit_capture_metadata`：只接受 catalog 内的 `file_ids` + 结构化 `changes`，日期走 `format_capture_timestamp`（拒绝越界年份）、GPS 走 `validate_gps_coordinates` + `is_finite` 校验，非法 `date_mode`/`gps_mode` 直接报错；函数本身**只改库、不碰文件**，落盘仍走既有的 XMP writeback 队列（`validate_destructive_target` 所在的那条路径），没有新开旁路的文件写入面。
+- `search_geo_locations`：查询走内存城市库 `GEOCODER.search_by_name`（无 SQL 拼接），`limit` 被 `clamp(1, 30)`，返回结构体只回地理名称与坐标，不回文件路径。**唯一未收敛点**：`query` 长度未设上限（客户端自用，无跨用户输入），记为 §1b.4 的低危项。
+
+### 1b.3 数据层复审（合并最容易埋雷的地方）
+
+- **迁移版本号冲突**：上游把 IPTC 位置列写成它的 `28`，与我们的排序索引(28)/FTS5(29)/触发器收敛(30) 撞号 → 改判 **31**。`check_and_migrate` 的 `user_version` 断言从 30 同步到 31，迁移用例（18 个）全绿。
+- **迁移 31 幂等**：逐列 `table_has_column` 判断后 `ALTER TABLE`，只在新加列时把 `metadata_pending=0` 置 1 触发回填（"迁移已跑完但版本没落盘"的重复执行不会重复回填，有专门用例 `iptc_location_migration_schedules_metadata_backfill` 锁住）。
+- **FTS5 索引扩到 12 列**：这是合并里的**语义陷阱**。上游把位置字段塞进 `LIKE` 兜底；我们的搜索在 ≥3 字符时**只走 FTS**，若索引不扩列，搜"Kyoto"会静默无结果，而 1–2 字符反而能搜到。处理：`SEARCH_INDEX_COLUMNS` 单一来源 + `rebuild_search_index`，迁移 31 在加列后重建索引与三个触发器。
+- **列号对齐**：`build_base_query` 被上游重新加回 `t_sqlite.rs`（我们已拆到 `t_sqlite_query.rs`），保留拆分版并在尾部追加 5 列，`from_row` 的 66–70 与 `companion_size=64`/`live_photo_video_name=65` 一起对齐；重复实现已删除。
+- **类型宽度**：`EmbeddedText` 由 5 扩到 10（`t_xmp_queue.rs`），XMP 后台队列透传位置字段，`import_scanned_xmp` 的 10 元组解构一致。
+
+### 1b.4 合并暴露的四类问题（均已修）
+
+| # | 问题 | 证据 | 处置 |
+|---|---|---|---|
+| S1 | 新测试文件 `viewFocus.test.mjs` **没进 `test:all`**，N2（"每个测试文件都要进门禁"）被合并复发 | `package.json` 只有单独的 `test:views` 脚本 | 加进 `test:all`：59 → **60 个文件 / 554 用例**，覆盖率回到 61/65 + 3 个组件用例（仅 `tagFilter.browser` 需 Playwright） |
+| S2 | 上游 `captureMetadata.test.mjs` 仍断言 #643 之前的 `file-info-grid`（组件已删该 class），上游自身为红 | `EditCaptureMetadataDialog.vue` 与上游 `67abd86a` 逐字节相同 | 断言改为"经纬度输入在 MapView 之前、Clear 在 Cancel 之前"，保留原意不锁死旧 DOM |
+| S3 | 仓库级 `core.autocrlf` 曾为 true：`git am` 把工作区写成 CRLF 而 blob 是 LF，**3 个按 `\n}\n` 切源码的测试直接红** | `tests/cullingPersistence.test.mjs` 的 `indexOf('\n}\n')` | 仓库级 `core.autocrlf=false` + 工作区 619 个文件归一回 LF（blob 0 差异） |
+| S4 | 上游 dedup 代码带 2 处 `-D warnings` 报点（`needless_borrow` ×2、`field_reassign_with_default`） | `cargo clippy --all-targets -- -D warnings` | 合并内修掉（`038269b2`），门禁回到 0 |
+
+### 1b.5 残余风险（未修，按严重度）
+
+1. **中**：迁移 31 会让**已升级的老库**重建一次 FTS5 索引（406k 行库按迁移 29 的实测是一次性重建成本），升级首启会慢一拍；只影响一次，不做增量优化。
+2. **低**：上游 `dedup` 新增"忽略 JPEG 元数据"判定分支（`b655ca6b`），默认关闭，但一旦开启会让"仅元数据不同"的图片进同一组 —— 语义变更已由上游 30 个文件的自带测试覆盖，未额外加我们的回归。
+3. **低**：`search_geo_locations` 的 `query` 未限长（见 §1b.2）。
 
 ---
 
@@ -403,7 +449,7 @@ cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clipp
 cd src-vite
 pnpm run typecheck
 pnpm run test:component
-pnpm run test:all        # 59 个文件 / 540 用例（CI 门禁）
+pnpm run test:all        # 60 个文件 / 554 用例（CI 门禁）
 pnpm run test:locales    # 语言包键集合棘轮（CI 门禁）
 pnpm audit --prod
 pnpm outdated
@@ -424,7 +470,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 **总判定：可发布（0 阻断项）。** 四轮审计的 Critical/High 全部闭环，测试 490/0，默认 lint 0，双端漏洞只剩一条上游公告，破坏性操作的路径校验与 panic 隔离都已落地。
 
-本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（59 文件 / 537 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。
+本轮把「CI 绿」变成可信信号：作业级 `continue-on-error` 已删除，`pnpm run test:all`（合并后 60 文件 / 554 用例）与 `pnpm run test:locales` 已作为阻断步骤接入，前端中文语言包补齐到与英文键集合一致。修复轮 `7472030d`→`030efa20` 再把 §5 剩余 7 项做掉：CSP、能力面收窄、asset scope、上游通道提示、`PROJECT_STATUS` 去重、工具链钉死（顺带修掉 pnpm 9 装不上 workspace 的隐藏故障）、模型下载不再静默。上游同步轮（`f6875ce0..781dfe31`）再按 §1b 复审一遍新增面：门禁因新测试文件漏接而复发的 N2、上游过期的布局断言、CRLF 引发的假失败全部修掉后才判定可发布。
 
 建议动作（按收益/成本比排序）：
 
@@ -432,7 +478,8 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 |---|---|---|---|
 | ✅ 已完成 | N1 | 删除 `ci-tests.yml` 的作业级 `continue-on-error`，5 个门禁步骤真正阻断 | 1 行 |
 | ✅ 已完成 | N3 | 补齐 `zh-CN`/`zh-TW` 缺的 3 个键，并加「中文必须完整、其余语言不得变差」的棘轮测试 | 小 |
-| ✅ 已完成 | N2 | `test:all` 覆盖 59/61 文件（537 用例）+ `test:locales` 1 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性 | 中 |
+| ✅ 已完成 | N2 | `test:all` 覆盖 61/65 文件（554 用例）+ `test:locales` 1 文件 + `test:component` 3 文件进 CI；13 个遗留文件全部和解（12 个接线，`tagFilter.browser` 需 Playwright 宿主）；顺带修正 `fileMenu.ts` 的 `disabled` 布尔一致性。上游同步把新文件 `viewFocus.test.mjs` 漏在聚合入口外，已在复审中补回（§1b.4 S1） | 中 |
+| ✅ 已完成 | N13 | 上游 11 个提交同步并复审新增面：迁移撞号改判 31、FTS5 扩到 12 列（否则 ≥3 字符搜不到城市/国家）、2 个新 IPC 命令的输入校验确认、`-D warnings` 与门禁回流全部修掉（§1b） | 中 |
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |

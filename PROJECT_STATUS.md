@@ -82,7 +82,7 @@
 - 语言缺口棘轮 `localeKeys` 基线从 ar:74 / 其余:110 / tr:124 收紧到 **全部 37**（`7ede9a4c`）。
 - **本机 git 配置**：`core.autocrlf` 由全局的 `true` 改为仓库级 `false`。autocrlf=true 时 `git am`/`checkout` 会把工作区写成 CRLF，而仓库里存的是 LF，直接让 `cullingPersistence.test.mjs` 这类按 `\n}\n` 切源码的测试红掉（本次合并就踩了）。
 
-合并后门禁：clippy 0、`cargo test` **490/0/11 ignored**、`count_unwraps` 166≤166、typecheck 0、`test:all` **540/0**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。
+合并后门禁：clippy 0、`cargo test` **490/0/11 ignored**、`count_unwraps` 166≤166、typecheck 0、`test:all` **554/0（60 个文件）**、`test:component` 3 文件/8 用例、`test:locales` 2、`build` 通过；`tauri.conf.json`、capabilities、`Cargo.toml` 上游没动，CSP 与能力面收窄原样保留。合并还把上游新文件 `viewFocus.test.mjs` 漏在 `test:all` 外（N2 复发），已补回。
 
 ## 4. 关键实测数字（可复现）
 
