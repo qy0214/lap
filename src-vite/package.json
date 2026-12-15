@@ -3,6 +3,11 @@
   "private": true,
   "version": "0.0.4",
   "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=20",
+    "pnpm": ">=12"
+  },
   "scripts": {
     "dev": "vite --config vite.config.js",
     "dev:clean": "vite --config vite.config.js --force",
@@ -32,10 +37,8 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "2.6.0",
-    "@tauri-apps/plugin-fs": "2.4.5",
     "@tauri-apps/plugin-os": "2.3.2",
     "@tauri-apps/plugin-process": "2.3.1",
-    "@tauri-apps/plugin-shell": "2.3.5",
     "@tauri-apps/plugin-updater": "2.14.1",
     "@tauri-apps/plugin-window-state": "2.4.1",
     "date-fns": "^4.1.0",

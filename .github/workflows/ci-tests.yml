@@ -24,6 +24,10 @@ concurrency:
 jobs:
   test-windows:
     runs-on: windows-2022
+    env:
+      # The pnpm version is pinned by package.json "packageManager"; corepack
+      # downloads exactly that one, so no separate pnpm setup step is needed.
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
 
     steps:
       - name: Checkout repository
@@ -36,10 +40,8 @@ jobs:
         with:
           node-version: 20
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9
+      - name: Enable corepack
+        run: corepack enable
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -65,16 +67,26 @@ jobs:
           vsversion: '2022'
 
       - name: Cache AI models
+        id: model-cache
         uses: actions/cache@v4
         with:
           path: src-tauri/resources/models
           key: ${{ runner.os }}-models-${{ hashFiles('scripts/download_models.ps1') }}
 
+      # The models are public, so HF_TOKEN only raises the rate limit; its absence
+      # is announced instead of being mistaken for "the download is unnecessary".
+      # A failed download stays fatal: the Rust suite then runs without models,
+      # which would be a silent coverage loss.
       - name: Download AI models
+        if: steps.model-cache.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: .\scripts\download_models.ps1
+        run: |
+          if (-not $env:HF_TOKEN) {
+            Write-Host "::warning::HF_TOKEN is not set; downloading the public AI models anonymously (rate limited, may fail). Set the secret to remove this warning."
+          }
+          .\scripts\download_models.ps1
 
       - name: Download FFmpeg sidecars
         shell: pwsh
@@ -100,9 +112,9 @@ jobs:
         run: pnpm run test:component
 
       # One invocation over every test file that is known green, so a file cannot
-      # silently drop out of the suite when only a subset of scripts runs it.
-      # Thirteen files still encode pre-refactor behaviour (see AUDIT_REPORT.md §5
-      # N2) and are intentionally absent from test:all until they are reconciled.
+      # silently drop out of the suite when only a subset of scripts runs it. All
+      # reconciled files are listed in test:all; tests/localeKeys.test.mjs is the
+      # separate key-ratchet suite.
       - name: Frontend unit tests
         working-directory: src-vite
         run: |
