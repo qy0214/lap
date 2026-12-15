@@ -30,7 +30,7 @@
 | 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **490 / 0 / 11 ignored**（32.73 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
 | clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
-| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138） |
+| cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **458**（204+116+138）；CI 数量锁口径 **251**（121+58+72，去重） |
 | 生产 `unwrap/expect/panic!` | 未测 | 未测 | 177 | 166 | **166 ≤ 166**（门禁绿） |
 | RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
 | 前端依赖漏洞 | 未测 | 未测 | 47（31 high） | 0 | **0**（`pnpm audit --prod`） |
@@ -263,13 +263,14 @@ pnpm audit --prod                                            → No known vulner
 - 现状：`package.json` `typecheck = tsc -p tsconfig.json`；`tsconfig.json` 的 `include` 只有 `src/**/*.ts`、`*.d.ts`、`*.tsx`、`*.vue`。
 - 实测规模：`.ts` 45 文件 / 5,921 行（被检查）、`.js` 16 文件 / 3,996 行（**未检查**：`allowJs` 为 true 但 `include` 不含 `*.js`）、`.vue` 87 文件 / 51,743 行（**未检查**：`tsc` 不解析 `.vue`，工程里也没有 `vue-tsc`）。
 - 结论：`strict: true` 实际只作用于 `.ts`，覆盖率 9.6%（5,921 / 61,660 行）；第四轮「F2 已修」的结论应下调为「门禁已建立、覆盖面 9.6%」。上游同步带来 `.ts` +258 行、`.js` +20 行、`.vue` +1,115 行，比例基本不变。
-- 建议：加 `checkJs` + 把 `src/**/*.js` 纳入 `include`，或引入 `vue-tsc` 覆盖 `.vue` 的 `<script>` 块（先出基线再收敛）。
+- 建议：加 `checkJs` + 把 `src/**/*.js` 纳入 `include`，或引入 `vue-tsc` 覆盖 `.vue` 的 `<script>` 块。
+- **已出基线**（临时开 `checkJs` + `include` 加 `src/**/*.js` 一次实跑，配置未落库）：**696 个错误** —— `TS7006` 隐式 `any` 参数 **443**、`TS2307` 缺 `*.svg` 模块声明 **208**（`src/common/icons.js` 的图标 import）、`TS7031` 解构隐式 `any` 13、其余 32。结论：现在直接进门禁会红一片，先补一份 `*.svg` 声明（可消掉约 200 条）+ 按文件 `@ts-nocheck`/`@param` 分批收敛，才有资格谈阻断。
 
 ### R7 ⛔ cast 仍有 458 处（危险三类）
 
-- 现状（pedantic JSON 口径，上游同步后重测）：`cast_possible_truncation` 204、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。
+- 现状（pedantic JSON 口径，上游同步后重测）：`cast_possible_truncation` 204、`cast_sign_loss` 116、`cast_possible_wrap` 138；另有 `cast_lossless` 280、`cast_precision_loss` 247。`--all-targets` 会把同一处报两遍（bin/test），去重后为 **121 / 58 / 72**。
 - 第四轮的 731 → 458，减少来自 F1 三条链路（图像尺寸/人脸坐标/字节计数）的显式 `try_from`/`saturating`；合并带入 +6（`truncation` 198→204，另两类不变）。
-- 未修原因：剩余部分没有可复现的正确性缺陷，逐处论证成本高；当前无 CI 数量锁（建议把 458 写进断言防回退）。
+- **已加 CI 数量锁**：`scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72），默认按 lint+文件+行+消息去重；某类只要比基线多一条就让 `Dangerous cast baseline` 步骤红，只能降不能升。剩余 458 处的逐处收敛仍是 P2。
 
 ### R8 ⛔ pedantic/nursery 4,843 条（风格噪声）
 
@@ -449,6 +450,10 @@ cargo update --dry-run
 # lint 全量（口径：JSON 逐诊断 4,843 条；按 code+文件+行+消息去重后 2,428 条）
 cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery
 
+# cast 数量锁（危险三类不得比 CAST_BASELINE.txt 更高）
+python scripts/count_casts.py clippy.json        # 已有 JSON 时直接喂
+cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery | python scripts/count_casts.py --stdin
+
 # 前端
 cd src-vite
 pnpm run typecheck
@@ -487,7 +492,7 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | P3 | 可选 | 若要跑 `tagFilter.browser`：安装 Playwright 并接入 `test:component` 之外的独立作业 | 小 |
 | ✅ 已完成 | N4/N5/N6 | 加 CSP（并关 `withGlobalTauri`）；删掉未使用的 `fs`/`shell` 插件与权限、`process` 收窄为 `allow-restart`；asset scope 收成 `$APPCACHE/**` + 运行时相册根 | 中 |
 | P2 | R6 | `checkJs` + `src/**/*.js` 入 `include`（或引入 `vue-tsc`），把类型门禁从 9.6% 抬到可用的覆盖 | 中 |
-| P2 | R7 | 把 cast 危险三类 458 写进 CI 数量断言防回退，再按链路逐步收敛 | 中 |
+| P2 | R7 | cast 收敛：**数量锁已加**（`scripts/count_casts.py`，基线 121/58/72，CI 阻断）；剩余 458 处按链路逐步收敛 | 中 |
 | ✅ 已完成 | N7 | 上游通道在通道切换处显式写出「会覆盖实验版」并用警示色显示 | 小 |
 | ✅ 已完成 | N11/N12 | 钉死 `packageManager: pnpm@12.29.0` + `engines`，CI 改 corepack（顺带修掉 pnpm 9 装不上 workspace 的真实故障）；模型下载缓存命中即跳过，缺 token 显式 `::warning::` | 小 |
 | ✅ 已完成 | N9 | 把 `PROJECT_STATUS.md` 的数字改为引用本报告 §1 | 小 |

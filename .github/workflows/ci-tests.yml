@@ -131,6 +131,17 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
+      # Pedantic lints are informational apart from the three dangerous cast
+      # families, which are ratcheted in CAST_BASELINE.txt: the step fails when a
+      # new `as` conversion can truncate, flip a sign or wrap around.
+      - name: Dangerous cast baseline
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo clippy --all-targets --message-format=json -- \
+            -W clippy::pedantic -W clippy::nursery \
+            | python ../scripts/count_casts.py --stdin
+
       # Single-threaded on purpose: several tests mutate process-global database
       # state, so a parallel run reports test-isolation artifacts rather than
       # product regressions. The Windows-specific failures this step used to

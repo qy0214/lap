@@ -63,6 +63,7 @@
 | 更新逻辑前端测试 | `b466063a` | `updateVersion.ts` + 3 个 `node --test` 用例 |
 | FFI 畸形输入回归 | `c416da91` `e83a7359` `c679b9de` | jpeg / heif / libraw 各一组；含真实 JPEG 截断 25/50/75/95% |
 | 生产 `unwrap` 基线门禁 | `e5597489` | 生产代码 177 处（测试模块不计），CI 跑 `count_unwraps.py --check` |
+| cast 危险三类数量锁 | `d26b3d02` 后 | `scripts/count_casts.py` + `CAST_BASELINE.txt`（121/58/72，按 lint+文件+行+消息去重）；新增 truncation/sign/wrap 转换即红 |
 | **CLIP 嵌入移出导入路径**（后台队列） | `cac29f22` | 导入只做遍历+元数据+缩略图；嵌入由 `t_embed_queue` 后台补 |
 | `t_sqlite.rs` 拆分第一步 | `9b4fbe40` | `t_sqlite_paging.rs`（`defer_page_join` 等纯字符串逻辑） |
 
