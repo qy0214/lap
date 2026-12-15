@@ -131,9 +131,9 @@ pnpm audit --prod                                            → No known vulner
 
 ### 1c.2 破坏性操作的守卫：两条闸门，覆盖面已核对
 
-- 目录级：`t_utils::authorize_directory_scope` 5 个调用点（`t_cmds.rs:688/898/918`、`t_utils.rs:1263/1291`），负责"把某个目录纳入相册范围"这一类操作。
-- 文件级：`t_utils::validate_destructive_target`（`t_utils.rs:781`）9 个调用点，覆盖删除（`t_cmds.rs:2123`）、移动/改名（2199–2200、2349–2350）、元数据写回（4064）、相册删除（1090）、批量路径（3563/3566）。
-- 结论：destructive 命令都能追到其中一条闸门，没有"裸删"路径。
+- 目录级：`t_utils::authorize_directory_scope` 5 个调用点，逐个核对到函数：`add_album`（新建相册，`t_cmds.rs:688`）、`select_folder`（选择目录，898/918）、`relink_album`（相册重定位，`t_utils.rs:1263`）、`restore_album_scopes`（启动恢复相册作用域，1291）。
+- 文件级：`t_utils::validate_destructive_target`（`t_utils.rs:781`）9 个调用点，逐个核对到函数：`validate_folder_delete`（文件夹删除，1090）、`rename_file_impl`（改名，2123）、`move_file`（移动，源+目标，2199–2200）、`move_file_outside_library`（跨库移动，2349–2350）、`delete_file_group`（单组删除，3563/3566）、`delete_resolved_files`（多文件删除，4064/4078）。
+- 结论：删除（单组/多文件/文件夹）、改名、移动（库内/跨库）都能追到文件级闸门，没有"裸删/裸移"路径。
 
 ### 1c.3 新发现（3 项，全部低危）：静默失败
 
