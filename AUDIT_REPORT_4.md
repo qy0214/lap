@@ -284,7 +284,7 @@ fs::rename(&staged, &target)
 
 ## 8. 收尾轮：把 §6/§7 剩余项做完（本轮已全部落地）
 
-上一轮留下的 L2、N7、M1、C1、M2、M3、F4 与非阻断项在本轮逐条处理；M6、M8 属结构性工作，本轮明确不并入（原因见 8.8）。
+上一轮留下的 L2、N7、M1、C1、M2、M3、F4 与非阻断项在本轮逐条处理；M6、M8 同属结构性工作，在本轮随后补做（见 8.9）。
 
 ### 8.1 L2 `panic!` 纳入门禁（脚本本身有缺陷，先修脚本）
 
@@ -361,10 +361,25 @@ fs::rename(&staged, &target)
 
 这三组此前不在 CI 的测试步骤里，现已加入（`.github/workflows/ci-tests.yml:99-107`）。
 
-### 8.9 仍然不做、需要排期的两项（明确说明，不静默跳过）
+### 8.9 原"不做"的两项：本轮已落地（M6 第一刀 / M8）
 
-- **M6 `t_sqlite.rs` 拆分**：单文件 13k+ 行、被 30+ 模块引用，属于"改动面大于收益"的结构性重构；已有第一刀 `9b4fbe40`（分页助手拆出）。建议下一步只拆"只读查询"（`build_search_query_parts` / `build_order_clause` / 图集统计），每刀配同一组 476 测试回归，避免一次性大爆炸。
-- **M8 前端组件/E2E**：当前只有 `tsc --noEmit` + 15 个 `node --test` 脚本，没有组件级渲染测试与端到端用例。建议引入 Vitest + `@vue/test-utils` 覆盖 3 个高风险组件（`Content.vue` 空态、`RefreshFileInfoDialog.vue` 批量刷新、`FileInfo.vue` 字段可见性），E2E 再单独评估 Playwright 与打包体积代价。
+**M8 前端组件测试（`e178a581`）**
+
+- 依赖：`vitest 5.1.2` + `@vue/test-utils 2.6.0` + `jsdom 31.3.0`；新增 `src-vite/vitest.config.js`（复用 `@` 别名与 `vite-svg-loader`，因为 `@/common/icons` 把 SVG 当组件导入）与 `tests/components/setup.js`（jsdom 没有布局引擎，补齐 `ResizeObserver` / `IntersectionObserver` / `matchMedia`）。
+- 脚本：`pnpm run test:component`；CI 新增 `Frontend component tests` 步骤并**作为门禁**（`.github/workflows/ci-tests.yml`），与 `continue-on-error` 的旧 `test:*` 步骤区分开。
+- 用例（3 个文件 / 8 个用例，`pnpm run test:component` → 8 passed）：
+  - `RefreshFileInfoDialog.vue`（3）：成功/警告/跳过/失败四类计数互不吞并、逐文件问题列表展示 warning 与 error、`end_file_refresh_batch` 收尾且 `finishRefresh` 收到按选择顺序的 4 条结果；批次启动失败时按 `selectionIds.length` 计失败；库已切换时完全不发请求。
+  - `FileInfo.vue`（3）：`hideEmptyFields=true` 下 `size: 0` 仍显示（`0 KB`）、空字符串字段被隐藏、取消勾选 `file.size` 后该行消失、关闭 `hideEmptyFields` 后空字段重新出现。
+  - `Content.vue`（2）：`libraryEmpty=true` 才渲染 `Welcome`；非空库在首个查询返回前 `content-ready` 必须为 `false`（不出现"空目录"闪烁）。
+- 结论：Vitest 落地成本可控（首轮三条用例共约 400 行），E2E（Playwright）仍不引入——打包与维护代价高于当前收益。
+
+**M6 `t_sqlite.rs` 只读查询第一刀（`8074f893`）**
+
+- 新模块 `src-tauri/src/t_sqlite_query.rs`（1,151 行）：20 个 `impl AFile` 只读查询（`build_search_query_parts`、`build_base_query`、`search_exclusion_condition`、`defer_page_join`；`query_*_groups` 三态；`get_*_file_ids` 三态；`get_*_file_position`；`get_*_count_and_sum`；`get_*_time_line`）与相机/镜头/地点/地图点四个 facet（`ACamera`、`ALens`、`ALocation`、`AGpsMapPoint` + `sort_labeled_counts`）。
+- `t_sqlite.rs`：13,5xx → **12,294 行**；只做搬迁，函数体逐字未改。
+- 搬迁所需的可见性调整：`t_sqlite.rs` 内 18 个共享助手与 `ITEM_SIZE_SQL`、`subtree_like_pattern`、`QueryGroup` 字段改为 `pub(crate)`；四个 facet 结构体通过 `pub use` 再导出，`crate::t_sqlite::ACamera` 等既有路径与 `t_sqlite::AGpsMapPoint` 调用点无需改动。
+- 回归口径与拆分前一致：`cargo clippy --all-targets -- -D warnings` = 0、`cargo test --bin Lap -- --test-threads=1` = 476/0/11、`count_unwraps.py --check` = 166 ≤ 166。
+- 下一步建议（未做）：`get_page` / `query_files` 分页读取、`ATag`/`Person` 装配、`search_similar_images`，每刀仍以同一组 476 测试为门槛；`grep`-based 机械搬迁脚本必须走 UTF-8 显式读写（本轮首次尝试用 `Get-Content`/`Set-Content` 默认编码，导致多字节字符损坏，已用 git 还原后重做）。
 
 ### 8.10 本轮验证
 
@@ -373,6 +388,7 @@ cargo clippy --all-targets -- -D warnings      → 0 警告
 cargo test --bin Lap -- --test-threads=1       → 476 passed / 0 failed / 11 ignored
 python scripts/count_unwraps.py --check        → 166 <= 166
 pnpm run typecheck                             → 0 错误
+pnpm run test:component                        → 3 files / 8 tests passed
 pnpm run build                                 → 成功（新依赖）
 pnpm run test:*（15 个脚本）                    → 全绿
 cargo build --release                          → Lap.exe 79,356,928 B（75.68 MiB）
