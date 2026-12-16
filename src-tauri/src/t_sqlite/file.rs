@@ -331,19 +331,19 @@ impl AFile {
             e_focal_length = Self::get_exif_field(&exif, CaptureField::FocalLength.exif());
             e_iso_speed = Self::get_exif_field(&exif, CaptureField::PhotographicSensitivity.exif());
 
-            // The editor uses little_exif to preserve metadata. Some legacy
-            // JPEGs are accepted by that reader but rejected by kamadak-exif,
-            // which previously made capture settings appear only after an edit
-            // was saved as a new image. Only use the same reader when
-            // kamadak-exif found none of the capture settings, so a record
-            // never combines partial values from two parsers.
+            // Some legacy JPEGs have malformed EXIF structures that
+            // kamadak-exif rejects, which previously made their capture
+            // settings appear only after an edit was saved as a new image.
+            // Fall back to a direct APP1 TIFF scan, but only when kamadak-exif
+            // found none of the capture settings, so a record never combines
+            // partial values from two parsers.
             if t_image::is_jpeg_path(file_path)
                 && e_exposure_time.is_none()
                 && e_f_number.is_none()
                 && e_focal_length.is_none()
                 && e_iso_speed.is_none()
             {
-                let capture_settings = t_image::read_capture_settings_with_little_exif(file_path);
+                let capture_settings = t_image::read_capture_settings_fallback(file_path);
                 e_exposure_time = e_exposure_time.or(capture_settings.exposure_time);
                 e_f_number = e_f_number.or(capture_settings.f_number);
                 e_focal_length = e_focal_length.or(capture_settings.focal_length);

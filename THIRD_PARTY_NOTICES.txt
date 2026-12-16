@@ -158,12 +158,6 @@ Authors: The Rust Project Developers
 Notice [4]: LICENSE-APACHE
 Notice [177]: LICENSE-MIT
 
-little_exif 0.6.23 (Rust; MIT OR Apache-2.0)
-https://github.com/TechnikTobi/little_exif
-Authors: Tobias Prisching
-Notice [196]: LICENSE-APACHE
-Notice [197]: LICENSE-MIT
-
 ndarray 0.16.1 (Rust; MIT OR Apache-2.0)
 https://github.com/rust-ndarray/ndarray
 Authors: Ulrik Sverdrup "bluss", Jim Turner
@@ -787,7 +781,7 @@ profiling-procmacros 1.0.17 (Rust; MIT OR Apache-2.0) | Notice [14]: aclysma--pr
 pxfm 0.1.28 (Rust; BSD-3-Clause OR Apache-2.0) | Notice [215]: LICENSE-APACHE.md | Notice [216]: LICENSE.md | https://github.com/awxkee/pxfm | Authors: Radzivon Bartoshyk
 qoi 0.4.1 (Rust; MIT/Apache-2.0) | Notice [14]: LICENSE-APACHE | Notice [269]: LICENSE-MIT | https://github.com/aldanor/qoi-rust | Authors: Ivan Smirnov <rust@ivan.smirnov.ie>
 quick-error 2.0.1 (Rust; MIT/Apache-2.0) | Notice [22]: LICENSE-APACHE | Notice [270]: LICENSE-MIT | http://github.com/tailhook/quick-error | Authors: Paul Colomiets <paul@colomiets.name>, Colin Kiegel <kiegel@gmx.de>
-quick-xml 0.37.5, 0.38.4 (Rust; MIT) | Notice [271]: LICENSE-MIT.md | https://github.com/tafia/quick-xml
+quick-xml 0.42.0 (Rust; MIT) | Notice [271]: LICENSE-MIT.md | https://github.com/tafia/quick-xml
 rand_chacha 0.3.1 (Rust; MIT OR Apache-2.0) | Notice [122]: LICENSE-APACHE | Notice [123]: LICENSE-MIT | Notice [272]: COPYRIGHT | https://github.com/rust-random/rand | Authors: The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors
 rand_chacha 0.9.0 (Rust; MIT OR Apache-2.0) | Notice [123]: LICENSE-MIT | Notice [272]: COPYRIGHT | Notice [273]: LICENSE-APACHE | https://github.com/rust-random/rand | Authors: The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors
 rand_core 0.6.4, 0.9.5 (Rust; MIT OR Apache-2.0) | Notice [123]: LICENSE-MIT | Notice [272]: COPYRIGHT | Notice [274]: LICENSE-APACHE | https://github.com/rust-random/rand | Authors: The Rand Project Developers, The Rust Project Developers

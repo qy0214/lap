@@ -6,11 +6,11 @@ name: Dependency watch
 # This runs here and not in the local dev environment because `cargo audit`
 # needs the RustSec advisory database, which the local network cannot reach.
 #
-# T18: advisories already tracked in AUDIT_REPORT.md R5 (quick-xml 0.37.5 via
-# little_exif) make `cargo audit` exit non-zero. They are reported separately as
-# "known" and do not open issues by themselves; only unfamiliar advisory IDs or
-# a failed audit snapshot trigger the issue. Refresh KNOWN_ADVISORIES when R5 is
-# upgraded or a new advisory is accepted in the report.
+# T18: accepted advisories can be listed in KNOWN_ADVISORIES so `cargo audit`
+# exiting non-zero does not open issues by itself; they are reported separately
+# as "known". Only unfamiliar advisory IDs or a failed audit snapshot trigger
+# the issue. little_exif/quick-xml 0.37.5 was removed, so the list is empty:
+# any new vulnerability will be reported.
 
 on:
   schedule:
@@ -26,7 +26,7 @@ jobs:
   dependency-watch:
     runs-on: ubuntu-latest
     env:
-      KNOWN_ADVISORIES: '["RUSTSEC-2026-0194","RUSTSEC-2026-0195"]'
+      KNOWN_ADVISORIES: '[]'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,7 +113,7 @@ jobs:
             jq -r '.warnings[]? | "warning: \(.package.name) \(.package.version): \(.advisory.id)"' src-tauri/audit.json 2>/dev/null || true
             echo '```'
             echo
-            echo "Known tracked advisories (not gating; see AUDIT_REPORT.md R5): \`$KNOWN_ADVISORIES\`"
+            echo "Known tracked advisories (not gating): \`$KNOWN_ADVISORIES\`"
             echo
             echo "<details><summary>All advisories in this snapshot (${{ steps.audit.outputs.vulnerabilities }})</summary>"
             echo

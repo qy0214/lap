@@ -83,14 +83,14 @@
 
 | 指标 | 实测值 | 备注 |
 |---|---|---|
-| Rust 源文件 / 物理行 | 66 / 70,641 | 按 `src-tauri/src/**/*.rs` 逐文件换行数统计；最大 `t_sqlite.rs` 12,002 行（L2110 起 `impl AFile`，L7137 起 `impl AThumb`，L8320 `AThumb::delete`） |
-| `cargo test --lib -- --test-threads=1` | **495 passed / 0 failed / 11 ignored**（36.10 s） | 全部通过 |
+| Rust 源文件 / 物理行 | 67 / 72,290 | 按 `src-tauri/src/**/*.rs` 逐文件换行数统计（N3 后）；最大 `t_sqlite.rs` 7,223 行（`impl AFile` 在 `t_sqlite/file.rs`）、`t_utils.rs` 6,541 行、`t_cmds.rs` 6,263 行 |
+| `cargo test --lib -- --test-threads=1` | **511 passed / 0 failed / 11 ignored**（31.37 s） | N3 后全量重跑通过 |
 | `cargo clippy --all-targets -- -D warnings` | **0** | 通过 |
 | 生产 `unwrap/expect/panic!` | **166 ≤ 166** | `python scripts/count_unwraps.py --check` |
 | 危险 cast（trunc/sign/wrap） | **21 / 33 / 44 = 98** | `scripts/count_casts.py`，与 `CAST_BASELINE.txt` 一致 |
 | clippy pedantic+nursery | **2,834 原始 / 1,401 去重** | warning 级；主要 `redundant_pub_crate` 366、`cast_lossless` 280、`cast_precision_loss` 243、`doc_markdown` 229 |
-| `cargo audit --no-fetch` | **2 vulnerabilities + 4 warnings** | 见 F7；`quick-xml 0.37.5` × 2（RUSTSEC-2026-0194/0195），warning：chrono、paste、proc-macro-error、glib 0.18.5（Linux 目标） |
-| 重复 crate 集合 | **333 条，与 `scripts/cargo_tree_duplicates.baseline.txt` 集合一致** | 无新增漂移 |
+| `cargo audit --no-fetch` | **0 vulnerabilities + 4 warnings**（N3 后） | 原 `quick-xml 0.37.5` × 2（RUSTSEC-2026-0194/0195）随 `little_exif` 移除消除；剩余 warning：chrono、paste、proc-macro-error、glib 0.18.5（Linux 目标） |
+| 重复 crate 集合 | **329 条，与 `scripts/cargo_tree_duplicates.baseline.txt` 集合一致**（N3 后由 333 降至 329） | 移除 brotli 8.0.4、little_exif、quick-xml 0.37.5/0.42.0 重复项 |
 | `#[tauri::command]` | 249 | — |
 | `unsafe {` / `unsafe fn` 行匹配 | 66 | 仅作规模参考，未逐项人工复核 |
 | Rust TODO/FIXME/HACK | **0** | — |
@@ -174,9 +174,10 @@
   - `library_dir`（L57-65）把非 ASCII 字母数字都替换为 `_`，理论上有 ID 碰撞风险（当前库 ID 为 UUID 风格，风险低）。
 - **修复方向**：见 §5 S5/S6。
 
-### F7 🟠 依赖安全：`quick-xml 0.37.5` 仍有 2 个高危公告（经由 `little_exif 0.6.23`）
+### F7 ✅ 已关闭：移除 `little_exif`，`quick-xml 0.37.5` 公告消除（原：`quick-xml 0.37.5` 2 个高危公告经由 `little_exif 0.6.23`）
 
-- **证据**：`src-tauri/Cargo.toml:46` 直接依赖 `quick-xml = "0.42.0"`，但 L62 `little_exif = "0.6.23"` 的传递依赖锁定 `quick-xml 0.37.5`，其 `src/xmp.rs:22` 使用 `quick_xml::Reader::from_reader`，最终 Cargo.lock 里并存 `quick-xml 0.37.5` 与 `0.42.0`。`cargo audit --no-fetch`（本机缓存 1,651 条公告）报：
+- **关闭（N3，见 §9.6）**：`little_exif` 已从 `Cargo.toml`/`Cargo.lock` 移除，`Cargo.lock` 仅保留 `quick-xml 0.42.0`；`cargo audit --no-fetch` vulnerabilities=0。元数据读取改用 kamadak-exif（支持 JPEG/WebP/PNG/HEIF/RAW），编辑输出的 JPEG/WebP EXIF 写入由项目内实现，新增 JPEG/WebP 往返测试。
+- **原证据**：`src-tauri/Cargo.toml:46` 直接依赖 `quick-xml = "0.42.0"`，但 L62 `little_exif = "0.6.23"` 的传递依赖锁定 `quick-xml 0.37.5`，其 `src/xmp.rs:22` 使用 `quick_xml::Reader::from_reader`，最终 Cargo.lock 里并存 `quick-xml 0.37.5` 与 `0.42.0`。`cargo audit --no-fetch`（本机缓存 1,651 条公告）报：
   - `RUSTSEC-2026-0194`（high 7.5）duplicate attribute names 二次方时间；`little_exif` 的 `remove_exif_from_xmp` 读 XMP 时可达（PNG 写元数据/复制元数据路径经过它；`t_image.rs:1023-1076` 的 little_exif 路径在 JPEG/WebP 编辑输出中启用，PNG 的 XMP 清洗函数在 little_exif 内部 PNG 写入时调用）；
   - `RUSTSEC-2026-0195`（high 7.5）`NsReader` 无限命名空间分配；little_exif 用的是 `Reader` 不是 `NsReader`，按当前代码路径**不可达**，但同一公告源仍会出现在 audit 输出。
 - **其余 audit warning**：`chrono 0.4.46` unmaintained（RUSTSEC-2026-0543，无修复版本）、`paste 1.0.15` unmaintained、`proc-macro-error 1.0.4` unmaintained、`glib 0.18.5` unsound（RUSTSEC-2024-0429，Linux 目标依赖；本分支只发 Windows，记录跟踪）。
@@ -401,11 +402,11 @@ python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json
 #   truncation 21 / sign_loss 33 / wrap 44 — 全部 = 基线；原始 warning 2,834 / 去重 1,401
 
 cargo audit --no-fetch
-#   2 vulnerabilities (RUSTSEC-2026-0194, RUSTSEC-2026-0195, quick-xml 0.37.5)
-#   4 warnings (chrono, paste, proc-macro-error, glib 0.18.5)
+#   N3 后：0 vulnerabilities；4 warnings (chrono, paste, proc-macro-error, glib 0.18.5)
+#   （N3 前：2 vulnerabilities: RUSTSEC-2026-0194, RUSTSEC-2026-0195, quick-xml 0.37.5）
 
 cargo tree -d --prefix none --format "{p}" --color never
-#   去重后与 scripts/cargo_tree_duplicates.baseline.txt 集合一致（333 条）
+#   去重后与 scripts/cargo_tree_duplicates.baseline.txt 集合一致（N3 后 329 条）
 ```
 
 ```powershell
@@ -460,7 +461,7 @@ con.execute("VACUUM"); con.commit()
 | 步骤 | 对应发现 | 落点 | 结果 |
 |---|---|---|---|
 | S6 | F6 | `t_thumb_store::{store_root,used_bytes}` | 自定义缓存根不可用不再静默回落（返回错误）；`used_bytes` 计入 `-wal/-shm`；新增 `used_bytes` 用例 |
-| S7 | F7 | `t_image::{little_exif_write_destination_supported,copy_metadata_to_output}` + 新增单元测试 | little_exif 写元数据仅允许 JPEG/WebP 目标扩展名，PNG 等目标不会进入其 quick-xml 0.37 XMP 路径；`cargo audit` 仍会报告 quick-xml 公告（little_exif 依赖仍在 lock 中），后续需上游升级或替换 |
+| S7 | F7 | `t_image::{little_exif_write_destination_supported,copy_metadata_to_output}` + 新增单元测试 | little_exif 写元数据仅允许 JPEG/WebP 目标扩展名，PNG 等目标不会进入其 quick-xml 0.37 XMP 路径；`cargo audit` 仍会报告 quick-xml 公告（little_exif 依赖仍在 lock 中），后续需上游升级或替换（已在 N3 移除 little_exif，见 §9.6） |
 | S8 | F8 | `.github/workflows/{pr-build,release,fuzz-nightly}.yml`、`scripts/download_ffmpeg_sidecar.ps1` | pr-build/release 改 corepack（与 pnpm 12.29.0 对齐）；fuzz corpus 改 restore + 内容哈希 save；ffmpeg 下载/复用均校验 SHA-256（x64 两条哈希来自现有已发布资源实测），arm64 未固定哈希时明确拒绝安装；YAML 本地解析通过、现有 x64 文件校验通过 |
 | S9 | F9/F11 测试部分 | `lib.rs` 启动维护、`t_thumb_store` PRAGMA/put/remove 路径、`t_config.rs` 库缓存清理告警改入 `t_log` | 关键后台无界面失败路径进入 `lap.log` |
 
@@ -511,18 +512,18 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | F4 批量删除留 shard 行 | ✅ 关闭 | S5 + `remove_many`，`53a69725` |
 | F5 shard auto_vacuum 顺序错误 | ✅ 关闭 | S4（pragma 顺序、旧 shard 转换、WAL/SHM 计入），`53a69725` |
 | F6 静默回写/根漂移/WAL 统计 | 🟡 主路径修复 | `store_root` 不再回落、`insert` 失败返回错误、`used_bytes` 含 WAL；残余边界见 R2/N1 |
-| F7 quick-xml 0.37.5 公告 | 🟡 已缓解 | `little_exif` 写路径仅允许 JPEG/WebP 目标（S7）；依赖根因未清，见 R1/N3 |
+| F7 quick-xml 0.37.5 公告 | ✅ 关闭 | N3：移除 `little_exif`，改用 kamadak-exif + 项目内 JPEG/WebP EXIF 写入；`cargo audit` vulnerabilities=0；见 §9.6 |
 | F8 CI/发布一致性 | 🟡 本地已改 | pnpm 统一 corepack、ffmpeg SHA-256、fuzz 缓存；远端首跑待验证，见 R3/N4 |
 | F9 可观测性 | 🟡 关键路径已接入 | 启动维护/thumbstore/库缓存清理进 `t_log`；全仓其余 `eprintln` 未批量迁移 |
 | F10 旧碎片缓存无迁移 | ✅ 关闭 | S10 策略 A（启动后台迁入 shard 后删除，孤儿保留），`7af798a8` |
 | F11 结构与测试债 | 🟡 部分关闭 | `impl AFile` 搬出到 `t_sqlite/file.rs`（5,124 行），`t_sqlite.rs` 7,184 行；测试 506；进一步拆分/覆盖见 N5 |
 | F12 其它低优先级 | 🟡 跟踪 | `glib 0.18.5`（Linux 目标）、`chrono/paste/proc-macro-error` unmaintained，仅记录 |
 
-当前基线（`7af798a8`）：Rust 67 文件 / 71,581 物理行；Rust 单测 **506 passed / 0 failed / 11 ignored**；clippy 0；生产 unwrap 166；危险 cast 98（21/33/44）；前端门禁沿用上轮（三套 typecheck 0、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit` 0）。
+当前基线（N3 后）：Rust 67 文件 / 72,290 物理行；Rust 单测 **511 passed / 0 failed / 11 ignored**；clippy 0；生产 unwrap 166；危险 cast 98（21/33/44）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复 crate 329 与基线一致；前端门禁沿用上轮（三套 typecheck 0、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit` 0）。
 
 ### 9.2 本轮修复自身引入/暴露的新问题与残余风险
 
-- **R1 🟠 依赖安全根因未清**：`little_exif 0.6.23 → quick-xml 0.37.5`，`cargo audit --no-fetch` 仍报 RUSTSEC-2026-0194/0195。S7 只限制了 Lap 调用 little_exif 写元数据的目标扩展名（JPEG/WebP），并未移除依赖。需要升级/替换 little_exif，或改为直接写 JPEG/WebP 元数据（`quick-xml 0.42.0` 已在 Cargo.toml）。升级前不要删除 `dependency-watch.yml` 的 `KNOWN_ADVISORIES`。
+- ~~**R1 🟠 依赖安全根因未清**：`little_exif 0.6.23 → quick-xml 0.37.5`，`cargo audit --no-fetch` 仍报 RUSTSEC-2026-0194/0195。S7 只限制了 Lap 调用 little_exif 写元数据的目标扩展名（JPEG/WebP），并未移除依赖。需要升级/替换 little_exif，或改为直接写 JPEG/WebP 元数据（`quick-xml 0.42.0` 已在 Cargo.toml）。升级前不要删除 `dependency-watch.yml` 的 `KNOWN_ADVISORIES`。~~ **✅ 已解决（N3，见 §9.6）**：移除 little_exif 依赖，改由 kamadak-exif + 项目内 JPEG/WebP EXIF 写入完成元数据复制；`cargo audit` vulnerabilities=0，`KNOWN_ADVISORIES` 已清空。
 - **R2 🟠 S10/S6 边界**：
   1. 自定义缓存根不可用时，`t_cache_storage::root()` 返回 Err；`lib.rs` 仍会调用 `migrate_legacy_thumbnail_fragments()`，`legacy_cache_roots()` 会退到默认 app cache 根继续扫描，但每个命中 key 的 `t_thumb_store::put` 都因 `store_root` 返回 Err 而失败并逐文件 `lap_warn` → 可能产生日志风暴与无谓 IO。应在启动维护开始前先检查 `root()` 可用性，不可用则只记一条警告并跳过遗留迁移（以及依赖写入的维护）。
   2. `migrate_legacy_thumbnail_fragments` 在启动维护线程持 `FILE_REFRESH_LIBRARY_LOCK` 独占执行，逐文件 `SELECT thumb_size ... LIMIT 1` + `put()`；大型旧库（十万级碎片）可能长时间占用库锁并延迟扫描/导入。需要按真实旧库规模测量；若超过可接受时长，改为分批/可中断并在每批释放锁，或先建 `HashMap<key,tier>` 批量查询减少逐文件点查。
@@ -562,7 +563,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 2. 测试：向 `thumb-NN.db` 写入随机字节后调用 `put/get`，断言能重建并往返成功；重复 2 次稳定。
 3. 验收：clippy 0、新用例通过、`count_casts`/`unwrap` 基线不变。
 
-#### N3 依赖安全清零（R1）
+#### N3 依赖安全清零（R1）✅ 已完成（见 §9.6）
 
 1. 查询/升级 `little_exif` 到解除 `quick-xml < 0.38` 约束的版本（有网时 `cargo update -p little_exif`，检查 `Cargo.lock` 中 0.37.5 是否消失）；若上游未发布，评估：
    - 将 little_exif 的 XMP 部分替换为项目内 `quick-xml 0.42.0` 实现（或改用仅读 EXIF 的路径 + 现有 kamadak fallback）——只改 JPEG/WebP 元数据复制，补 JPEG/WebP 往返测试；
@@ -593,7 +594,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 - 不新增功能、不改 UI 布局/交互；不引入 AB 开关或双写路径。
 - 不做 macOS/Linux 打包、不签名、不推送远端（除非维护者明确指示）。
 - 不在没有 N0 实测数据的情况下宣称导入吞吐/迁移耗时提升；不重写 FTS/搜索/向量检索；不重写 `athumbs` IPC 结构。
-- N3 未完成前不删除 `dependency-watch.yml` 的已知公告记录。
+- ~~N3 未完成前不删除 `dependency-watch.yml` 的已知公告记录。~~ N3 已完成：`KNOWN_ADVISORIES` 已清空，后续任何新公告都会被依赖巡检报告。
 
 ### 9.5 第九轮执行记录（2026-12-16）
 
@@ -602,9 +603,20 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | N0 | ✅ 部分完成（可本地验证项已做） | ① 备份目录库 VACUUM 实测：1.95 GB → 35.8 MiB（37,593,088 B），`page_count` 476,191 → 9,178，`freelist_count` 466,818 → 0，行数 8,660/8,654 不变；② shard 命中/二次扫描不重生成由新增单测（`needs_refresh=false` + `batch_delete` 清理）锁定；③ 缓存位置迁移/取消回滚由 `t_cache_storage` 新增测试锁定；④ 删除链由 `batch_delete` 与 `delete_unseen_in_album` 测试锁定。**未做**：真实 UI 启动下的 shard 增长/二次扫描日志实测（本机缓存目录无 shard 且不宜扰动真实库），以及真实 15 万张库吞吐复测。 |
 | N1 | ✅ 完成 | ① `lib.rs` 启动维护先检查 `t_cache_storage::root()`，不可用只记一条 `lap_warn` 并跳过两项缩略图迁移（VACUUM 检查仍执行）；② `migrate_legacy_thumbnail_fragments` 改为一次性批量装载 `thumb_key → tier`（`HashMap`），消除逐文件点查；③ 迁移进度每 2,000 个文件写 `lap_info`；④ 单文件 read→put→remove 期间持 `access()` 读锁（`put_inner` 无递归读锁），与缓存位置迁移互斥；⑤ 修正 `t_sqlite.rs` 过期“inline-BLOB fallback”注释；⑥ `t_thumb_store::clear` 删除空 library 目录（`clear_library_under` 原已删除）。 |
 | N2 | ✅ 完成 | `t_thumb_store` 新增 `with_shard_result`/`error_is_corruption`/`message_indicates_corruption`/`rebuild_corrupt_shard`：打开失败或查询返回 `DatabaseCorrupt`/`NotADatabase`/“malformed/corrupt/not a database”时，清空该 shard 的 `.db/-wal/-shm` 并重建重试一次并写 `lap_warn`；`put/get/contains/remove/remove_many` 均接入。新增用例：向 shard 写入假数据后 `put/get/contains` 成功。 |
-| N3 | ⛔ 阻塞（网络已查最新版仍无修复） | 已联网确认 `little_exif` 最新版本仍为 **0.6.23**（`quick-xml ^0.37.5` 依赖未变），无包管理器可升级版本；未做替换 little_exif 的大改（仅 t_image.rs 两处路径，建议单独任务：用项目内 `quick-xml 0.42.0`/kamadak-exif 替代或上游提交 PR）。`KNOWN_ADVISORIES` 保留、S7 扩展名 guard 仍有效。 |
+| N3 | ✅ 完成（第十轮，见 §9.6） | 上游 `little_exif` 仍为 0.6.23 且未解除 `quick-xml ^0.37.5`；因此直接移除该依赖，改用 kamadak-exif（读取/编码 EXIF）与项目内 JPEG APP1 / WebP EXIF chunk 写入；新增 JPEG/WebP 往返与捕获参数回退测试；`cargo audit --no-fetch` vulnerabilities=0；同步清空 `KNOWN_ADVISORIES`、更新重复依赖基线与第三方声明。 |
 | N4 | ⛔ 阻塞（需可推送/有权限环境） | 本地已做 YAML 解析与 ffmpeg 脚本现有文件哈希校验；无法代替远端 `workflow_dispatch`（`dependency-watch`、`fuzz-nightly`、`pr-build`、`release` 首跑）与 `scripts/tests`（需 bash）。待维护者推送后执行并回填结果。 |
 | N5 | ⏭ 延后（可选） | 本轮未继续拆分 `t_sqlite/file.rs`（5,124 行）等；留作独立机械重构批次。 |
 | N6 | ✅ 完成（测试部分） | `t_cache_storage` 新增：`destination_with_thumbstore_counts_as_content`、`cancelling_sharded_thumbstore_migration_rolls_back_both_trees`；`t_sqlite` 集成新增 `delete_unseen_in_album_removes_shard_rows`；S3 已有 thumbstore 迁移计数/复制/清理用例。文档侧明确“单实例运行/迁移前关闭池连接”前提（见上述 N1 锁）。
 
 本轮 N1/N2/N6 后门禁（`cargo test --lib -- --test-threads=1`）：**510 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings` 0；`count_unwraps.py --check` 166 ≤ 166；`count_casts.py` 已复核 **21/33/44（危险 cast 98）**，与 `CAST_BASELINE.txt` 一致。前端未改源码。
+
+### 9.6 第十轮执行记录：解除 little_exif 依赖阻塞（N3/R1/F7，2026-12-16）
+
+| 项 | 结果 |
+|---|---|
+| 依赖树 | `src-tauri/Cargo.toml` 移除 `little_exif = "0.6.23"`；`Cargo.lock` 同步移除 little_exif 及其独有传递依赖（`quick-xml 0.37.5`、brotli 8.0.4 等），仅保留直接依赖 `quick-xml 0.42.0`。`cargo audit --no-fetch`：**0 vulnerabilities**，剩余 4 条 warning 不变（chrono、paste、proc-macro-error、glib 0.18.5，均非公告漏洞）。 |
+| EXIF 读取（捕获参数回退） | `t_image::read_capture_settings_fallback` 替代 `read_capture_settings_with_little_exif`：扫描 JPEG APP1 中的 Exif/TIFF 数据块（支持 II/MM 字节序、递归 ExifIFD 指针 0x8769、循环/越界保护），按原格式提取 0x829a ExposureTime、0x829d FNumber、0x920a FocalLength、0x8827/0x8833 ISO；`t_sqlite/file.rs` 调用点与注释同步更新。 |
+| EXIF 写入（编辑输出） | `copy_metadata_to_output` 统一走 `encode_editable_exif`：kamadak-exif `read_from_container` 读取（JPEG/WebP/PNG/HEIF/TIFF/RAW，失败再尝试 `read_raw`），沿用三遍裁剪逻辑（全部字段 → 去 MakerNote/UserComment → 仅关键摄影/GPS 标签），编码为 TIFF EXIF；`write_output_metadata` 按目标文件头分派：JPEG 写 APP1（`strip_jpeg_exif_segments` 先移除旧 Exif APP1，避免重复段），WebP 写 `EXIF` chunk（简单格式自动补 `VP8X` 并置 EXIF flag，保留 alpha 与既有 flags，更新 RIFF 大小，移除旧 EXIF chunk）。移除了 `little_exif_write_destination_supported`、`sanitize_edit_output_metadata` 及 PNG 目标特判（编辑入口原本只对 JPEG/WebP 调用元数据复制，现按目标内容签名识别格式）。 |
+| 测试 | 新增 `t_image::edit_metadata_tests::{fallback_capture_settings_read_malformed_tolerant_tiff, metadata_copy_round_trips_through_jpeg_and_webp}`：锁定捕获参数解析（含截断 TIFF 不 panic）、JPEG→JPEG 复制、重复复制替换而非叠加 APP1、JPEG→WebP 复制且像素可正常解码、WebP→JPEG 源读取、Orientation 不复制；移除旧的 `little_exif_destination_tests`。 |
+| 同步项 | `.github/workflows/dependency-watch.yml`：`KNOWN_ADVISORIES` 由两条 quick-xml 公告改为 `[]`，注释与 issue 文案同步；`scripts/cargo_tree_duplicates.baseline.txt`：333 → 329（移除 brotli 8.0.4、little_exif 0.6.23、quick-xml 0.37.5/0.42.0 重复项，与 `cargo tree -d` 实测一致）；`THIRD_PARTY_NOTICES.txt`：移除 little_exif 直接依赖条目并更新 quick-xml 版本。 |
+| 门禁 | `cargo test --lib -- --test-threads=1`：**511 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings`：0；`count_unwraps.py --check`：166 ≤ 166；`count_casts.py`：**21/33/44（危险 cast 98）** 与基线一致；`cargo audit --no-fetch`：0 vulnerabilities；前端未改源码，沿用上轮门禁。 |

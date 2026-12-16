@@ -22,7 +22,6 @@ bitflags v2.13.2
 blake3 v1.8.9
 block-buffer v0.10.4
 block-buffer v0.12.2
-brotli v8.0.4
 brotli v9.1.5
 brotli-decompressor v5.0.3
 brotli-decompressor v6.4.2
@@ -125,7 +124,6 @@ keyboard-types v0.8.3
 libloading v0.8.9
 libsqlite3-sys v0.41.0
 libz-sys v1.1.33
-little_exif v0.6.23
 log v0.4.35
 macro_rules_attribute v0.2.3
 markup5ever v0.39.0
@@ -165,8 +163,6 @@ potential_utf v0.1.6
 ppv-lite86 v0.2.21
 profiling v1.0.18
 profiling-procmacros v1.0.18 (proc-macro)
-quick-xml v0.37.5
-quick-xml v0.42.0
 rand v0.10.5
 rand v0.8.8
 rand_chacha v0.3.1

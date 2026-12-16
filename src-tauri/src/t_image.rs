@@ -8,10 +8,6 @@ use arboard::Clipboard;
 use exif::{In, Reader, Tag};
 use fast_image_resize as fir;
 use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, RgbImage};
-use little_exif::exif_tag::ExifTag;
-use little_exif::filetype::FileExtension;
-use little_exif::ifd::ExifTagGroup;
-use little_exif::metadata::Metadata as LittleExifMetadata;
 use once_cell::sync::Lazy;
 
 use rusqlite::Result;
@@ -40,73 +36,285 @@ pub struct CaptureSettings {
     pub iso_speed: Option<String>,
 }
 
-/// Reads the core capture settings with the same EXIF reader used when image
-/// edits preserve metadata. This covers JPEGs that little_exif accepts but
-/// kamadak-exif cannot decode.
-pub fn read_capture_settings_with_little_exif(file_path: &str) -> CaptureSettings {
+/// Fallback EXIF capture-settings reader for JPEGs whose EXIF block is
+/// rejected by kamadak-exif (for example, a malformed IFD chain). It scans the
+/// JPEG APP1 segment directly and extracts only the four capture settings.
+pub fn read_capture_settings_fallback(file_path: &str) -> CaptureSettings {
     if !is_jpeg_path(file_path) {
         return CaptureSettings::default();
     }
-
     panic::catch_unwind(AssertUnwindSafe(|| {
-        let metadata = match LittleExifMetadata::new_from_path(Path::new(file_path)) {
-            Ok(metadata) => metadata,
-            Err(_) => return CaptureSettings::default(),
+        let Some(tiff) = read_jpeg_exif_tiff(file_path) else {
+            return CaptureSettings::default();
         };
-
-        CaptureSettings {
-            exposure_time: metadata
-                .get_tag_by_hex(0x829a, Some(ExifTagGroup::EXIF))
-                .next()
-                .and_then(little_exif_rational_value)
-                .and_then(format_little_exif_shutter_speed),
-            f_number: metadata
-                .get_tag_by_hex(0x829d, Some(ExifTagGroup::EXIF))
-                .next()
-                .and_then(little_exif_rational_value)
-                .map(|value| format!("f/{value}")),
-            focal_length: metadata
-                .get_tag_by_hex(0x920a, Some(ExifTagGroup::EXIF))
-                .next()
-                .and_then(little_exif_rational_value)
-                .map(|value| format!("{value} mm")),
-            iso_speed: metadata
-                .get_tag_by_hex(0x8827, Some(ExifTagGroup::EXIF))
-                .next()
-                .and_then(little_exif_iso_value)
-                .filter(|value| value != "0")
-                .or_else(|| {
-                    metadata
-                        .get_tag_by_hex(0x8833, Some(ExifTagGroup::EXIF))
-                        .next()
-                        .and_then(little_exif_iso_value)
-                        .filter(|value| value != "0")
-                }),
-        }
+        parse_capture_settings_from_tiff(&tiff)
     }))
     .unwrap_or_default()
 }
 
-fn little_exif_rational_value(tag: &ExifTag) -> Option<f64> {
-    let values = match tag {
-        ExifTag::ExposureTime(values) | ExifTag::FNumber(values) | ExifTag::FocalLength(values) => {
-            values
+fn read_jpeg_exif_tiff(file_path: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek};
+
+    if !t_utils::content_readable(file_path) {
+        return None;
+    }
+    let mut file = File::open(file_path).ok()?;
+    let mut header = [0u8; 2];
+    file.read_exact(&mut header).ok()?;
+    if header != [0xFF, 0xD8] {
+        return None;
+    }
+
+    loop {
+        let mut marker = [0u8; 2];
+        if file.read_exact(&mut marker).is_err() {
+            break;
         }
-        _ => return None,
-    };
-    let value = values.first()?;
-    (value.denominator != 0).then(|| value.nominator as f64 / value.denominator as f64)
+        if marker[0] != 0xFF {
+            break;
+        }
+        let mut marker_code = marker[1];
+        while marker_code == 0xFF {
+            let mut next = [0u8; 1];
+            if file.read_exact(&mut next).is_err() {
+                return None;
+            }
+            marker_code = next[0];
+        }
+        if marker_code == 0xD9 || marker_code == 0xDA {
+            break;
+        }
+        if marker_code == 0x01 || (0xD0..=0xD7).contains(&marker_code) {
+            continue;
+        }
+
+        let mut len_bytes = [0u8; 2];
+        if file.read_exact(&mut len_bytes).is_err() {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes(len_bytes));
+        if len < 2 {
+            break;
+        }
+        let segment_len = len - 2;
+
+        if marker_code == 0xE1 {
+            let mut segment = vec![0u8; segment_len];
+            if file.read_exact(&mut segment).is_err() {
+                break;
+            }
+            if let Some(tiff) = segment.strip_prefix(b"Exif\0\0") {
+                if is_tiff_header(tiff) {
+                    return Some(tiff.to_vec());
+                }
+            }
+        } else if file
+            .seek(std::io::SeekFrom::Current(t_utils::sql_i64_usize(segment_len)))
+            .is_err()
+        {
+            break;
+        }
+    }
+
+    // Last resort for malformed JPEG segment chains: look for an Exif header
+    // in the leading bytes, mirroring read_exif_from_bytes_permissive.
+    let mut file = File::open(file_path).ok()?;
+    let mut buffer = vec![0u8; 128 * 1024];
+    let n = file.read(&mut buffer).unwrap_or(0);
+    let data = &buffer[..n];
+    let pos = data.windows(6).position(|window| window == b"Exif\0\0")? + 6;
+    let tiff = data.get(pos..)?;
+    is_tiff_header(tiff).then(|| tiff.to_vec())
 }
 
-fn little_exif_iso_value(tag: &ExifTag) -> Option<String> {
-    match tag {
-        ExifTag::ISO(values) => values.first().map(ToString::to_string),
-        ExifTag::ISOSpeed(values) => values.first().map(ToString::to_string),
-        _ => None,
+fn is_tiff_header(tiff: &[u8]) -> bool {
+    tiff.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || tiff.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+}
+
+#[derive(Default)]
+struct RawCaptureTags {
+    exposure_time: Option<f64>,
+    f_number: Option<f64>,
+    focal_length: Option<f64>,
+    iso_short: Option<u32>,
+    iso_speed: Option<u32>,
+}
+
+struct TiffView<'a> {
+    data: &'a [u8],
+    little_endian: bool,
+}
+
+impl TiffView<'_> {
+    fn u16_at(&self, offset: usize) -> Option<u16> {
+        let bytes = self.data.get(offset..offset.checked_add(2)?)?;
+        let pair = [bytes.first().copied()?, bytes.get(1).copied()?];
+        Some(if self.little_endian {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        })
+    }
+
+    fn u32_at(&self, offset: usize) -> Option<u32> {
+        let bytes = self.data.get(offset..offset.checked_add(4)?)?;
+        let quad = [
+            bytes.first().copied()?,
+            bytes.get(1).copied()?,
+            bytes.get(2).copied()?,
+            bytes.get(3).copied()?,
+        ];
+        Some(if self.little_endian {
+            u32::from_le_bytes(quad)
+        } else {
+            u32::from_be_bytes(quad)
+        })
+    }
+
+    fn i32_at(&self, offset: usize) -> Option<i32> {
+        let bytes = self.data.get(offset..offset.checked_add(4)?)?;
+        let quad = [
+            bytes.first().copied()?,
+            bytes.get(1).copied()?,
+            bytes.get(2).copied()?,
+            bytes.get(3).copied()?,
+        ];
+        Some(if self.little_endian {
+            i32::from_le_bytes(quad)
+        } else {
+            i32::from_be_bytes(quad)
+        })
+    }
+
+    fn rational_at(&self, type_id: u16, value_field: usize) -> Option<f64> {
+        if !matches!(type_id, 5 | 10) {
+            return None;
+        }
+        let offset = usize::try_from(self.u32_at(value_field)?).ok()?;
+        let (numerator, denominator) = if type_id == 10 {
+            (
+                f64::from(self.i32_at(offset)?),
+                f64::from(self.i32_at(offset.checked_add(4)?)?),
+            )
+        } else {
+            (
+                f64::from(self.u32_at(offset)?),
+                f64::from(self.u32_at(offset.checked_add(4)?)?),
+            )
+        };
+        (denominator != 0.0).then(|| numerator / denominator)
+    }
+
+    fn unsigned_at(&self, type_id: u16, value_field: usize) -> Option<u32> {
+        match type_id {
+            1 => self.data.get(value_field).map(|value| u32::from(*value)),
+            3 => self.u16_at(value_field).map(u32::from),
+            4 => self.u32_at(value_field),
+            _ => None,
+        }
+    }
+
+    fn collect_ifd(
+        &self,
+        offset: usize,
+        depth: u8,
+        visited: &mut Vec<usize>,
+        tags: &mut RawCaptureTags,
+    ) {
+        if offset == 0 || depth > 4 || visited.contains(&offset) {
+            return;
+        }
+        visited.push(offset);
+        let Some(count) = self.u16_at(offset) else {
+            return;
+        };
+        let Some(entries_start) = offset.checked_add(2) else {
+            return;
+        };
+        let count = usize::from(count).min(512);
+        for index in 0..count {
+            let Some(entry) = index.checked_mul(12).and_then(|skip| entries_start.checked_add(skip))
+            else {
+                break;
+            };
+            if entry >= self.data.len() || self.data.len() - entry < 12 {
+                break;
+            }
+            let Some(tag) = self.u16_at(entry) else {
+                break;
+            };
+            let Some(type_id) = self.u16_at(entry + 2) else {
+                break;
+            };
+            let value_field = entry + 8;
+            match tag {
+                0x8769 => {
+                    if let Some(sub_ifd) = self.u32_at(value_field).and_then(|value| usize::try_from(value).ok()) {
+                        self.collect_ifd(sub_ifd, depth + 1, visited, tags);
+                    }
+                }
+                0x829A => {
+                    if let Some(value) = self.rational_at(type_id, value_field)
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                    {
+                        tags.exposure_time = Some(value);
+                    }
+                }
+                0x829D => {
+                    if let Some(value) = self.rational_at(type_id, value_field)
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                    {
+                        tags.f_number = Some(value);
+                    }
+                }
+                0x920A => {
+                    if let Some(value) = self.rational_at(type_id, value_field)
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                    {
+                        tags.focal_length = Some(value);
+                    }
+                }
+                0x8827 => tags.iso_short = self.unsigned_at(type_id, value_field),
+                0x8833 => tags.iso_speed = self.unsigned_at(type_id, value_field),
+                _ => {}
+            }
+        }
     }
 }
 
-fn format_little_exif_shutter_speed(value: f64) -> Option<String> {
+fn parse_capture_settings_from_tiff(tiff: &[u8]) -> CaptureSettings {
+    if tiff.len() < 8 {
+        return CaptureSettings::default();
+    }
+    let little_endian = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return CaptureSettings::default(),
+    };
+    let view = TiffView { data: tiff, little_endian };
+    if view.u16_at(2) != Some(42) {
+        return CaptureSettings::default();
+    }
+    let Some(ifd0) = view.u32_at(4).and_then(|value| usize::try_from(value).ok()) else {
+        return CaptureSettings::default();
+    };
+    let mut tags = RawCaptureTags::default();
+    let mut visited = Vec::new();
+    view.collect_ifd(ifd0, 0, &mut visited, &mut tags);
+
+    CaptureSettings {
+        exposure_time: tags.exposure_time.and_then(format_shutter_speed),
+        f_number: tags.f_number.map(|value| format!("f/{value}")),
+        focal_length: tags.focal_length.map(|value| format!("{value} mm")),
+        iso_speed: tags
+            .iso_short
+            .or(tags.iso_speed)
+            .filter(|value| *value != 0)
+            .map(|value| value.to_string()),
+    }
+}
+
+fn format_shutter_speed(value: f64) -> Option<String> {
     if !value.is_finite() || value <= 0.0 {
         return None;
     }
@@ -1018,87 +1226,25 @@ fn cleanup_metadata_backup(path: &Option<PathBuf>) {
     }
 }
 
-/// little_exif parses/writes XMP through its bundled quick-xml 0.37 path when
-/// the destination is a PNG (RUSTSEC-2026-0194). Lap only writes metadata to
-/// JPEG/WebP outputs, so keep that write path off PNG and other formats.
-fn little_exif_write_destination_supported(dest_path: &Path) -> bool {
-    dest_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "jpg" | "jpeg" | "jpe" | "jfif" | "webp"
-            )
-        })
-}
-
 /// Copies metadata from source to destination.
-/// Prefers little_exif for JPEGs and falls back to kamadak-exif for RAW formats.
+/// Uses kamadak-exif for reading and encodes EXIF into JPEG/WebP outputs.
 fn copy_metadata_to_output(source_path: &Path, dest_path: &Path) -> Result<(), String> {
-    let source_path_buf = source_path.to_path_buf();
-
     // Check file type to detect RAW formats
     let file_type =
         crate::t_utils::get_file_type(source_path.to_str().unwrap_or_default()).unwrap_or(0);
     let is_raw = file_type == 3;
 
-    let mut little_exif_worked = false;
-    let mut little_exif_error = String::new();
-
-    if !is_raw && little_exif_write_destination_supported(dest_path) {
-        // Use little_exif for standard formats (JPEG/WebP).
-        // Wrapped in catch_unwind as little_exif can panic on malformed data.
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            LittleExifMetadata::new_from_path(&source_path_buf)
-        }));
-
-        match result {
-            Ok(Ok(mut metadata)) => {
-                sanitize_edit_output_metadata(&mut metadata);
-                if let Err(e) = metadata.write_to_file(dest_path) {
-                    little_exif_error = format!("little_exif write failed: {e}");
-                } else {
-                    little_exif_worked = true;
-                }
-            }
-            Ok(Err(e)) => {
-                little_exif_error = format!("little_exif read failed: {e}");
-            }
-            Err(_) => {
-                little_exif_error = "little_exif panicked".to_string();
-            }
-        }
-    }
-
-    if little_exif_worked {
-        return Ok(());
-    }
-
-    // Fallback: use kamadak-exif which has broader RAW support
-    match copy_metadata_from_raw_to_jpeg(source_path, dest_path) {
-        Ok(()) => Ok(()),
-        Err(raw_error) => {
+    match encode_editable_exif(source_path) {
+        Ok(Some(data)) => write_output_metadata(dest_path, &data),
+        Ok(None) => Ok(()),
+        Err(error) => {
             if is_raw {
-                Err(format!("RAW metadata extraction failed: {raw_error}"))
+                Err(format!("RAW metadata extraction failed: {error}"))
             } else {
-                Err(format!(
-                    "Metadata copy failed. little_exif: {little_exif_error}; kamadak: {raw_error}"
-                ))
+                Err(format!("Metadata copy failed: {error}"))
             }
         }
     }
-}
-
-/// Removes tags that shouldn't be copied to the edited output (like original orientation and dimensions).
-fn sanitize_edit_output_metadata(metadata: &mut LittleExifMetadata) {
-    metadata.remove_tag_by_hex_group(0x0112, ExifTagGroup::GENERIC); // Orientation
-    metadata.remove_tag_by_hex_group(0x0100, ExifTagGroup::GENERIC); // ImageWidth
-    metadata.remove_tag_by_hex_group(0x0101, ExifTagGroup::GENERIC); // ImageLength
-    metadata.remove_tag_by_hex_group(0xA002, ExifTagGroup::EXIF); // PixelXDimension
-    metadata.remove_tag_by_hex_group(0xA003, ExifTagGroup::EXIF); // PixelYDimension
-    metadata.remove_tag_by_hex_group(0x0201, ExifTagGroup::GENERIC); // JPEGInterchangeFormat
-    metadata.remove_tag_by_hex_group(0x0202, ExifTagGroup::GENERIC); // JPEGInterchangeFormatLength
 }
 
 /// Filter for EXIF fields to copy.
@@ -1128,14 +1274,14 @@ fn should_copy_exif_field(field: &exif::Field) -> bool {
     )
 }
 
-/// Extracts EXIF from a (potentially RAW) source and injects it into a JPEG destination.
+/// Extracts EXIF from a (potentially RAW) source and encodes it as a TIFF block.
 /// Includes a three-pass reduction logic to ensure metadata fits within the 64KB JPEG segment limit.
-fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Result<(), String> {
+fn encode_editable_exif(source_path: &Path) -> Result<Option<Vec<u8>>, String> {
     let file = File::open(source_path)
         .map_err(|e| format!("Failed to open source metadata file: {e}"))?;
     let mut reader = BufReader::new(file);
 
-    // Try read_from_container first (handles JPEG/TIFF/RAW-TIFF)
+    // Try read_from_container first (handles JPEG/TIFF/RAW-TIFF/PNG/WebP/HEIF)
     let exif = match Reader::new().read_from_container(&mut reader) {
         Ok(exif) => exif,
         Err(_) => {
@@ -1143,13 +1289,16 @@ fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Resul
             let data = fs::read(source_path).map_err(|e| e.to_string())?;
             match Reader::new().read_raw(data) {
                 Ok(exif) => exif,
-                Err(_) => return Ok(()), // Truly no metadata found or unreadable, skip
+                Err(_) => return Ok(None), // Truly no metadata found or unreadable, skip
             }
         }
     };
 
     // Helper to attempt encoding a set of fields and check if it fits in 64KB
     let encode_and_check = |fields: Vec<&exif::Field>| -> Option<Vec<u8>> {
+        if fields.is_empty() {
+            return None;
+        }
         let mut writer = exif::experimental::Writer::new();
         for field in fields {
             writer.push_field(field);
@@ -1170,6 +1319,9 @@ fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Resul
         .fields()
         .filter(|f| should_copy_exif_field(f))
         .collect();
+    if initial_fields.is_empty() {
+        return Ok(None);
+    }
     let mut exif_data = encode_and_check(initial_fields);
 
     // Pass 2: If too large, strip typically large vendor blocks (MakerNote, UserComment)
@@ -1213,29 +1365,100 @@ fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Resul
         exif_data = encode_and_check(essential_fields);
     }
 
-    if let Some(data) = exif_data {
-        write_jpeg_exif_block(dest_path, &data)
-    } else {
+    if exif_data.is_none() {
         eprintln!("EXIF metadata still too large even after stripping, skipping");
-        Ok(())
     }
+    Ok(exif_data)
+}
+
+/// Dispatches encoded EXIF to the correct container writer based on the
+/// destination file signature.
+fn write_output_metadata(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), String> {
+    let file = File::open(dest_path)
+        .map_err(|e| format!("Failed to open destination image: {e}"))?;
+    let mut reader = BufReader::new(file);
+    let mut header = [0u8; 12];
+    let read = reader
+        .read(&mut header)
+        .map_err(|e| format!("Failed to read destination image: {e}"))?;
+    if read >= 2 && header[0] == 0xFF && header[1] == 0xD8 {
+        return write_jpeg_exif_block(dest_path, exif_tiff_data);
+    }
+    if read == 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return write_webp_exif_block(dest_path, exif_tiff_data);
+    }
+    Err("Unsupported metadata destination format".to_string())
+}
+
+/// Removes existing APP1 Exif segments from a JPEG buffer so the new block does
+/// not leave duplicate EXIF segments behind.
+fn strip_jpeg_exif_segments(file_buffer: &mut Vec<u8>) {
+    if file_buffer.len() < 4 || file_buffer[0] != 0xFF || file_buffer[1] != 0xD8 {
+        return;
+    }
+    let data = file_buffer.as_slice();
+    let mut kept = Vec::with_capacity(data.len());
+    kept.extend_from_slice(&data[..2]);
+    let mut pos = 2usize;
+    while pos + 1 < data.len() {
+        if data[pos] != 0xFF {
+            break;
+        }
+        let marker = data[pos + 1];
+        if marker == 0xFF {
+            pos += 1;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            kept.extend_from_slice(&data[pos..pos + 2]);
+            pos += 2;
+            continue;
+        }
+        if pos + 4 > data.len() {
+            break;
+        }
+        let segment_len = usize::from(u16::from_be_bytes([data[pos + 2], data[pos + 3]]));
+        if segment_len < 2 {
+            break;
+        }
+        let Some(segment_end) = pos.checked_add(2).and_then(|start| start.checked_add(segment_len))
+        else {
+            break;
+        };
+        if segment_end > data.len() {
+            break;
+        }
+        let is_exif = marker == 0xE1
+            && data
+                .get(pos + 4..segment_end)
+                .is_some_and(|payload| payload.starts_with(b"Exif\0\0"));
+        if !is_exif {
+            kept.extend_from_slice(&data[pos..segment_end]);
+        }
+        pos = segment_end;
+    }
+    if pos < data.len() {
+        kept.extend_from_slice(&data[pos..]);
+    }
+    *file_buffer = kept;
 }
 
 /// Manually injects a TIFF-formatted EXIF block into a JPEG file's APP1 segment.
-/// This is used when high-level libraries (like little_exif) fail or are not applicable.
 fn write_jpeg_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), String> {
     let mut file_buffer =
         fs::read(dest_path).map_err(|e| format!("Failed to read destination JPEG: {e}"))?;
 
-    // Clear existing metadata using little_exif if possible
-    let _ = LittleExifMetadata::clear_metadata(&mut file_buffer, FileExtension::JPEG);
-
     if file_buffer.len() < 2 || file_buffer[0] != 0xFF || file_buffer[1] != 0xD8 {
         return Err("Destination file is not a valid JPEG".to_string());
     }
+    strip_jpeg_exif_segments(&mut file_buffer);
 
     // Prepare APP1 segment: FF E1 + Length + "Exif\0\0" + TIFF data
-    let app1_length = u16::try_from(2 + 6 + exif_tiff_data.len()).unwrap_or(u16::MAX);
+    let app1_length = u16::try_from(2 + 6 + exif_tiff_data.len())
+        .map_err(|_| "EXIF block exceeds JPEG APP1 size limit".to_string())?;
     let mut app1_segment = Vec::with_capacity(2 + 2 + 6 + exif_tiff_data.len());
     app1_segment.extend_from_slice(&[0xFF, 0xE1]);
     app1_segment.extend_from_slice(&app1_length.to_be_bytes());
@@ -1249,6 +1472,152 @@ fn write_jpeg_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), 
     output.extend_from_slice(&file_buffer[2..]);
 
     fs::write(dest_path, output).map_err(|e| format!("Failed to write destination JPEG: {e}"))
+}
+
+type WebpChunk<'a> = ([u8; 4], &'a [u8]);
+
+fn parse_webp_chunks(data: &[u8]) -> Result<Vec<WebpChunk<'_>>, String> {
+    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WEBP" {
+        return Err("Destination file is not a valid WebP".to_string());
+    }
+    let mut chunks = Vec::new();
+    let mut pos = 12usize;
+    while pos + 8 <= data.len() {
+        let fourcc = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
+        let size = usize::try_from(u32::from_le_bytes([
+            data[pos + 4],
+            data[pos + 5],
+            data[pos + 6],
+            data[pos + 7],
+        ]))
+        .map_err(|_| "Invalid WebP chunk size".to_string())?;
+        let start = pos + 8;
+        let end = start
+            .checked_add(size)
+            .filter(|end| *end <= data.len())
+            .ok_or_else(|| "Truncated WebP chunk".to_string())?;
+        chunks.push((fourcc, &data[start..end]));
+        let mut next = end;
+        if next < data.len() && (size & 1) == 1 {
+            next += 1;
+        }
+        pos = next;
+    }
+    if chunks.is_empty() {
+        return Err("WebP file has no chunks".to_string());
+    }
+    Ok(chunks)
+}
+
+fn parse_vp8_dimensions(payload: &[u8]) -> Result<(u32, u32), String> {
+    if payload.len() < 10 || payload[3..6] != [0x9D, 0x01, 0x2A] {
+        return Err("Invalid VP8 frame header".to_string());
+    }
+    let width = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF);
+    let height = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF);
+    if width == 0 || height == 0 {
+        return Err("Invalid VP8 dimensions".to_string());
+    }
+    Ok((width, height))
+}
+
+fn parse_vp8l_dimensions(payload: &[u8]) -> Result<(u32, u32, bool), String> {
+    if payload.len() < 5 || payload[0] != 0x2F {
+        return Err("Invalid VP8L header".to_string());
+    }
+    let info = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
+    let width = (info & 0x3FFF) + 1;
+    let height = ((info >> 14) & 0x3FFF) + 1;
+    let has_alpha = (info >> 28) & 1 != 0;
+    Ok((width, height, has_alpha))
+}
+
+fn write_riff_chunk(
+    output: &mut Vec<u8>,
+    fourcc: &[u8; 4],
+    payload: &[u8],
+) -> Result<(), String> {
+    let size = u32::try_from(payload.len()).map_err(|_| "WebP chunk too large".to_string())?;
+    output.extend_from_slice(fourcc);
+    output.extend_from_slice(&size.to_le_bytes());
+    output.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        output.push(0);
+    }
+    Ok(())
+}
+
+/// Injects a TIFF-formatted EXIF block into a WebP `EXIF` chunk, converting a
+/// simple WebP into the extended format with a VP8X header when needed.
+fn write_webp_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), String> {
+    let data = fs::read(dest_path).map_err(|e| format!("Failed to read destination WebP: {e}"))?;
+    let chunks = parse_webp_chunks(&data)?;
+
+    let existing_vp8x = chunks
+        .iter()
+        .find(|(fourcc, _)| *fourcc == *b"VP8X")
+        .map(|(_, payload)| *payload);
+    let (width, height, mut flags) = if let Some(payload) = existing_vp8x {
+        if payload.len() < 10 {
+            return Err("Invalid WebP VP8X chunk".to_string());
+        }
+        let width = 1 + u32::from_le_bytes([payload[4], payload[5], payload[6], 0]);
+        let height = 1 + u32::from_le_bytes([payload[7], payload[8], payload[9], 0]);
+        (width, height, payload[0])
+    } else {
+        let (fourcc, payload) = chunks
+            .iter()
+            .find(|(fourcc, _)| *fourcc == *b"VP8 " || *fourcc == *b"VP8L")
+            .ok_or_else(|| "WebP file has no image chunk".to_string())?;
+        if *fourcc == *b"VP8 " {
+            let (width, height) = parse_vp8_dimensions(payload)?;
+            (width, height, 0)
+        } else {
+            let (width, height, has_alpha) = parse_vp8l_dimensions(payload)?;
+            (width, height, if has_alpha { 0x10 } else { 0 })
+        }
+    };
+    flags |= 0x08; // EXIF flag
+
+    let mut output = Vec::with_capacity(data.len() + exif_tiff_data.len() + 32);
+    output.extend_from_slice(b"RIFF");
+    output.extend_from_slice(&[0u8; 4]);
+    output.extend_from_slice(b"WEBP");
+
+    if existing_vp8x.is_none() {
+        let mut vp8x = vec![0u8; 10];
+        vp8x[0] = flags;
+        let width_m1 = width
+            .checked_sub(1)
+            .map(|value| value & 0x00FF_FFFF)
+            .ok_or_else(|| "Invalid WebP width".to_string())?;
+        let height_m1 = height
+            .checked_sub(1)
+            .map(|value| value & 0x00FF_FFFF)
+            .ok_or_else(|| "Invalid WebP height".to_string())?;
+        vp8x[4..7].copy_from_slice(&width_m1.to_le_bytes()[..3]);
+        vp8x[7..10].copy_from_slice(&height_m1.to_le_bytes()[..3]);
+        write_riff_chunk(&mut output, b"VP8X", &vp8x)?;
+    }
+
+    for (fourcc, payload) in chunks.iter() {
+        if *fourcc == *b"EXIF" {
+            continue;
+        }
+        if *fourcc == *b"VP8X" {
+            let mut updated = payload.to_vec();
+            updated[0] = flags;
+            write_riff_chunk(&mut output, b"VP8X", &updated)?;
+        } else {
+            write_riff_chunk(&mut output, fourcc, payload)?;
+        }
+    }
+    write_riff_chunk(&mut output, b"EXIF", exif_tiff_data)?;
+
+    let riff_size = u32::try_from(output.len() - 8)
+        .map_err(|_| "WebP file too large for RIFF header".to_string())?;
+    output[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    fs::write(dest_path, output).map_err(|e| format!("Failed to write destination WebP: {e}"))
 }
 
 /// copy an image to clipboard
@@ -2307,14 +2676,136 @@ mod offline_preview_tests {
 }
 
 #[cfg(test)]
-mod little_exif_destination_tests {
+mod edit_metadata_tests {
     use super::*;
 
+    fn encode_test_exif_tiff() -> Vec<u8> {
+        let make = exif::Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"LapCam\0".to_vec()]),
+        };
+        let model = exif::Field {
+            tag: Tag::Model,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"Test1\0".to_vec()]),
+        };
+        let orientation = exif::Field {
+            tag: Tag::Orientation,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Short(vec![6]),
+        };
+        let exposure = exif::Field {
+            tag: Tag::ExposureTime,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Rational(vec![exif::Rational { num: 1, denom: 250 }]),
+        };
+        let f_number = exif::Field {
+            tag: Tag::FNumber,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Rational(vec![exif::Rational { num: 28, denom: 10 }]),
+        };
+        let focal_length = exif::Field {
+            tag: Tag::FocalLength,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Rational(vec![exif::Rational { num: 50, denom: 1 }]),
+        };
+        let iso = exif::Field {
+            tag: Tag::PhotographicSensitivity,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Short(vec![400]),
+        };
+        let mut writer = exif::experimental::Writer::new();
+        for field in [&make, &model, &orientation, &exposure, &f_number, &focal_length, &iso] {
+            writer.push_field(field);
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        writer.write(&mut cursor, true).unwrap();
+        cursor.into_inner()
+    }
+
+    fn exif_text(exif: &exif::Exif, tag: Tag) -> Option<String> {
+        match &exif.get_field(tag, In::PRIMARY)?.value {
+            exif::Value::Ascii(values) => values
+                .first()
+                .map(|value| String::from_utf8_lossy(value).trim_end_matches('\0').to_string()),
+            _ => None,
+        }
+    }
+
+    fn read_exif_file(path: &Path) -> exif::Exif {
+        let file = File::open(path).unwrap();
+        let mut reader = BufReader::new(file);
+        Reader::new().read_from_container(&mut reader).unwrap()
+    }
+
+    fn save_base(path: &Path, format: ImageFormat) {
+        let pixels = image::RgbImage::from_pixel(8, 6, image::Rgb([60, 120, 180]));
+        pixels.save_with_format(path, format).unwrap();
+    }
+
     #[test]
-    fn little_exif_write_path_rejects_png_destinations() {
-        assert!(little_exif_write_destination_supported(Path::new("out.jpg")));
-        assert!(little_exif_write_destination_supported(Path::new("out.WEBP")));
-        assert!(!little_exif_write_destination_supported(Path::new("out.png")));
-        assert!(!little_exif_write_destination_supported(Path::new("out")));
+    fn fallback_capture_settings_read_malformed_tolerant_tiff() {
+        let dir = std::env::temp_dir().join(format!("lap-capture-fallback-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("sample.jpg");
+        save_base(&source, ImageFormat::Jpeg);
+        write_jpeg_exif_block(&source, &encode_test_exif_tiff()).unwrap();
+
+        let settings = read_capture_settings_fallback(source.to_str().unwrap());
+        assert_eq!(settings.exposure_time.as_deref(), Some("1/250 s"));
+        assert_eq!(settings.f_number.as_deref(), Some("f/2.8"));
+        assert_eq!(settings.focal_length.as_deref(), Some("50 mm"));
+        assert_eq!(settings.iso_speed.as_deref(), Some("400"));
+
+        // Truncated/invalid pointers must not panic.
+        let malformed = parse_capture_settings_from_tiff(&[
+            0x49, 0x49, 0x2A, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00,
+        ]);
+        assert!(malformed.exposure_time.is_none());
+        assert!(malformed.f_number.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_copy_round_trips_through_jpeg_and_webp() {
+        let dir = std::env::temp_dir().join(format!("lap-edit-metadata-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source_jpg = dir.join("source.jpg");
+        save_base(&source_jpg, ImageFormat::Jpeg);
+        write_jpeg_exif_block(&source_jpg, &encode_test_exif_tiff()).unwrap();
+
+        let dest_jpg = dir.join("out.jpg");
+        save_base(&dest_jpg, ImageFormat::Jpeg);
+        copy_metadata_to_output(&source_jpg, &dest_jpg).unwrap();
+        let jpeg_exif = read_exif_file(&dest_jpg);
+        assert_eq!(exif_text(&jpeg_exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(exif_text(&jpeg_exif, Tag::Model).as_deref(), Some("Test1"));
+        assert!(jpeg_exif.get_field(Tag::Orientation, In::PRIMARY).is_none());
+
+        // Copying twice must replace the existing APP1 Exif block instead of
+        // stacking a duplicate segment.
+        copy_metadata_to_output(&source_jpg, &dest_jpg).unwrap();
+        let jpeg_exif = read_exif_file(&dest_jpg);
+        assert_eq!(exif_text(&jpeg_exif, Tag::Make).as_deref(), Some("LapCam"));
+
+        let dest_webp = dir.join("out.webp");
+        save_base(&dest_webp, ImageFormat::WebP);
+        copy_metadata_to_output(&source_jpg, &dest_webp).unwrap();
+        let decoded = image::open(&dest_webp).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (8, 6));
+        let webp_exif = read_exif_file(&dest_webp);
+        assert_eq!(exif_text(&webp_exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(exif_text(&webp_exif, Tag::Model).as_deref(), Some("Test1"));
+        assert!(webp_exif.get_field(Tag::Orientation, In::PRIMARY).is_none());
+
+        // WebP as source must also be readable when saving edits as JPEG.
+        let from_webp_jpg = dir.join("from-webp.jpg");
+        save_base(&from_webp_jpg, ImageFormat::Jpeg);
+        copy_metadata_to_output(&dest_webp, &from_webp_jpg).unwrap();
+        let from_webp_exif = read_exif_file(&from_webp_jpg);
+        assert_eq!(exif_text(&from_webp_exif, Tag::Make).as_deref(), Some("LapCam"));
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }
