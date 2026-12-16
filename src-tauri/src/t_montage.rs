@@ -64,10 +64,10 @@ pub struct MontageParams {
 fn parse_hex_color(color: &str) -> Result<Rgba<u8>, String> {
     let hex = color.trim_start_matches('#');
     if hex.len() != 6 {
-        return Err(format!("Invalid color: {}", color));
+        return Err(format!("Invalid color: {color}"));
     }
     let channel = |i: usize| {
-        u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("Invalid color: {}", color))
+        u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("Invalid color: {color}"))
     };
     Ok(Rgba([channel(0)?, channel(2)?, channel(4)?, 255]))
 }
@@ -98,14 +98,14 @@ fn resize_photo(img: DynamicImage, dst_w: u32, dst_h: u32, part: (u32, u32, u32,
     let height = (h as f64 * scale_y).min(src_h as f64 - top);
 
     let src_image = fir::images::Image::from_vec_u8(src.width(), src.height(), src.into_raw(), fir::PixelType::U8x4)
-        .map_err(|e| format!("Failed to prepare montage image for resize: {}", e))?;
+        .map_err(|e| format!("Failed to prepare montage image for resize: {e}"))?;
     let mut dst_image = fir::images::Image::new(w, h, fir::PixelType::U8x4);
     let options = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3))
         .crop(left, top, width, height);
     fir::Resizer::new()
         .resize(&src_image, &mut dst_image, &options)
-        .map_err(|e| format!("Failed to resize montage image: {}", e))?;
+        .map_err(|e| format!("Failed to resize montage image: {e}"))?;
     RgbaImage::from_raw(w, h, dst_image.into_vec())
         .ok_or_else(|| "Failed to build resized montage image".to_string())
 }
@@ -327,7 +327,7 @@ pub async fn render_montage(params: MontageParams) -> Result<Option<String>, Str
             Ok::<RgbaImage, String>(canvas)
         })
         .await
-        .map_err(|e| format!("Failed to join montage task: {}", e))??;
+        .map_err(|e| format!("Failed to join montage task: {e}"))??;
     }
 
     if params.for_print {
@@ -340,7 +340,7 @@ pub async fn render_montage(params: MontageParams) -> Result<Option<String>, Str
     let quality = params.quality.unwrap_or(80);
     tauri::async_runtime::spawn_blocking(move || write_montage(canvas, &dest, &params.output_format, quality).map(|_| None))
         .await
-        .map_err(|e| format!("Failed to join montage task: {}", e))?
+        .map_err(|e| format!("Failed to join montage task: {e}"))?
 }
 
 // Fixture maths stays as written; the production paths above go through the
@@ -462,7 +462,7 @@ mod tests {
             let mut canvas = RgbaImage::from_pixel(1000, 1000, Rgba([255, 255, 255, 255]));
             draw_item(&mut canvas, solid(40, 40, [255, 0, 0, 255]), &item(0.4, 0.4, 0.2, 0.2, 0.0, 0.0), WHITE, shadow).unwrap();
             let beside = canvas.get_pixel(603, 603)[0];
-            assert_eq!(beside < 255, shadow, "pixel beside the photo: {}", beside);
+            assert_eq!(beside < 255, shadow, "pixel beside the photo: {beside}");
             assert_eq!(canvas.get_pixel(100, 100), &WHITE); // far from the photo
             assert_eq!(canvas.get_pixel(500, 500), &Rgba([255, 0, 0, 255])); // the photo stays on top
         }
@@ -495,7 +495,7 @@ mod tests {
                 worst = worst.max(diff(px, other));
             }
         }
-        assert!(worst <= 4, "largest channel difference: {}", worst);
+        assert!(worst <= 4, "largest channel difference: {worst}");
     }
 
     #[test]
@@ -506,7 +506,7 @@ mod tests {
                 let (dst_w, dst_h) = (dst, dst * 2 / 3 + 1);
                 let part = (dst_w / 3, dst_h / 3, dst_w - dst_w / 3, dst_h - dst_h / 3);
                 if let Err(e) = cover_resize(solid(src_w, src_h, [0, 0, 0, 255]), dst_w, dst_h, part) {
-                    panic!("{}x{} into {}x{}: {}", src_w, src_h, dst_w, dst_h, e);
+                    panic!("{src_w}x{src_h} into {dst_w}x{dst_h}: {e}");
                 }
             }
         }

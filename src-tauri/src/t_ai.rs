@@ -47,8 +47,7 @@ fn ai_intra_threads() -> usize {
         return n.clamp(1, 32);
     }
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     // Embedding runs as a background catch-up queue while the catalog walk
     // and thumbnail pipeline are also active. A wide intra pool here (8+)
     // starves those phases: measured on a 20-thread machine, intra=8 kept
@@ -125,7 +124,7 @@ fn checksum_for_file(content: &str, expected_filename: &str) -> Result<String, S
             return Ok(hash.to_ascii_lowercase());
         }
     }
-    Err(format!("Checksum file is missing {}", expected_filename))
+    Err(format!("Checksum file is missing {expected_filename}"))
 }
 
 struct MultilingualModelInstallGuard;
@@ -172,7 +171,7 @@ fn restore_interrupted_multilingual_model(model_dir: &Path) {
     let Some(model_name) = model_dir.file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let backup_prefix = format!("{}.backup.", model_name);
+    let backup_prefix = format!("{model_name}.backup.");
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
@@ -232,7 +231,7 @@ impl AiEngine {
             .with_intra_threads(ai_intra_threads())
             .map_err(|e| e.to_string())?
             .commit_from_file(path)
-            .map_err(|e| format!("Failed to load {} model from {:?}: {}", model_name, path, e))
+            .map_err(|e| format!("Failed to load {model_name} model from {path:?}: {e}"))
     }
 
     fn resource_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -247,7 +246,7 @@ impl AiEngine {
 
         app.path()
             .resolve("models", tauri::path::BaseDirectory::Resource)
-            .map_err(|e| format!("Failed to resolve resource path: {}", e))
+            .map_err(|e| format!("Failed to resolve resource path: {e}"))
     }
 
     fn multilingual_model_dir(_app: &AppHandle) -> Result<PathBuf, String> {
@@ -271,13 +270,12 @@ impl AiEngine {
 
     pub fn is_multilingual_model_available(app: &AppHandle) -> bool {
         Self::text_model_paths(app, ImageSearchTextModel::Multilingual)
-            .map(|paths| {
+            .is_ok_and(|paths| {
                 if let Some(model_dir) = paths.model.parent() {
                     restore_interrupted_multilingual_model(model_dir);
                 }
                 paths.model.exists() && paths.tokenizer.exists()
             })
-            .unwrap_or(false)
     }
 
     pub fn model_status(&self, app: &AppHandle) -> ImageSearchModelStatus {
@@ -304,8 +302,7 @@ impl AiEngine {
         }
         if !paths.model.exists() || !paths.tokenizer.exists() {
             return Err(format!(
-                "Image search model files are missing for {:?}",
-                model
+                "Image search model files are missing for {model:?}"
             ));
         }
 
@@ -336,8 +333,7 @@ impl AiEngine {
         let vision_dim = self.run_vision_model(Array::zeros((1, 3, 224, 224)))?.len();
         if text_dim != vision_dim {
             return Err(format!(
-                "Image search model is incompatible with the bundled vision model (text dimension {}, vision dimension {}). Please select or download a compatible model.",
-                text_dim, vision_dim
+                "Image search model is incompatible with the bundled vision model (text dimension {text_dim}, vision dimension {vision_dim}). Please select or download a compatible model."
             ));
         }
         Ok(())
@@ -355,7 +351,7 @@ impl AiEngine {
         let tokenizer = self.tokenizer.as_ref().unwrap();
         let encoding = tokenizer
             .encode(text, true)
-            .map_err(|e| format!("Tokenization error: {}", e))?;
+            .map_err(|e| format!("Tokenization error: {e}"))?;
 
         let input_ids = encoding.get_ids();
         let attention_mask = encoding.get_attention_mask();
@@ -393,7 +389,7 @@ impl AiEngine {
                 "input_ids" => input_ids_value,
             ])
         }
-        .map_err(|e| format!("Inference error: {}", e))?;
+        .map_err(|e| format!("Inference error: {e}"))?;
 
         let (embedding, first_token_only) = if let Some(vals) = outputs.get("pooler_output") {
             (vals, false)
@@ -414,19 +410,18 @@ impl AiEngine {
     ) -> Result<Vec<f32>, String> {
         let (shape, embedding_data) = embedding
             .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract tensor: {}", e))?;
+            .map_err(|e| format!("Failed to extract tensor: {e}"))?;
 
         if first_token_only && shape.len() >= 3 {
             let hidden_size = shape
                 .last()
                 .copied()
                 .filter(|dim| *dim > 0)
-                .ok_or_else(|| format!("Invalid text embedding shape: {}", shape))?
+                .ok_or_else(|| format!("Invalid text embedding shape: {shape}"))?
                 as usize;
             if embedding_data.len() < hidden_size {
                 return Err(format!(
-                    "Text embedding data is shorter than shape {}",
-                    shape
+                    "Text embedding data is shorter than shape {shape}"
                 ));
             }
             return Ok(embedding_data[..hidden_size].to_vec());
@@ -451,7 +446,7 @@ impl AiEngine {
         }
 
         let img = image::load_from_memory(image_bytes)
-            .map_err(|e| format!("Failed to load image from memory: {}", e))?;
+            .map_err(|e| format!("Failed to load image from memory: {e}"))?;
         let image_input = self.preprocess_dynamic_image(img)?;
 
         self.run_vision_model(image_input)
@@ -476,7 +471,7 @@ impl AiEngine {
             .run(inputs![
                 "pixel_values" => image_input_value,
             ])
-            .map_err(|e| format!("Inference error: {}", e))?;
+            .map_err(|e| format!("Inference error: {e}"))?;
 
         let embedding = if let Some(vals) = outputs.get("pooler_output") {
             vals
@@ -488,17 +483,16 @@ impl AiEngine {
 
         let (shape, embedding_data) = embedding
             .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract tensor: {}", e))?;
+            .map_err(|e| format!("Failed to extract tensor: {e}"))?;
         let dim = shape.last().copied().unwrap_or(0) as usize;
         if dim == 0 || embedding_data.len() < batch * dim {
             return Err(format!(
-                "Unexpected vision embedding shape {:?} for batch {}",
-                shape, batch
+                "Unexpected vision embedding shape {shape:?} for batch {batch}"
             ));
         }
         Ok(embedding_data[..batch * dim]
             .chunks(dim)
-            .map(|chunk| chunk.to_vec())
+            .map(<[f32]>::to_vec)
             .collect())
     }
 
@@ -543,7 +537,7 @@ impl AiEngine {
         let mut prepared: Vec<Option<Array4<f32>>> = Vec::with_capacity(items.len());
         for bytes in items {
             let prepared_item = image::load_from_memory(bytes)
-                .map_err(|e| format!("Failed to load image from memory: {}", e))
+                .map_err(|e| format!("Failed to load image from memory: {e}"))
                 .and_then(|img| self.preprocess_dynamic_image(img))
                 .ok();
             prepared.push(prepared_item);
@@ -577,7 +571,7 @@ impl AiEngine {
     }
 
     fn preprocess_image(&self, path: &str) -> Result<Array4<f32>, String> {
-        let img = image::open(path).map_err(|e| format!("Failed to open image: {}", e))?;
+        let img = image::open(path).map_err(|e| format!("Failed to open image: {e}"))?;
         self.preprocess_dynamic_image(img)
     }
 
@@ -615,7 +609,7 @@ async fn verify_downloaded_file(
 ) -> Result<(), String> {
     let metadata = tokio::fs::metadata(path)
         .await
-        .map_err(|e| format!("Failed to inspect downloaded model file: {}", e))?;
+        .map_err(|e| format!("Failed to inspect downloaded model file: {e}"))?;
     if let Some(expected_size) = expected_size {
         if metadata.len() != expected_size {
             return Err(format!(
@@ -631,7 +625,7 @@ async fn verify_downloaded_file(
     let hash_path = path.clone();
     let digest = tokio::task::spawn_blocking(move || file_sha256(&hash_path))
         .await
-        .map_err(|e| format!("Failed to verify downloaded model file: {}", e))??;
+        .map_err(|e| format!("Failed to verify downloaded model file: {e}"))??;
     if digest != expected_sha256 {
         return Err(format!(
             "Downloaded {} failed integrity verification",
@@ -725,7 +719,7 @@ async fn clean_multilingual_download_temp_dirs(model_dir: &Path) {
     let Some(model_name) = model_dir.file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let temp_prefix = format!("{}.download", model_name);
+    let temp_prefix = format!("{model_name}.download");
     let Ok(mut entries) = tokio::fs::read_dir(parent).await else {
         return;
     };
@@ -734,8 +728,7 @@ async fn clean_multilingual_download_temp_dirs(model_dir: &Path) {
         let should_remove = entry
             .file_name()
             .to_str()
-            .map(|name| name.starts_with(&format!("{}.", temp_prefix)))
-            .unwrap_or(false);
+            .is_some_and(|name| name.starts_with(&format!("{temp_prefix}.")));
         if should_remove {
             let _ = tokio::fs::remove_dir_all(entry.path()).await;
         }
@@ -763,24 +756,23 @@ async fn open_model_download(
     let filename = path.display();
     let mut request = client.get(url);
     if existing > 0 {
-        request = request.header(RANGE, format!("bytes={}-", existing));
+        request = request.header(RANGE, format!("bytes={existing}-"));
     }
     let response = send_model_request(request, Duration::from_secs(60))
         .await
-        .map_err(|e| format!("Failed to download {}: {}", filename, e))?;
+        .map_err(|e| format!("Failed to download {filename}: {e}"))?;
     if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         // A complete, valid file was already accepted above. This partial is stale.
         tokio::fs::remove_file(&path)
             .await
             .map_err(|e| e.to_string())?;
         return Err(format!(
-            "Resume data for {} is stale; retry to download again",
-            filename
+            "Resume data for {filename} is stale; retry to download again"
         ));
     }
     let response = response
         .error_for_status()
-        .map_err(|e| format!("Failed to download {}: {}", filename, e))?;
+        .map_err(|e| format!("Failed to download {filename}: {e}"))?;
     let append = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
     let content_length = if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
         let range = response
@@ -788,12 +780,12 @@ async fn open_model_download(
             .get(CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("");
-        let prefix = format!("bytes {}-", existing);
+        let prefix = format!("bytes {existing}-");
         if !range.starts_with(&prefix) {
             tokio::fs::remove_file(path)
                 .await
                 .map_err(|e| e.to_string())?;
-            return Err(format!("Invalid resume response for {}", filename));
+            return Err(format!("Invalid resume response for {filename}"));
         }
         range
             .rsplit_once('/')
@@ -841,19 +833,19 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
         .connect_timeout(MULTILINGUAL_MODEL_CONNECT_TIMEOUT)
         .read_timeout(Duration::from_secs(60))
         .build()
-        .map_err(|e| format!("Failed to create download client: {}", e))?;
+        .map_err(|e| format!("Failed to create download client: {e}"))?;
     let expected_total = get_download_total_size(&client, &files).await;
     let checksums = client
         .get(MULTILINGUAL_CHECKSUMS_URL)
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| format!("Failed to download multilingual model checksums: {}", e))?
+        .map_err(|e| format!("Failed to download multilingual model checksums: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Failed to download multilingual model checksums: {}", e))?
+        .map_err(|e| format!("Failed to download multilingual model checksums: {e}"))?
         .text()
         .await
-        .map_err(|e| format!("Failed to read multilingual model checksums: {}", e))?;
+        .map_err(|e| format!("Failed to read multilingual model checksums: {e}"))?;
     let files = files.map(|(url, filename, label)| {
         checksum_for_file(&checksums, filename).map(|checksum| (url, filename, label, checksum))
     });
@@ -878,8 +870,7 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
         let path = temp_dir.join(filename);
         let existing = tokio::fs::metadata(&path)
             .await
-            .map(|m| m.len())
-            .unwrap_or(0);
+            .map_or(0, |m| m.len());
         // A completed file may remain after a crash or a later file's failure.
         if existing > 0
             && verify_downloaded_file(&path, None, expected_sha256)
@@ -897,7 +888,7 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|e| format!("Failed to read {}: {}", filename, e))?
+            .map_err(|e| format!("Failed to read {filename}: {e}"))?
         {
             if chunk.is_empty() {
                 continue;
@@ -932,8 +923,7 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
         drop(file);
         if content_length > 0 && downloaded < content_length {
             return Err(format!(
-                "Download incomplete for {}; retry to resume",
-                filename
+                "Download incomplete for {filename}; retry to resume"
             ));
         }
         verify_downloaded_file(
@@ -968,22 +958,22 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
     let temp_tokenizer_path = temp_dir.join(t_common::AI_TOKENIZER);
     Tokenizer::from_file(&temp_tokenizer_path).map_err(|e| {
         let _ = std::fs::remove_dir_all(&temp_dir);
-        format!("Downloaded tokenizer is invalid: {}", e)
+        format!("Downloaded tokenizer is invalid: {e}")
     })?;
     if let Err(e) = AiEngine::load_session(&temp_text_model_path, "text") {
         let _ = std::fs::remove_dir_all(&temp_dir);
-        return Err(format!("Downloaded text model is invalid: {}", e));
+        return Err(format!("Downloaded text model is invalid: {e}"));
     }
 
     ensure_current_multilingual_download(download_id, &temp_dir)?;
     let _install_guard = MultilingualModelInstallGuard::begin();
-    let backup_dir = model_dir.with_extension(format!("backup.{}", download_id));
+    let backup_dir = model_dir.with_extension(format!("backup.{download_id}"));
     let _ = tokio::fs::remove_dir_all(&backup_dir).await;
     let had_existing_model = model_dir.exists();
     if had_existing_model {
         tokio::fs::rename(&model_dir, &backup_dir)
             .await
-            .map_err(|e| format!("Failed to prepare existing model for replacement: {}", e))?;
+            .map_err(|e| format!("Failed to prepare existing model for replacement: {e}"))?;
     }
     if !is_current_multilingual_download(download_id) {
         if had_existing_model {
@@ -997,23 +987,20 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
             let _ = tokio::fs::rename(&backup_dir, &model_dir).await;
         }
         return Err(format!(
-            "Failed to install downloaded multilingual model: {}",
-            error
+            "Failed to install downloaded multilingual model: {error}"
         ));
     }
     if !is_current_multilingual_download(download_id) {
         if had_existing_model {
             if let Err(error) = tokio::fs::rename(&model_dir, &temp_dir).await {
                 return Err(format!(
-                    "Failed to cancel multilingual model installation: {}",
-                    error
+                    "Failed to cancel multilingual model installation: {error}"
                 ));
             }
             if let Err(error) = tokio::fs::rename(&backup_dir, &model_dir).await {
                 let _ = tokio::fs::rename(&temp_dir, &model_dir).await;
                 return Err(format!(
-                    "Failed to restore previous multilingual model: {}",
-                    error
+                    "Failed to restore previous multilingual model: {error}"
                 ));
             }
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;

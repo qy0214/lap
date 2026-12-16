@@ -24,7 +24,7 @@ impl ScanFailures {
         Self { key, files }
     }
     pub fn count(&self) -> u64 {
-        self.files.lock().map(|files| files.len() as u64).unwrap_or(0)
+        self.files.lock().map_or(0, |files| files.len() as u64)
     }
 }
 impl Drop for ScanFailures {
@@ -35,7 +35,7 @@ impl Drop for ScanFailures {
     }
 }
 pub(super) fn record(conn: &Connection, file: i64) {
-    if counts().lock().map(|counts| counts.is_empty()).unwrap_or(true) { return; }
+    if counts().lock().map_or(true, |counts| counts.is_empty()) { return; }
     let Ok(album) = conn.query_row("SELECT f.album_id FROM afiles a JOIN afolders f ON f.id=a.folder_id WHERE a.id=?1", [file], |r| r.get::<_, i64>(0)) else { return };
     let key = (database(conn), album);
     let files = counts().lock().ok().and_then(|counts| counts.get(&key).cloned());

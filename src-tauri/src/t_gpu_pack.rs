@@ -72,7 +72,7 @@ fn ort_gpu_wheel() -> Option<PackComponent> {
             version: "1.22.0".to_string(),
             url,
             sha256: digest,
-            size: wheel.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            size: wheel.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
         });
     }
     None
@@ -280,7 +280,7 @@ pub fn download_component<F: FnMut(u64, u64)>(
 
     const MAX_ATTEMPTS: usize = 4;
     for attempt in 1..=MAX_ATTEMPTS {
-        let partial_len = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        let partial_len = std::fs::metadata(&partial).map_or(0, |m| m.len());
         let offset = resume_offset(partial_len, component.size);
         if offset == 0 && partial_len > 0 {
             let _ = std::fs::remove_file(&partial);
@@ -343,7 +343,7 @@ pub fn download_component<F: FnMut(u64, u64)>(
             continue;
         }
 
-        let partial_len = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        let partial_len = std::fs::metadata(&partial).map_or(0, |m| m.len());
         if component.size > 0 && partial_len < component.size {
             if attempt == MAX_ATTEMPTS {
                 return Err(format!(
@@ -507,8 +507,7 @@ pub fn install<F: FnMut(&str, u64, u64)>(mut progress: F) -> Result<InstalledPac
         total_bytes: plan.total_bytes,
         installed_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
+            .map_or(0, |d| d.as_secs()),
     };
     if let Ok(text) = serde_json::to_string_pretty(&installed) {
         let _ = std::fs::write(root.join("manifest.json"), text);

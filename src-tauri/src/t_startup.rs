@@ -55,7 +55,7 @@ fn initialize_models<T>(
     let result = load(&mut engine);
     *status.lock().map_err(|e| e.to_string())? = match &result {
         Ok(()) => "ready".into(),
-        Err(error) => format!("failed: {}", error),
+        Err(error) => format!("failed: {error}"),
     };
     result
 }
@@ -101,9 +101,7 @@ pub fn record_startup_stage(app: AppHandle, stage: String) {
 pub fn get_ai_initialization_status(app: AppHandle) -> String {
     app.state::<StartupState>()
         .ai_status
-        .lock()
-        .map(|status| status.clone())
-        .unwrap_or_else(|e| format!("failed: {}", e))
+        .lock().map_or_else(|e| format!("failed: {e}"), |status| status.clone())
 }
 
 #[tauri::command]
@@ -125,7 +123,7 @@ pub fn finish_startup(app: AppHandle, model: i64) {
             model
         };
         if let Err(error) = ensure_ai(&app, Some(model)) {
-            eprintln!("Failed to start AI Engine: {}", error);
+            eprintln!("Failed to start AI Engine: {error}");
             report_ai_dependency_error();
         }
         if let Some(library_id) = library_id {
@@ -171,11 +169,10 @@ fn report_ai_dependency_error() {
             } else {
                 "x64"
             };
-            let url = format!("https://aka.ms/vs/17/release/vc_redist.{}.exe", arch);
+            let url = format!("https://aka.ms/vs/17/release/vc_redist.{arch}.exe");
             let _ = std::process::Command::new("powershell")
                                 .args(["-NoProfile", "-Command", &format!(
-                                    r#"$wsh = New-Object -ComObject Wscript.Shell; $wsh.Popup('Lap requires the Microsoft Visual C++ Redistributable.`n`nA download page will open in your browser.`nPlease install it, then restart Lap.', 0, 'Lap - Missing Dependency', 0x30); Start-Process '{}'"#,
-                                    url
+                                    r#"$wsh = New-Object -ComObject Wscript.Shell; $wsh.Popup('Lap requires the Microsoft Visual C++ Redistributable.`n`nA download page will open in your browser.`nPlease install it, then restart Lap.', 0, 'Lap - Missing Dependency', 0x30); Start-Process '{url}'"#
                                 )])
                                 .stdout(std::process::Stdio::null())
                                 .stderr(std::process::Stdio::null())

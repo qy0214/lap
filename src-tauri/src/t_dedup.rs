@@ -172,7 +172,7 @@ pub fn start_scan(
                 }
             }
             Err(e) => {
-                eprintln!("Dedup scan error: {}", e);
+                eprintln!("Dedup scan error: {e}");
                 final_status.state = "error".to_string();
             }
         }
@@ -297,7 +297,7 @@ fn scan_and_hash_files(
                         Err(e) => {
                             pending_writes.push(HashWrite::Delete(file.id.unwrap()));
                             skipped += 1;
-                            eprintln!("Failed to hash file {}: {}", path, e);
+                            eprintln!("Failed to hash file {path}: {e}");
                         }
                     }
                 }
@@ -2280,12 +2280,11 @@ pub fn delete(request: DedupDeleteRequest) -> Result<DedupDeleteResult, String> 
                  WHERE id NOT IN (SELECT DISTINCT group_id FROM duplicate_group_items)",
                 [],
             ) {
-                failures.push(format!("Failed to clean up empty duplicate groups: {}", e));
+                failures.push(format!("Failed to clean up empty duplicate groups: {e}"));
             }
         }
         Err(e) => failures.push(format!(
-            "Failed to open DB for duplicate group cleanup: {}",
-            e
+            "Failed to open DB for duplicate group cleanup: {e}"
         )),
     }
 

@@ -210,8 +210,7 @@ pub fn decide(requested: &str) -> EpDecision {
     let requested_norm = requested.trim().to_ascii_lowercase();
     let decided_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as u64);
 
     let _forced = EpKind::parse(&requested_norm);
     let plan = plan_for(&requested_norm);

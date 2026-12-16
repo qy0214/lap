@@ -230,7 +230,7 @@ fn get_migrations() -> Vec<Migration> {
 fn migrate_unique_album_files(conn: &Connection) -> Result<(), String> {
     let tx = conn
         .unchecked_transaction()
-        .map_err(|e| format!("Migration 9 (deduplicate album files) failed starting transaction: {}", e))?;
+        .map_err(|e| format!("Migration 9 (deduplicate album files) failed starting transaction: {e}"))?;
 
     tx.execute_batch(
         "
@@ -279,14 +279,14 @@ fn migrate_unique_album_files(conn: &Connection) -> Result<(), String> {
         DROP TABLE duplicate_afile_map;
         ",
     )
-    .map_err(|e| format!("Migration 9 (deduplicate album files) failed: {}", e))?;
+    .map_err(|e| format!("Migration 9 (deduplicate album files) failed: {e}"))?;
 
     tx.commit()
-        .map_err(|e| format!("Migration 9 (deduplicate album files) failed committing transaction: {}", e))
+        .map_err(|e| format!("Migration 9 (deduplicate album files) failed committing transaction: {e}"))
 }
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
-    let pragma = format!("PRAGMA table_info({})", table);
+    let pragma = format!("PRAGMA table_info({table})");
     let mut stmt = conn.prepare(&pragma).map_err(|e| e.to_string())?;
     let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
 
@@ -496,7 +496,7 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
 
-    println!("Current DB version: {}", current_version);
+    println!("Current DB version: {current_version}");
 
     let migrations = get_migrations();
     let mut new_version = current_version;
@@ -619,7 +619,7 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     CREATE INDEX IF NOT EXISTS idx_acollections_files_collection_added
                         ON acollections_files(collection_id, added_at DESC, file_id);",
                 )
-                .map_err(|e| format!("Migration 9 failed creating collections: {}", e))?;
+                .map_err(|e| format!("Migration 9 failed creating collections: {e}"))?;
 
                 // --- deduplicate album files ---
                 migrate_unique_album_files(conn)?;
@@ -627,31 +627,31 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 // --- Live Photo pairing columns ---
                 if !table_has_column(conn, "afiles", "content_identifier")? {
                     conn.execute("ALTER TABLE afiles ADD COLUMN content_identifier TEXT", [])
-                        .map_err(|e| format!("Migration 9 failed adding content_identifier: {}", e))?;
+                        .map_err(|e| format!("Migration 9 failed adding content_identifier: {e}"))?;
                 }
                 if !table_has_column(conn, "afiles", "media_subtype")? {
                     conn.execute("ALTER TABLE afiles ADD COLUMN media_subtype TEXT", [])
-                        .map_err(|e| format!("Migration 9 failed adding media_subtype: {}", e))?;
+                        .map_err(|e| format!("Migration 9 failed adding media_subtype: {e}"))?;
                 }
                 if !table_has_column(conn, "afiles", "live_photo_video_id")? {
                     conn.execute("ALTER TABLE afiles ADD COLUMN live_photo_video_id INTEGER", [])
-                        .map_err(|e| format!("Migration 9 failed adding live_photo_video_id: {}", e))?;
+                        .map_err(|e| format!("Migration 9 failed adding live_photo_video_id: {e}"))?;
                 }
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_afiles_content_identifier ON afiles(content_identifier)",
                     [],
-                ).map_err(|e| format!("Migration 9 failed adding content_identifier index: {}", e))?;
+                ).map_err(|e| format!("Migration 9 failed adding content_identifier index: {e}"))?;
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_afiles_live_photo_video_id ON afiles(live_photo_video_id)",
                     [],
-                ).map_err(|e| format!("Migration 9 failed adding live_photo_video_id index: {}", e))?;
+                ).map_err(|e| format!("Migration 9 failed adding live_photo_video_id index: {e}"))?;
 
                 // --- case-insensitive filename index ---
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_afiles_folder_name_nocase
                      ON afiles(folder_id, name COLLATE NOCASE)",
                     [],
-                ).map_err(|e| format!("Migration 9 failed adding case-insensitive index: {}", e))?;
+                ).map_err(|e| format!("Migration 9 failed adding case-insensitive index: {e}"))?;
 
                 // --- per-folder scan state ---
                 conn.execute_batch(
@@ -665,43 +665,43 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     );
                     CREATE INDEX IF NOT EXISTS idx_folder_scan_state_scanner_version
                         ON folder_scan_state(scanner, version);",
-                ).map_err(|e| format!("Migration 9 failed creating folder scan state: {}", e))?;
+                ).map_err(|e| format!("Migration 9 failed creating folder scan state: {e}"))?;
             } else if migration.version == 11 {
                 if !table_has_column(conn, "afiles", "culling_flag")? {
                     conn.execute(
                         "ALTER TABLE afiles ADD COLUMN culling_flag INTEGER NOT NULL DEFAULT 0",
                         [],
                     )
-                    .map_err(|e| format!("Migration 11 failed adding culling_flag: {}", e))?;
+                    .map_err(|e| format!("Migration 11 failed adding culling_flag: {e}"))?;
                 }
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_afiles_culling_flag ON afiles(culling_flag)",
                     [],
                 )
-                .map_err(|e| format!("Migration 11 failed adding culling_flag index: {}", e))?;
+                .map_err(|e| format!("Migration 11 failed adding culling_flag index: {e}"))?;
             } else if migration.version == 12 {
                 if !table_has_column(conn, "afolders", "has_subfolders")? {
                     conn.execute("ALTER TABLE afolders ADD COLUMN has_subfolders INTEGER", [])
-                        .map_err(|e| format!("Migration 12 failed adding has_subfolders: {}", e))?;
+                        .map_err(|e| format!("Migration 12 failed adding has_subfolders: {e}"))?;
                 }
             } else if migration.version == 13 {
                 if !table_has_column(conn, "afolders", "inode")? {
                     conn.execute("ALTER TABLE afolders ADD COLUMN inode INTEGER", [])
-                        .map_err(|e| format!("Migration 13 failed adding inode: {}", e))?;
+                        .map_err(|e| format!("Migration 13 failed adding inode: {e}"))?;
                 }
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_afolders_album_inode ON afolders(album_id, inode)",
                     [],
                 )
-                .map_err(|e| format!("Migration 13 failed creating inode index: {}", e))?;
+                .map_err(|e| format!("Migration 13 failed creating inode index: {e}"))?;
             } else if migration.version == 14 {
                 for column in ["skipped_count", "skipped_size", "failed_count", "failed_size", "merged_count", "merged_size"] {
                     if !table_has_column(conn, "albums", column)? {
                         conn.execute(
-                            &format!("ALTER TABLE albums ADD COLUMN {} INTEGER NOT NULL DEFAULT 0", column),
+                            &format!("ALTER TABLE albums ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"),
                             [],
                         )
-                        .map_err(|e| format!("Migration 14 failed adding {}: {}", column, e))?;
+                        .map_err(|e| format!("Migration 14 failed adding {column}: {e}"))?;
                     }
                 }
             } else if migration.version == 15 {
@@ -710,7 +710,7 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                         "ALTER TABLE similarity_group_items ADD COLUMN is_keep INTEGER NOT NULL DEFAULT 0",
                         [],
                     )
-                    .map_err(|e| format!("Migration 15 failed adding is_keep: {}", e))?;
+                    .map_err(|e| format!("Migration 15 failed adding is_keep: {e}"))?;
                     conn.execute_batch(
                         "UPDATE similarity_group_items
                          SET is_keep = 1
@@ -721,13 +721,13 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                                AND g.representative_file_id = similarity_group_items.file_id
                          );",
                     )
-                    .map_err(|e| format!("Migration 15 failed initializing keep state: {}", e))?;
+                    .map_err(|e| format!("Migration 15 failed initializing keep state: {e}"))?;
                 }
             } else if migration.version == 16 {
                 if !table_has_column(conn, "afiles", "motion_photo_offset")? {
                     conn.execute("ALTER TABLE afiles ADD COLUMN motion_photo_offset INTEGER", [])
                         .map_err(|e| {
-                            format!("Migration 16 failed adding motion_photo_offset: {}", e)
+                            format!("Migration 16 failed adding motion_photo_offset: {e}")
                         })?;
                 }
             } else if migration.version == 17 {
@@ -872,11 +872,11 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
     }
 
     if new_version > current_version {
-        let update_version_sql = format!("PRAGMA user_version = {};", new_version);
+        let update_version_sql = format!("PRAGMA user_version = {new_version};");
         conn.execute_batch(&update_version_sql)
-            .map_err(|e| format!("Failed to update user_version: {}", e))?;
+            .map_err(|e| format!("Failed to update user_version: {e}"))?;
 
-        println!("Database successfully migrated to version {}", new_version);
+        println!("Database successfully migrated to version {new_version}");
     } else {
         println!("Database is up to date.");
     }

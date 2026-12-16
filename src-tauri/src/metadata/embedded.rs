@@ -1819,12 +1819,11 @@ fn trim_detail_cache() {
             .iter()
             .filter_map(|(_, entry)| entry.try_lock().ok())
             .map(|entry| {
-                entry.embedded.as_ref().map(detail_bytes).unwrap_or(0)
+                entry.embedded.as_ref().map_or(0, detail_bytes)
                     + entry
                         .sidecar
                         .as_ref()
-                        .map(|(_, _, data)| detail_bytes(data))
-                        .unwrap_or(0)
+                        .map_or(0, |(_, _, data)| detail_bytes(data))
             })
             .sum::<usize>();
         let mut index = 0;
@@ -1834,12 +1833,11 @@ fn trim_detail_cache() {
                 let (_, entry) = cache.remove(index).unwrap();
                 if let Ok(entry) = entry.lock() {
                     bytes = bytes.saturating_sub(
-                        entry.embedded.as_ref().map(detail_bytes).unwrap_or(0)
+                        entry.embedded.as_ref().map_or(0, detail_bytes)
                             + entry
                                 .sidecar
                                 .as_ref()
-                                .map(|(_, _, data)| detail_bytes(data))
-                                .unwrap_or(0),
+                                .map_or(0, |(_, _, data)| detail_bytes(data)),
                     );
                 }
             } else {
@@ -2056,7 +2054,7 @@ fn detail_values_for(tags: &[Tag], stored_only: bool) -> Details {
             });
         if let Some(tag) = candidate {
             let values = match &tag.raw_value {
-                Value::List(items) => items.iter().map(|v| v.to_display_string()).collect(),
+                Value::List(items) => items.iter().map(exiftool_rs::Value::to_display_string).collect(),
                 _ => vec![tag.print_value.clone()],
             };
             let values: Vec<_> = values
@@ -2093,7 +2091,7 @@ fn find_fuji_maker_tag<'a>(tags: &'a [Tag], name: &str) -> Option<&'a str> {
 fn normalize_fuji_dr_level(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('%').trim();
     if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
-        format!("DR{}", trimmed)
+        format!("DR{trimmed}")
     } else {
         raw.trim().to_string()
     }
@@ -2152,18 +2150,18 @@ fn format_fuji_dynamic_range(tags: &[Tag]) -> Option<DetailValue> {
     } else if let Some(p) = drp {
         let label = if p.eq_ignore_ascii_case("Auto") {
             match drp_level {
-                Some(level) => format!("D-Range Priority Auto ({})", level),
+                Some(level) => format!("D-Range Priority Auto ({level})"),
                 None => "D-Range Priority Auto".to_string(),
             }
         } else if p.eq_ignore_ascii_case("Fixed") {
             match drp_level {
-                Some(level) => format!("D-Range Priority {}", level),
+                Some(level) => format!("D-Range Priority {level}"),
                 None => "D-Range Priority Fixed".to_string(),
             }
         } else {
             match drp_level {
-                Some(level) => format!("D-Range Priority {} ({})", p, level),
-                None => format!("D-Range Priority {}", p),
+                Some(level) => format!("D-Range Priority {p} ({level})"),
+                None => format!("D-Range Priority {p}"),
             }
         };
         (label, "MakerNotes:DRangePriority")
@@ -2187,7 +2185,7 @@ fn format_fuji_grain_effect(tags: &[Tag]) -> Option<DetailValue> {
             ("Off".to_string(), "MakerNotes:GrainEffectRoughness")
         }
         (Some(r), Some(s)) if !s.eq_ignore_ascii_case("Off") => (
-            format!("{} / {}", r, s),
+            format!("{r} / {s}"),
             "MakerNotes:GrainEffectRoughness",
         ),
         (Some(r), _) => (r.to_string(), "MakerNotes:GrainEffectRoughness"),
@@ -2208,9 +2206,9 @@ fn format_ab_gm_wb_shift(tags: &[Tag], family1: &str) -> Option<DetailValue> {
         .map(|t| t.print_value.trim());
 
     let (formatted, source) = match (ab, gm) {
-        (Some(a), Some(g)) => (format!("AB {}, GM {}", a, g), "MakerNotes:WBShiftAB"),
-        (Some(a), None) => (format!("AB {}", a), "MakerNotes:WBShiftAB"),
-        (None, Some(g)) => (format!("GM {}", g), "MakerNotes:WBShiftGM"),
+        (Some(a), Some(g)) => (format!("AB {a}, GM {g}"), "MakerNotes:WBShiftAB"),
+        (Some(a), None) => (format!("AB {a}"), "MakerNotes:WBShiftAB"),
+        (None, Some(g)) => (format!("GM {g}"), "MakerNotes:WBShiftGM"),
         (None, None) => return None,
     };
 

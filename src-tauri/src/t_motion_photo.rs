@@ -111,7 +111,7 @@ pub fn is_mp4_at_offset(path: &Path, offset: u64) -> bool {
         return false;
     }
     let mut buf = [0u8; 12];
-    if f.read(&mut buf).map(|n| n < 12).unwrap_or(true) {
+    if f.read(&mut buf).map_or(true, |n| n < 12) {
         return false;
     }
     let box_size = u32::from_be_bytes(buf[0..4].try_into().unwrap());

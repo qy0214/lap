@@ -185,8 +185,7 @@ pub(super) fn extract(bytes: &[u8]) -> Vec<Vec<u8>> {
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         let end = bytes
             .get(4..8)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize + 8)
-            .unwrap_or(0);
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize + 8);
         if end <= bytes.len() {
             let mut pos = 12;
             while pos + 8 <= end {

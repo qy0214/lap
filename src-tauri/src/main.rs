@@ -90,23 +90,23 @@ fn attach_bench_console() {}
 /// GUI-subsystem process are not connected to the console, so the text is also
 /// written to `CONOUT$` directly.
 fn bench_println(text: &str) {
-    println!("{}", text);
+    println!("{text}");
     #[cfg(windows)]
     {
         use std::io::Write;
         if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
-            let _ = writeln!(console, "{}", text);
+            let _ = writeln!(console, "{text}");
         }
     }
 }
 
 fn bench_eprintln(text: &str) {
-    eprintln!("{}", text);
+    eprintln!("{text}");
     #[cfg(windows)]
     {
         use std::io::Write;
         if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
-            let _ = writeln!(console, "{}", text);
+            let _ = writeln!(console, "{text}");
         }
     }
 }
@@ -122,20 +122,16 @@ fn install_panic_log() {
     INSTALLED.call_once(|| {
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let path = std::env::var("LOCALAPPDATA")
-                .map(|base| {
+            let path = std::env::var("LOCALAPPDATA").map_or_else(|_| std::path::PathBuf::from("lap-crash.log"), |base| {
                     std::path::Path::new(&base)
                         .join("com.julyx10.lap")
                         .join("crash.log")
-                })
-                .unwrap_or_else(|_| std::path::PathBuf::from("lap-crash.log"));
+                });
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             let location = info
-                .location()
-                .map(|l| format!("{}:{}", l.file(), l.line()))
-                .unwrap_or_else(|| "unknown".to_string());
+                .location().map_or_else(|| "unknown".to_string(), |l| format!("{}:{}", l.file(), l.line()));
             let payload = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -146,8 +142,7 @@ fn install_panic_log() {
                 "=== {} ===\nthread: {:?}\nlocation: {}\nmessage: {}\nbacktrace:\n{}\n\n",
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
+                    .map_or(0, |d| d.as_secs()),
                 std::thread::current().name().unwrap_or("<unnamed>"),
                 location,
                 payload,
@@ -171,7 +166,7 @@ fn install_panic_log() {
 /// process. Prints a JSON line and exits 0 only when a real inference ran.
 fn run_ep_probe_if_requested() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|value| value.as_str()) != Some("ep-probe") {
+    if args.get(1).map(std::string::String::as_str) != Some("ep-probe") {
         return None;
     }
     let mut ep_name = "cpu".to_string();
@@ -243,7 +238,7 @@ async fn main() {
     //   lap prune-missing --album 1 [--apply]
     {
         let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(|a| a.as_str()) == Some("prune-missing") {
+        if args.get(1).map(std::string::String::as_str) == Some("prune-missing") {
             attach_bench_console();
             let mut album_id: i64 = 1;
             let mut apply = false;
@@ -290,7 +285,7 @@ async fn main() {
                     let json = serde_json::to_string_pretty(&report).unwrap_or_default();
                     bench_println(&json);
                     match out {
-                        Some(path) => match std::fs::write(&path, format!("{}\n", json)) {
+                        Some(path) => match std::fs::write(&path, format!("{json}\n")) {
                             Ok(()) => {
                                 bench_eprintln(&format!("Report written to {}", path.display()));
                                 0
@@ -308,7 +303,7 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    bench_eprintln(&format!("Evaluation failed: {}", e));
+                    bench_eprintln(&format!("Evaluation failed: {e}"));
                     1
                 }
             },
@@ -333,7 +328,7 @@ async fn main() {
                     let json = t_face::bench::to_json(&report);
                     bench_println(&json);
                     match out {
-                        Some(path) => match std::fs::write(&path, format!("{}\n", json)) {
+                        Some(path) => match std::fs::write(&path, format!("{json}\n")) {
                             Ok(()) => {
                                 bench_eprintln(&format!("Report written to {}", path.display()));
                                 0
@@ -351,7 +346,7 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    bench_eprintln(&format!("Benchmark failed: {}", e));
+                    bench_eprintln(&format!("Benchmark failed: {e}"));
                     1
                 }
             },
@@ -427,7 +422,7 @@ async fn main() {
             #[cfg(not(target_os = "macos"))]
             if let Some(window) = _app.get_webview_window("main") {
                 if let Err(e) = window.set_decorations(false) {
-                    eprintln!("Failed to disable main window decorations: {}", e);
+                    eprintln!("Failed to disable main window decorations: {e}");
                 }
             }
 
@@ -443,7 +438,7 @@ async fn main() {
                 Ok(()) => t_startup::mark(_app.handle(), "database-ready"),
                 Err(error) => {
                     t_startup::mark(_app.handle(), "database-failed");
-                    eprintln!("Failed to initialize database: {}", error);
+                    eprintln!("Failed to initialize database: {error}");
                 }
             }
 
@@ -503,7 +498,7 @@ async fn main() {
 
             if !t_sqlite::is_database_corrupted() {
                 if let Err(e) = t_utils::restore_album_scopes(_app.handle()) {
-                    eprintln!("Failed to restore asset scopes: {}", e);
+                    eprintln!("Failed to restore asset scopes: {e}");
                 }
             }
             if let Err(error) = t_http::init_original_media_server(_app.handle()) {
@@ -548,7 +543,7 @@ async fn main() {
                     for (_, other_window) in windows {
                         if other_window.label() != "main" {
                             if let Err(err) = other_window.close() {
-                                eprintln!("Failed to close window: {}", err);
+                                eprintln!("Failed to close window: {err}");
                             }
                         }
                     }
@@ -863,7 +858,7 @@ async fn main() {
             });
         }
         Err(err) => {
-            eprintln!("Error while running application: {}", err);
+            eprintln!("Error while running application: {err}");
         }
     }
 }

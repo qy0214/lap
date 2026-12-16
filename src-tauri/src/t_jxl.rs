@@ -23,16 +23,16 @@ pub fn is_jxl_path(file_path: &str) -> bool {
         Path::new(file_path)
             .extension()
             .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase())
+            .map(str::to_ascii_lowercase)
             .as_deref(),
         Some("jxl")
     )
 }
 
 fn open_decoder(file_path: &str) -> Result<JxlDecoder<BufReader<File>>, String> {
-    let file = File::open(file_path).map_err(|e| format!("Failed to open JXL image: {}", e))?;
+    let file = File::open(file_path).map_err(|e| format!("Failed to open JXL image: {e}"))?;
     let reader = BufReader::new(file);
-    JxlDecoder::new(reader).map_err(|e| format!("Failed to initialize JXL decoder: {}", e))
+    JxlDecoder::new(reader).map_err(|e| format!("Failed to initialize JXL decoder: {e}"))
 }
 
 fn get_jxl_orientation(file_path: &str) -> i32 {
@@ -53,14 +53,13 @@ fn get_jxl_orientation(file_path: &str) -> i32 {
             exif.get_field(Tag::Orientation, In::PRIMARY)
                 .and_then(|field| field.value.get_uint(0))
         })
-        .map(|value| value as i32)
-        .unwrap_or(1)
+        .map_or(1, |value| value as i32)
 }
 
 fn decode_jxl_image(file_path: &str) -> Result<DynamicImage, String> {
     let decoder = open_decoder(file_path)?;
     let image = DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("Failed to decode JXL image: {}", e))?;
+        .map_err(|e| format!("Failed to decode JXL image: {e}"))?;
     Ok(apply_orientation(image, get_jxl_orientation(file_path)))
 }
 
@@ -75,9 +74,9 @@ pub fn get_jxl_dimensions(file_path: &str) -> Result<(u32, u32), String> {
 
 pub fn get_jxl_preview_from_bytes(data: &[u8], max_edge: u32) -> Result<Option<Vec<u8>>, String> {
     let decoder = JxlDecoder::new(std::io::Cursor::new(data))
-        .map_err(|e| format!("Failed to initialize embedded JXL decoder: {}", e))?;
+        .map_err(|e| format!("Failed to initialize embedded JXL decoder: {e}"))?;
     let image = DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("Failed to decode embedded JXL preview: {}", e))?;
+        .map_err(|e| format!("Failed to decode embedded JXL preview: {e}"))?;
     crate::t_image::resize_dynamic_image_to_jpeg(image, 1, max_edge).map(Some)
 }
 

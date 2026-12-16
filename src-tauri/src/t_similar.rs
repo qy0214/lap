@@ -146,13 +146,12 @@ fn filter_dominant_dimension(vectors: Vec<VectorFile>) -> Vec<VectorFile> {
         .max_by_key(|(_, count)| *count)
         .map(|(dimension, _)| dimension);
     dimension
-        .map(|dimension| {
+        .map_or_default(|dimension| {
             vectors
                 .into_iter()
                 .filter(|file| file.vector.len() == dimension)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn eligible_dates(files: Vec<AFile>) -> HashMap<i64, i64> {

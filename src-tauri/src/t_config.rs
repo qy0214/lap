@@ -435,7 +435,7 @@ fn get_app_data_folder_name() -> String {
         .unwrap_or_else(|| "com.julyx10.lap".to_string());
 
     if cfg!(debug_assertions) {
-        format!("{}.debug", identifier)
+        format!("{identifier}.debug")
     } else {
         identifier
     }
@@ -457,7 +457,7 @@ pub fn get_libraries_dir() -> Result<PathBuf, String> {
     let app_dir = get_app_data_dir()?;
     let lib_dir = app_dir.join("libraries");
     fs::create_dir_all(&lib_dir)
-        .map_err(|e| format!("Failed to create libraries directory: {}", e))?;
+        .map_err(|e| format!("Failed to create libraries directory: {e}"))?;
     Ok(lib_dir)
 }
 
@@ -465,7 +465,7 @@ pub fn get_libraries_dir() -> Result<PathBuf, String> {
 pub fn get_config_file_path() -> Result<PathBuf, String> {
     let app_dir = get_app_data_dir()?;
     fs::create_dir_all(&app_dir)
-        .map_err(|e| format!("Failed to create AppData directory: {}", e))?;
+        .map_err(|e| format!("Failed to create AppData directory: {e}"))?;
     Ok(app_dir.join("app-config.json"))
 }
 
@@ -487,7 +487,7 @@ fn load_app_config_locked() -> Result<AppConfig, String> {
         let mut last_err: Option<String> = None;
         for _ in 0..3 {
             let content = fs::read_to_string(&config_path)
-                .map_err(|e| format!("Failed to read config file: {}", e))?;
+                .map_err(|e| format!("Failed to read config file: {e}"))?;
 
             match serde_json::from_str::<AppConfig>(&content) {
                 Ok(config) => return Ok(config),
@@ -498,31 +498,27 @@ fn load_app_config_locked() -> Result<AppConfig, String> {
                         return Ok(config);
                     }
 
-                    last_err = Some(format!("Failed to parse config file: {}", parse_err));
+                    last_err = Some(format!("Failed to parse config file: {parse_err}"));
                     thread::sleep(Duration::from_millis(30));
                 }
             }
         }
 
         // Keep the bad file for diagnosis and recover as much as possible.
-        let backup_msg = backup_corrupt_config(&config_path)
-            .map(|p| format!(" Backed up to '{}'.", p.display()))
-            .unwrap_or_else(|e| format!(" Backup failed: {}.", e));
+        let backup_msg = backup_corrupt_config(&config_path).map_or_else(|e| format!(" Backup failed: {e}."), |p| format!(" Backed up to '{}'.", p.display()));
         let parse_msg = last_err.unwrap_or_else(|| "Failed to parse config file".to_string());
 
         match recover_app_config_from_library_dbs() {
             Ok(recovered) => {
                 eprintln!(
-                    "{}{} Recovered app config from existing library database files.",
-                    parse_msg, backup_msg
+                    "{parse_msg}{backup_msg} Recovered app config from existing library database files."
                 );
                 save_app_config_locked(&recovered)?;
                 Ok(recovered)
             }
             Err(recover_err) => {
                 eprintln!(
-                    "{}{} Failed to recover from library DB files: {}. Falling back to default config.",
-                    parse_msg, backup_msg, recover_err
+                    "{parse_msg}{backup_msg} Failed to recover from library DB files: {recover_err}. Falling back to default config."
                 );
                 let config = AppConfig::default();
                 save_app_config_locked(&config)?;
@@ -574,9 +570,9 @@ pub(crate) fn set_thumbnail_cache_dir(directory: Option<String>) -> Result<(), S
 fn save_app_config_locked(config: &AppConfig) -> Result<(), String> {
     let config_path = get_config_file_path()?;
     let content = serde_json::to_string_pretty(config)
-        .map_err(|e| format!("Failed to serialize config: {}", e))?;
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
     write_atomic(&config_path, &content)
-        .map_err(|e| format!("Failed to write config file: {}", e))?;
+        .map_err(|e| format!("Failed to write config file: {e}"))?;
     *CURRENT_LIBRARY_ID.write().map_err(|e| e.to_string())? = Some(config.current_library_id.clone());
     Ok(())
 }
@@ -593,11 +589,11 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Config path has no parent directory".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {}", e))?;
+    fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {e}"))?;
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Failed to get timestamp: {}", e))?
+        .map_err(|e| format!("Failed to get timestamp: {e}"))?
         .as_nanos();
     let tmp_path = parent.join(format!(
         ".{}.tmp-{}-{}",
@@ -609,13 +605,13 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     ));
 
     let mut tmp_file =
-        fs::File::create(&tmp_path).map_err(|e| format!("Failed to create temp file: {}", e))?;
+        fs::File::create(&tmp_path).map_err(|e| format!("Failed to create temp file: {e}"))?;
     tmp_file
         .write_all(content.as_bytes())
-        .map_err(|e| format!("Failed to write temp file: {}", e))?;
+        .map_err(|e| format!("Failed to write temp file: {e}"))?;
     tmp_file
         .sync_all()
-        .map_err(|e| format!("Failed to sync temp config file: {}", e))?;
+        .map_err(|e| format!("Failed to sync temp config file: {e}"))?;
     drop(tmp_file);
 
     match fs::rename(&tmp_path, path) {
@@ -639,8 +635,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
             }
             let _ = fs::remove_file(&tmp_path);
             Err(format!(
-                "Failed to atomically replace config file: {}",
-                rename_err
+                "Failed to atomically replace config file: {rename_err}"
             ))
         }
     }
@@ -656,12 +651,12 @@ fn backup_corrupt_config(path: &Path) -> Result<PathBuf, String> {
         .unwrap_or("app-config");
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Failed to get timestamp: {}", e))?
+        .map_err(|e| format!("Failed to get timestamp: {e}"))?
         .as_secs();
-    let backup_path = parent.join(format!("{}-corrupt-{}.json", stem, stamp));
+    let backup_path = parent.join(format!("{stem}-corrupt-{stamp}.json"));
     fs::rename(path, &backup_path)
         .or_else(|_| fs::copy(path, &backup_path).map(|_| ()))
-        .map_err(|e| format!("Failed to backup corrupted config file: {}", e))?;
+        .map_err(|e| format!("Failed to backup corrupted config file: {e}"))?;
     Ok(backup_path)
 }
 
@@ -680,7 +675,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
 
     for entry in read_dir {
         let entry =
-            entry.map_err(|e| format!("Failed to read libraries directory entry: {}", e))?;
+            entry.map_err(|e| format!("Failed to read libraries directory entry: {e}"))?;
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("db") {
             continue;
@@ -702,8 +697,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
             .ok()
             .and_then(|m| m.created().or_else(|_| m.modified()).ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(now);
+            .map_or(now, |d| d.as_secs() as i64);
 
         libraries.push(Library {
             id: id.to_string(),
@@ -848,7 +842,7 @@ fn remove_file_with_retry(path: &Path) -> Result<(), String> {
     Err(format!(
         "Failed to delete the library database '{}': {}",
         path.display(),
-        last_error.map(|error| error.to_string()).unwrap_or_default()
+        last_error.map_or_default(|error| error.to_string())
     ))
 }
 
@@ -882,14 +876,14 @@ pub fn get_library_info(id: &str) -> Result<LibraryInfo, String> {
 
     // Get db file size
     let db_file_size = if std::path::Path::new(&db_path).exists() {
-        fs::metadata(&db_path).map(|m| m.len() as i64).unwrap_or(0)
+        fs::metadata(&db_path).map_or(0, |m| m.len() as i64)
     } else {
         0
     };
 
     // Open connection to the library's DB to get file stats
     let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open library DB: {}", e))?;
+        .map_err(|e| format!("Failed to open library DB: {e}"))?;
 
     let (file_count, total_size): (i64, i64) = conn
         .query_row(

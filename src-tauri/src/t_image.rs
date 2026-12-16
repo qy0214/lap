@@ -167,7 +167,7 @@ pub fn get_image_dimensions(file_path: &str) -> Result<(u32, u32), String> {
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => {
-            eprintln!("Panic caught while getting dimensions for: {}", file_path);
+            eprintln!("Panic caught while getting dimensions for: {file_path}");
             Err(
                 "Failed to parse image dimensions due to panic (corrupt or invalid file)"
                     .to_string(),
@@ -425,7 +425,7 @@ fn compute_thumbnail_dimensions(width: u32, height: u32, thumbnail_size: u32) ->
 
 fn encode_jpeg_rgb8(rgb: &image::RgbImage) -> Result<Vec<u8>, String> {
     crate::t_jpeg::encode_rgb8(rgb, 85)
-        .map_err(|e| format!("Failed to encode JPEG thumbnail: {}", e))
+        .map_err(|e| format!("Failed to encode JPEG thumbnail: {e}"))
 }
 
 fn resize_rgb_image_to_jpeg(rgb: image::RgbImage, thumbnail_size: u32) -> Result<Vec<u8>, String> {
@@ -438,7 +438,7 @@ fn resize_rgb_image_to_jpeg(rgb: image::RgbImage, thumbnail_size: u32) -> Result
 
     let src_image =
         fir::images::Image::from_vec_u8(src_w, src_h, rgb.into_raw(), fir::PixelType::U8x3)
-            .map_err(|e| format!("Failed to prepare RGB source image for resize: {}", e))?;
+            .map_err(|e| format!("Failed to prepare RGB source image for resize: {e}"))?;
     let mut dst_image = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x3);
     let mut resizer = fir::Resizer::new();
     let options = fir::ResizeOptions::new()
@@ -446,7 +446,7 @@ fn resize_rgb_image_to_jpeg(rgb: image::RgbImage, thumbnail_size: u32) -> Result
 
     resizer
         .resize(&src_image, &mut dst_image, &options)
-        .map_err(|e| format!("Failed to resize RGB thumbnail: {}", e))?;
+        .map_err(|e| format!("Failed to resize RGB thumbnail: {e}"))?;
 
     let resized = image::RgbImage::from_raw(dst_w, dst_h, dst_image.into_vec())
         .ok_or_else(|| "Failed to build resized RGB image".to_string())?;
@@ -465,7 +465,7 @@ fn resize_rgba_image_to_png(
     } else {
         let src_image =
             fir::images::Image::from_vec_u8(src_w, src_h, rgba.into_raw(), fir::PixelType::U8x4)
-                .map_err(|e| format!("Failed to prepare PNG source image for resize: {}", e))?;
+                .map_err(|e| format!("Failed to prepare PNG source image for resize: {e}"))?;
         let mut dst_image = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x4);
         let mut resizer = fir::Resizer::new();
         let options = fir::ResizeOptions::new()
@@ -473,7 +473,7 @@ fn resize_rgba_image_to_png(
 
         resizer
             .resize(&src_image, &mut dst_image, &options)
-            .map_err(|e| format!("Failed to resize PNG thumbnail: {}", e))?;
+            .map_err(|e| format!("Failed to resize PNG thumbnail: {e}"))?;
 
         image::RgbaImage::from_raw(dst_w, dst_h, dst_image.into_vec())
             .ok_or_else(|| "Failed to build resized PNG thumbnail".to_string())?
@@ -482,7 +482,7 @@ fn resize_rgba_image_to_png(
     let mut output = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(resized)
         .write_to(&mut output, ImageFormat::Png)
-        .map_err(|e| format!("Failed to encode PNG thumbnail: {}", e))?;
+        .map_err(|e| format!("Failed to encode PNG thumbnail: {e}"))?;
     Ok(output.into_inner())
 }
 
@@ -500,8 +500,7 @@ pub fn is_jpeg_path(file_path: &str) -> bool {
     Path::new(file_path)
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "jpe" | "jfif"))
-        .unwrap_or(false)
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "jpe" | "jfif"))
 }
 
 fn decode_scaled_jpeg_image(
@@ -522,8 +521,7 @@ fn decode_scaled_jpeg_image(
         }
         Err(e) => {
             eprintln!(
-                "libjpeg-turbo scaled decode failed for {}: {}",
-                file_path, e
+                "libjpeg-turbo scaled decode failed for {file_path}: {e}"
             );
             Ok(None) // Fallback to standard decode
         }
@@ -551,7 +549,7 @@ pub(crate) fn resize_dynamic_image_to_jpeg(
 
     let src_image =
         fir::images::Image::from_vec_u8(src_w, src_h, rgba.into_raw(), fir::PixelType::U8x4)
-            .map_err(|e| format!("Failed to prepare source image for resize: {}", e))?;
+            .map_err(|e| format!("Failed to prepare source image for resize: {e}"))?;
     let mut dst_image = fir::images::Image::new(dst_w, dst_h, fir::PixelType::U8x4);
     let mut resizer = fir::Resizer::new();
     let options = fir::ResizeOptions::new()
@@ -559,7 +557,7 @@ pub(crate) fn resize_dynamic_image_to_jpeg(
 
     resizer
         .resize(&src_image, &mut dst_image, &options)
-        .map_err(|e| format!("Failed to resize thumbnail: {}", e))?;
+        .map_err(|e| format!("Failed to resize thumbnail: {e}"))?;
 
     let resized = image::RgbaImage::from_raw(dst_w, dst_h, dst_image.into_vec())
         .ok_or_else(|| "Failed to build resized RGBA image".to_string())?;
@@ -583,13 +581,13 @@ pub fn generate_directory_thumbnails(
     let files: Vec<PathBuf> = WalkDir::new(dir_path)
         .into_iter()
         .filter_entry(crate::t_utils::is_visible_or_root)
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|entry| entry.file_type().is_file())
-        .map(|entry| entry.into_path())
+        .map(walkdir::DirEntry::into_path)
         .collect();
 
     fs::create_dir_all(output_dir)
-        .map_err(|e| format!("Failed to create thumbnail output directory: {}", e))?;
+        .map_err(|e| format!("Failed to create thumbnail output directory: {e}"))?;
 
     let processed = files.len();
     let results: Vec<bool> = files
@@ -682,7 +680,7 @@ pub(crate) fn get_image_thumbnail_with_encoding(
                 img
             } else {
                 let img_reader = ImageReader::open(file_path)
-                    .map_err(|e| format!("Failed to open image: {}", e))?;
+                    .map_err(|e| format!("Failed to open image: {e}"))?;
 
                 match img_reader.decode() {
                     Ok(img) => img,
@@ -708,7 +706,7 @@ pub(crate) fn get_image_thumbnail_with_encoding(
                                 return Ok(Some(data));
                             }
                         }
-                        return Err(format!("Failed to decode image: {}", e));
+                        return Err(format!("Failed to decode image: {e}"));
                     }
                 }
             };
@@ -727,8 +725,7 @@ pub(crate) fn get_image_thumbnail_with_encoding(
         Ok(v) => v,
         Err(_) => {
             eprintln!(
-                "Panic caught while creating image thumbnail for: {}",
-                file_path
+                "Panic caught while creating image thumbnail for: {file_path}"
             );
             Ok(None)
         }
@@ -793,7 +790,7 @@ fn get_raw_preview_fallback_image(file_path: &str) -> Result<Option<Vec<u8>>, St
         if let Ok(image) = image::load_from_memory(&preview.data) {
             let image = apply_orientation(image, preview.orientation);
             let buf = crate::t_jpeg::encode_rgb8(&image.to_rgb8(), 85)
-                .map_err(|e| format!("Failed to encode embedded RAW preview: {}", e))?;
+                .map_err(|e| format!("Failed to encode embedded RAW preview: {e}"))?;
             return Ok(Some(buf));
         }
     }
@@ -1010,7 +1007,7 @@ fn prepare_metadata_backup_path(
     ));
 
     fs::copy(source_path, &backup_path)
-        .map_err(|e| format!("Failed to create metadata backup: {}", e))?;
+        .map_err(|e| format!("Failed to create metadata backup: {e}"))?;
 
     Ok(Some(backup_path))
 }
@@ -1045,13 +1042,13 @@ fn copy_metadata_to_output(source_path: &Path, dest_path: &Path) -> Result<(), S
             Ok(Ok(mut metadata)) => {
                 sanitize_edit_output_metadata(&mut metadata);
                 if let Err(e) = metadata.write_to_file(dest_path) {
-                    little_exif_error = format!("little_exif write failed: {}", e);
+                    little_exif_error = format!("little_exif write failed: {e}");
                 } else {
                     little_exif_worked = true;
                 }
             }
             Ok(Err(e)) => {
-                little_exif_error = format!("little_exif read failed: {}", e);
+                little_exif_error = format!("little_exif read failed: {e}");
             }
             Err(_) => {
                 little_exif_error = "little_exif panicked".to_string();
@@ -1068,11 +1065,10 @@ fn copy_metadata_to_output(source_path: &Path, dest_path: &Path) -> Result<(), S
         Ok(()) => Ok(()),
         Err(raw_error) => {
             if is_raw {
-                Err(format!("RAW metadata extraction failed: {}", raw_error))
+                Err(format!("RAW metadata extraction failed: {raw_error}"))
             } else {
                 Err(format!(
-                    "Metadata copy failed. little_exif: {}; kamadak: {}",
-                    little_exif_error, raw_error
+                    "Metadata copy failed. little_exif: {little_exif_error}; kamadak: {raw_error}"
                 ))
             }
         }
@@ -1121,7 +1117,7 @@ fn should_copy_exif_field(field: &exif::Field) -> bool {
 /// Includes a three-pass reduction logic to ensure metadata fits within the 64KB JPEG segment limit.
 fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Result<(), String> {
     let file = File::open(source_path)
-        .map_err(|e| format!("Failed to open source metadata file: {}", e))?;
+        .map_err(|e| format!("Failed to open source metadata file: {e}"))?;
     let mut reader = BufReader::new(file);
 
     // Try read_from_container first (handles JPEG/TIFF/RAW-TIFF)
@@ -1214,7 +1210,7 @@ fn copy_metadata_from_raw_to_jpeg(source_path: &Path, dest_path: &Path) -> Resul
 /// This is used when high-level libraries (like little_exif) fail or are not applicable.
 fn write_jpeg_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), String> {
     let mut file_buffer =
-        fs::read(dest_path).map_err(|e| format!("Failed to read destination JPEG: {}", e))?;
+        fs::read(dest_path).map_err(|e| format!("Failed to read destination JPEG: {e}"))?;
 
     // Clear existing metadata using little_exif if possible
     let _ = LittleExifMetadata::clear_metadata(&mut file_buffer, FileExtension::JPEG);
@@ -1237,7 +1233,7 @@ fn write_jpeg_exif_block(dest_path: &Path, exif_tiff_data: &[u8]) -> Result<(), 
     output.extend_from_slice(&app1_segment);
     output.extend_from_slice(&file_buffer[2..]);
 
-    fs::write(dest_path, output).map_err(|e| format!("Failed to write destination JPEG: {}", e))
+    fs::write(dest_path, output).map_err(|e| format!("Failed to write destination JPEG: {e}"))
 }
 
 /// copy an image to clipboard
@@ -1411,7 +1407,7 @@ pub async fn copy_files_to_clipboard(
     }
     // Do not silently copy only part of a RAW pair or multi-file selection.
     if let Some(path) = file_paths.iter().find(|path| !Path::new(path).is_file()) {
-        return Err(format!("File is unavailable: {}", path));
+        return Err(format!("File is unavailable: {path}"));
     }
     // A single-image representation lets paste targets pick pixels instead of
     // the file list. Copy a complete RAW pair as files only.
@@ -1514,23 +1510,23 @@ pub(crate) async fn load_oriented_image(
             .ok_or_else(|| "Failed to resolve editable preview image".to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
             image::load_from_memory(&preview)
-                .map_err(|e| format!("Failed to decode editable preview image: {}", e))
+                .map_err(|e| format!("Failed to decode editable preview image: {e}"))
         })
         .await
-        .map_err(|e| format!("Failed to join decode task: {}", e))?
+        .map_err(|e| format!("Failed to join decode task: {e}"))?
     } else {
         let path = file_path.to_string();
         tauri::async_runtime::spawn_blocking(move || {
             // Prefer the file signature, as File Info does for its format label.
             let img = ImageReader::open(&path)
-                .and_then(|reader| reader.with_guessed_format())
+                .and_then(image::ImageReader::with_guessed_format)
                 .map_err(|e| e.to_string())?
                 .decode()
                 .map_err(|e| e.to_string())?;
             Ok(apply_orientation(img, orientation))
         })
         .await
-        .map_err(|e| format!("Failed to join decode task: {}", e))?
+        .map_err(|e| format!("Failed to join decode task: {e}"))?
     }
 }
 
@@ -1568,7 +1564,7 @@ async fn get_edited_image(params: &EditParams) -> Result<DynamicImage, String> {
         let angle = params.crop_angle;
         img = tauri::async_runtime::spawn_blocking(move || rotate_arbitrary(img, angle))
             .await
-            .map_err(|e| format!("Failed to join rotate task: {}", e))?;
+            .map_err(|e| format!("Failed to join rotate task: {e}"))?;
     }
 
     // 3. Crop
@@ -1871,12 +1867,12 @@ pub fn get_cached_preview_bytes(path: &str, options: RawDisplayOptions) -> Optio
 
 fn get_file_signature(file_path: &str) -> Result<(u64, u128), String> {
     let metadata = fs::metadata(file_path)
-        .map_err(|e| format!("Failed to read file metadata for cache: {}", e))?;
+        .map_err(|e| format!("Failed to read file metadata for cache: {e}"))?;
     let modified = metadata
         .modified()
-        .map_err(|e| format!("Failed to read file modified time for cache: {}", e))?
+        .map_err(|e| format!("Failed to read file modified time for cache: {e}"))?
         .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Invalid file modified time for cache: {}", e))?
+        .map_err(|e| format!("Invalid file modified time for cache: {e}"))?
         .as_millis();
     Ok((metadata.len(), modified))
 }
@@ -1903,7 +1899,7 @@ pub async fn get_file_image_bytes_cached(
     t_utils::require_local_content(Path::new(file_path)).map_err(|e| e.to_string())?;
     let image_data = if file_type == 3 {
         get_raw_preview_image(file_path, prefer_embedded_raw_preview)?
-            .ok_or_else(|| format!("Failed to resolve RAW preview image: {}", file_path))?
+            .ok_or_else(|| format!("Failed to resolve RAW preview image: {file_path}"))?
     } else if crate::t_affinity::is_affinity_path(file_path) {
         let path = file_path.to_string();
         tauri::async_runtime::spawn_blocking(move || {
@@ -1915,33 +1911,32 @@ pub async fn get_file_image_bytes_cached(
         .map_err(|e| e.to_string())?
     } else if t_jxl::is_jxl_path(file_path) {
         t_jxl::get_jxl_preview_image(file_path, 4096)?
-            .ok_or_else(|| format!("Failed to resolve JXL preview image: {}", file_path))?
+            .ok_or_else(|| format!("Failed to resolve JXL preview image: {file_path}"))?
     } else if is_heic_path(file_path) {
         crate::t_heif::get_heif_preview(file_path, get_image_orientation(file_path), 4096)?
-            .ok_or_else(|| format!("Failed to resolve HEIC preview image: {}", file_path))?
+            .ok_or_else(|| format!("Failed to resolve HEIC preview image: {file_path}"))?
     } else if is_ffmpeg_backed_image_path(file_path) {
         crate::t_video::get_video_thumbnail(file_path, 4096, None, None)
             .await?
             .ok_or_else(|| {
                 format!(
-                    "Failed to resolve FFmpeg-backed preview image: {}",
-                    file_path
+                    "Failed to resolve FFmpeg-backed preview image: {file_path}"
                 )
             })?
     } else if cfg!(target_os = "linux") && is_avif_path(file_path) {
         get_image_thumbnail(file_path, get_image_orientation(file_path), 4096)?
-            .ok_or_else(|| format!("Failed to resolve AVIF preview image: {}", file_path))?
+            .ok_or_else(|| format!("Failed to resolve AVIF preview image: {file_path}"))?
     } else if crate::t_libraw::is_tiff_path(file_path) {
         match get_raw_preview_image(file_path, RawDisplayOptions::rendered_bright()) {
             Ok(Some(data)) => data,
             _ => tokio::fs::read(file_path)
                 .await
-                .map_err(|e| format!("Failed to read the image: {}", e))?,
+                .map_err(|e| format!("Failed to read the image: {e}"))?,
         }
     } else {
         tokio::fs::read(file_path)
             .await
-            .map_err(|e| format!("Failed to read the image: {}", e))?
+            .map_err(|e| format!("Failed to read the image: {e}"))?
     };
 
     if let Some(signature) = cache_signature {

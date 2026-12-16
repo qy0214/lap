@@ -111,7 +111,7 @@ fn with_shard<T>(path: &Path, f: impl FnOnce(&Connection) -> T) -> Option<T> {
     let borrowed = pool()
         .lock()
         .ok()
-        .and_then(|mut map| map.get_mut(path).and_then(|stack| stack.pop()));
+        .and_then(|mut map| map.get_mut(path).and_then(std::vec::Vec::pop));
     let conn = match borrowed {
         Some(conn) => conn,
         None => open_shard(path).ok()?,
@@ -137,8 +137,7 @@ fn drop_pool_under(dir: &Path) {
 fn now_ts() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| crate::t_utils::sql_i64(d.as_secs()))
-        .unwrap_or(0)
+        .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()))
 }
 
 /// Read one cached thumbnail. `tier` is the pixel size it was built for.
@@ -185,7 +184,7 @@ pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), St
         .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
         // Checking the file size is one syscall; the old code aggregated the whole
         // shard on every insert.
-        let bytes = std::fs::metadata(&path).map(|m| crate::t_utils::sql_i64(m.len())).unwrap_or(0);
+        let bytes = std::fs::metadata(&path).map_or(0, |m| crate::t_utils::sql_i64(m.len()));
         if bytes > DEFAULT_SHARD_BUDGET + DEFAULT_SHARD_BUDGET / 4 {
             trim_shard(conn, DEFAULT_SHARD_BUDGET);
         }
@@ -284,7 +283,7 @@ pub fn clear(library_id: &str) -> Result<u64, String> {
     drop_pool_under(&dir);
     for index in 0..SHARDS {
         for suffix in ["", "-wal", "-shm"] {
-            let path = dir.join(format!("thumb-{:02}.db{suffix}", index));
+            let path = dir.join(format!("thumb-{index:02}.db{suffix}"));
             if path.exists() {
                 std::fs::remove_file(&path)
                     .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;

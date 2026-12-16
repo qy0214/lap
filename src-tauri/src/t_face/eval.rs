@@ -77,13 +77,12 @@ fn is_image(path: &Path) -> bool {
 /// first `per_folder` files from each.
 fn collect_labelled(dir: &Path, folders: usize, per_folder: usize) -> Vec<(usize, Vec<PathBuf>)> {
     let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|it| {
-            it.filter_map(|e| e.ok())
+        .map_or_default(|it| {
+            it.filter_map(std::result::Result::ok)
                 .map(|e| e.path())
                 .filter(|p| p.is_dir())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     subdirs.sort();
     let mut out = Vec::new();
     for sub in subdirs {
@@ -93,9 +92,9 @@ fn collect_labelled(dir: &Path, folders: usize, per_folder: usize) -> Vec<(usize
         let mut files: Vec<PathBuf> = walkdir::WalkDir::new(&sub)
             .max_depth(3)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| e.file_type().is_file() && is_image(e.path()))
-            .map(|e| e.into_path())
+            .map(walkdir::DirEntry::into_path)
             .collect();
         if files.len() < per_folder {
             continue;
@@ -125,7 +124,7 @@ fn dump_crop(
     };
     match super::align_face_to_template(&img, &face.bbox) {
         Some(crop) => crop
-            .save(dir.join(format!("{:03}_{:04}.png", folder, index)))
+            .save(dir.join(format!("{folder:03}_{index:04}.png")))
             .is_ok(),
         None => false,
     }
@@ -314,8 +313,8 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
 
     Ok(json!({
         "pipeline": {
-            "align": if std::env::var("LAP_FACE_LEGACY_ALIGN").map(|v| v == "1").unwrap_or(false) { "legacy_box_crop" } else { "arcface_5pt" },
-            "plane_order": if std::env::var("LAP_FACE_BGR").map(|v| v == "1").unwrap_or(false) { "bgr" } else { "rgb" },
+            "align": if std::env::var("LAP_FACE_LEGACY_ALIGN").is_ok_and(|v| v == "1") { "legacy_box_crop" } else { "arcface_5pt" },
+            "plane_order": if std::env::var("LAP_FACE_BGR").is_ok_and(|v| v == "1") { "bgr" } else { "rgb" },
             "embedding_model": crate::t_common::EMBEDDING_MODEL,
         },
         "dataset": {
@@ -355,7 +354,7 @@ pub fn run(options: &EvalOptions) -> Result<Value, String> {
 
 /// Parse `lap face-eval ...`. None when the sub-command does not match.
 pub fn parse_cli(args: &[String]) -> Option<Result<(EvalOptions, Option<PathBuf>), String>> {
-    if args.get(1).map(|a| a.as_str()) != Some("face-eval") {
+    if args.get(1).map(std::string::String::as_str) != Some("face-eval") {
         return None;
     }
     Some(parse_args(args))

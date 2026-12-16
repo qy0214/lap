@@ -752,7 +752,7 @@ static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 pub(crate) fn start(app: tauri::AppHandle) {
     let _ = APP.set(app);
-    let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut worker = WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if worker.is_some() {
         return;
     }
@@ -855,7 +855,7 @@ fn database_version(path: &str) -> String {
 
 pub(crate) fn shutdown() {
     STOP.store(true, Ordering::Release);
-    if let Some(worker) = WORKER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(worker) = WORKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         worker.thread().unpark();
         let deadline = Instant::now() + Duration::from_secs(4);
         while !worker.is_finished() && Instant::now() < deadline {

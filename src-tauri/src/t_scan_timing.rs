@@ -43,13 +43,11 @@ pub static TASK_STATS: LazyLock<TaskStats> = LazyLock::new(|| TaskStats {
 const REPORT_EVERY: u64 = 500;
 
 fn log_path() -> PathBuf {
-    std::env::var("LOCALAPPDATA")
-        .map(|base| {
+    std::env::var("LOCALAPPDATA").map_or_else(|_| PathBuf::from("lap-scan-timing.log"), |base| {
             PathBuf::from(base)
                 .join("com.julyx10.lap")
                 .join("scan-timing.log")
         })
-        .unwrap_or_else(|_| PathBuf::from("lap-scan-timing.log"))
 }
 
 fn append_line(text: &str) {
@@ -69,8 +67,7 @@ pub fn now_us() -> u64 {
     use std::time::SystemTime;
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_micros() as u64)
 }
 
 /// Record one finished thumbnail task and report throughput every

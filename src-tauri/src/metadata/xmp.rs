@@ -200,7 +200,7 @@ thread_local! {
 
 fn find_scanned_sidecar(parent: &Path, file_name: &str, stem: &str, revision: u64) -> Option<PathBuf> {
     INDEX.with(|cache| {
-        let generation = SCAN.with(|scan| scan.get());
+        let generation = SCAN.with(std::cell::Cell::get);
         let mut cache = cache.borrow_mut();
         if generation.is_none()
             || cache
@@ -800,7 +800,7 @@ fn import_sources(
         "{}:{:?}:{}:{:?}:{:?}:{}",
         file_path,
         media_info.as_ref().and_then(|info| info.modified().ok()),
-        media_info.map(|info| info.len()).unwrap_or(0),
+        media_info.map_or(0, |info| info.len()),
         sidecar_path,
         sidecar_info.map(|info| (info.modified().ok(), info.len())),
         snapshot.fingerprint
@@ -811,7 +811,7 @@ fn import_sources(
         |row| row.get(0),
     ).optional().map_err(|error| error.to_string())?.flatten();
     let mut imported_packet = None;
-    let (had_sidecar_gps, had_sidecar_date) = previous.as_deref().map(capture_overrides).unwrap_or_default();
+    let (had_sidecar_gps, had_sidecar_date) = previous.as_deref().map_or_default(capture_overrides);
     if mode != XmpImportMode::RefreshNonDestructive
         && previous.as_deref().and_then(|value| value.strip_prefix(schema::IMPORT_PREFIX))
             .and_then(|value| value.strip_prefix(if had_sidecar_gps { GPS_FINGERPRINT_MARKER } else { "" }))
@@ -1087,8 +1087,7 @@ impl XmlNode {
             return items()
                 .find(|n| n.lang.as_deref() == Some("x-default"))
                 .or_else(|| items().next())
-                .map(|n| n.text.trim().to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.text.trim().to_string());
         }
         self.text.trim().to_string()
     }
@@ -1132,7 +1131,7 @@ fn resolved_name(result: quick_xml::name::ResolveResult<'_>) -> Result<String, S
         quick_xml::name::ResolveResult::Bound(ns) => Ok(ns.as_ref().to_string()),
         quick_xml::name::ResolveResult::Unbound => Ok(String::new()),
         quick_xml::name::ResolveResult::Unknown(prefix) => {
-            Err(format!("Unbound XML prefix: {:?}", prefix))
+            Err(format!("Unbound XML prefix: {prefix:?}"))
         }
     }
 }
@@ -2250,7 +2249,7 @@ mod import_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("lap_xmp_test_{}_{}", label, nanos));
+        let dir = std::env::temp_dir().join(format!("lap_xmp_test_{label}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -4870,8 +4869,6 @@ fn source_property_values(node: &XmlNode) -> Vec<String> {
         vec![node
             .attributes
             .iter()
-            .find(|a| a.uri == NS_RDF && a.name == "resource")
-            .map(|a| a.text.clone())
-            .unwrap_or_else(|| node.value())]
+            .find(|a| a.uri == NS_RDF && a.name == "resource").map_or_else(|| node.value(), |a| a.text.clone())]
     }
 }

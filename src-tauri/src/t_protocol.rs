@@ -263,9 +263,9 @@ pub fn register_protocols(builder: Builder<Wry>) -> Builder<Wry> {
                     });
                     return;
                 }
-                let pair_label = companion.as_ref().and_then(|file| file.file_path.as_ref()).map(|path| {
+                let pair_label = companion.as_ref().and_then(|file| file.file_path.as_ref()).map_or("", |path| {
                     if t_image::is_heic_path(path) { "HEIC" } else { "JPEG" }
-                }).unwrap_or("");
+                });
                 if options.prefer_pair {
                     if let Some(path) = companion.and_then(|file| file.file_path) {
                         if let Ok(data) = t_image::get_file_image_bytes_cached(&path, options).await {

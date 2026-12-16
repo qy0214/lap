@@ -153,8 +153,7 @@ impl Person {
             AFile::live_photo_companion_exclusion_condition(),
         );
         let visible_person_condition = format!(
-            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id{})",
-            visible_file_conditions,
+            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id{visible_file_conditions})",
         );
         let total: i64 = conn
             .query_row(
@@ -209,11 +208,10 @@ impl Person {
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
              JOIN afolders b ON b.id = a.folder_id
-             WHERE (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE){}
+             WHERE (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE){visible_file_conditions}
              GROUP BY p.id
              ORDER BY {order_clause}
              LIMIT ?3 OFFSET ?4",
-            visible_file_conditions,
         );
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let persons_iter = stmt
@@ -539,8 +537,7 @@ impl Person {
         let conn = open_conn()?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs() as i64);
 
         conn.execute(
             "INSERT INTO persons (name, created_at) VALUES (?1, ?2)",
@@ -574,8 +571,7 @@ impl Face {
     ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs() as i64);
 
         // Convert f32 embedding to bytes
         let embedding_bytes: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -795,7 +791,7 @@ impl Face {
 
         let total: i64 = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE a.file_type = 1{}", visible_file_conditions),
+                &format!("SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE a.file_type = 1{visible_file_conditions}"),
                 [],
                 |row| row.get(0),
             )
@@ -803,7 +799,7 @@ impl Face {
 
         let processed: i64 = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE a.has_faces > 0 AND a.file_type = 1{}", visible_file_conditions),
+                &format!("SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE a.has_faces > 0 AND a.file_type = 1{visible_file_conditions}"),
                 [],
                 |row| row.get(0),
             )

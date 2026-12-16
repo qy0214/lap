@@ -34,7 +34,7 @@ impl SidecarLease {
 }
 impl Drop for SidecarLease {
     fn drop(&mut self) {
-        let mut state = SIDECAR_ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = SIDECAR_ACTIVITY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.writer { state.1 = false; } else { state.0 -= 1; }
         SIDECAR_IDLE.notify_all();
     }
@@ -1118,7 +1118,7 @@ mod tests {
             }
             assert!(!f.path(&format!("source/{i}.xmp")).exists());
         }
-        assert_eq!(DIRECTORY_READS.with(|reads| reads.get()), 2);
+        assert_eq!(DIRECTORY_READS.with(std::cell::Cell::get), 2);
         end_transfer_batch(batch);
         assert!(with_transfer_cache(Some(batch), |_| Ok(())).is_err());
     }
@@ -1144,7 +1144,7 @@ mod tests {
             guard.commit();
             assert_eq!(f.read(&format!("target/{i}.xmp")), b"metadata");
         }
-        assert_eq!(DIRECTORY_READS.with(|reads| reads.get()), 2);
+        assert_eq!(DIRECTORY_READS.with(std::cell::Cell::get), 2);
     }
 
     #[test]

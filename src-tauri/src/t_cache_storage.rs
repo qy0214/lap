@@ -158,9 +158,7 @@ pub fn location() -> Result<CacheLocation, String> {
         available,
         path: custom
             .clone()
-            .map(PathBuf::from)
-            .map(Ok)
-            .unwrap_or_else(t_config::get_app_cache_dir)?
+            .map(PathBuf::from).map_or_else(t_config::get_app_cache_dir, Ok)?
             .to_string_lossy()
             .into_owned(),
         custom: custom.is_some(),
@@ -621,9 +619,7 @@ fn migration_source(
     default: &Path,
     allow_missing: bool,
 ) -> Result<Option<PathBuf>, CacheChangeError> {
-    let source = custom
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default.to_path_buf());
+    let source = custom.map_or_else(|| default.to_path_buf(), PathBuf::from);
     if custom.is_none() {
         fs::create_dir_all(&source).map_err(|e| e.to_string())?;
     } else if !source.is_dir() {

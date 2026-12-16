@@ -177,7 +177,7 @@ fn build_libheif() {
 
     let lib_dir = lib_path.parent().unwrap_or(&binary_dir);
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=static={}", lib_name);
+    println!("cargo:rustc-link-lib=static={lib_name}");
     println!(
         "cargo:rustc-link-search=native={}",
         libde265.lib_dir.display()
@@ -207,8 +207,7 @@ fn write_build_info() {
     let mut formatted = String::new();
     write!(
         &mut formatted,
-        "pub const BUILD_UNIX_TIME: u64 = {};\npub const GIT_COMMIT_HASH: &str = {:?};",
-        timestamp, commit_hash
+        "pub const BUILD_UNIX_TIME: u64 = {timestamp};\npub const GIT_COMMIT_HASH: &str = {commit_hash:?};"
     )
     .unwrap();
 
@@ -345,15 +344,15 @@ fn build_libraw() {
     // bypass Cargo's deduplication of rustc-link-lib directives.
     if target_os == "linux" {
         println!("cargo:rustc-link-arg=-Wl,--start-group");
-        println!("cargo:rustc-link-arg=-l{}", LIBRAW_LINK_NAME);
+        println!("cargo:rustc-link-arg=-l{LIBRAW_LINK_NAME}");
         if let Some(jpeg) = &jpeg_build {
             println!("cargo:rustc-link-arg=-l{}", jpeg.lib_name);
         }
-        println!("cargo:rustc-link-arg=-l{}", SHIM_LINK_NAME);
+        println!("cargo:rustc-link-arg=-l{SHIM_LINK_NAME}");
         println!("cargo:rustc-link-arg=-Wl,--end-group");
     } else {
-        println!("cargo:rustc-link-lib=static={}", LIBRAW_LINK_NAME);
-        println!("cargo:rustc-link-lib=static={}", SHIM_LINK_NAME);
+        println!("cargo:rustc-link-lib=static={LIBRAW_LINK_NAME}");
+        println!("cargo:rustc-link-lib=static={SHIM_LINK_NAME}");
         if let Some(jpeg) = &jpeg_build {
             println!("cargo:rustc-link-lib=static={}", jpeg.lib_name);
         }

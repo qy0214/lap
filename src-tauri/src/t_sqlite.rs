@@ -76,8 +76,7 @@ fn take_metadata_pending_warning_slot_with_limit(file_id: i64, limit: usize) -> 
 /// caps so very large machines do not decode dozens of images at once.
 fn background_thumb_generation_limit() -> usize {
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     cores.saturating_sub(2).clamp(2, 16)
 }
 
@@ -87,7 +86,7 @@ pub(crate) fn subtree_like_pattern(path: &str) -> String {
     let prefix = if prefix.is_empty() {
         separator.to_string()
     } else {
-        format!("{}{}", prefix, separator)
+        format!("{prefix}{separator}")
     };
     format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
@@ -207,8 +206,7 @@ pub(crate) fn thumb_background_generation_permits() -> Arc<Semaphore> {
 pub fn has_active_thumb_background_tasks() -> bool {
     thumb_background_tasks()
         .lock()
-        .map(|tasks| !tasks.is_empty())
-        .unwrap_or(false)
+        .is_ok_and(|tasks| !tasks.is_empty())
 }
 
 struct ThumbGenerationGuard {
@@ -218,7 +216,7 @@ struct ThumbGenerationGuard {
 impl Drop for ThumbGenerationGuard {
     fn drop(&mut self) {
         let locks = thumb_generation_locks();
-        let mut active = locks.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = locks.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         active.remove(&self.key);
         locks.available.notify_all();
     }
@@ -794,7 +792,7 @@ impl Album {
         for album in albums_iter {
             match album {
                 Ok(album) => albums.push(album),
-                Err(e) => return Err(format!("Failed to retrieve row: {}", e)),
+                Err(e) => return Err(format!("Failed to retrieve row: {e}")),
             }
         }
         Ok(albums)
@@ -920,8 +918,7 @@ impl Album {
                      WHERE a.id = ?1
                        AND b.album_id = ?2
                        AND (a.file_type IN (1, 2, 3))
-                       AND {}",
-                displayable_filter,
+                       AND {displayable_filter}",
             );
             let cover_is_available: Option<i64> = conn
                 .query_row(&cover_query, params![cover_file_id, id], |row| row.get(0))
@@ -943,10 +940,9 @@ impl Album {
                 JOIN athumbs c ON a.id = c.file_id
                 WHERE b.album_id = ?1
                   AND (a.file_type IN (1, 2, 3))
-                  AND {}
+                  AND {displayable_filter}
                 ORDER BY a.taken_date ASC
                 LIMIT 1",
-            displayable_filter,
         );
         let file_id: Option<i64> = conn
             .query_row(&fallback_query, params![id], |row| row.get(0))
@@ -1084,9 +1080,8 @@ impl FolderSubfolderState {
             let query = format!(
                 "SELECT path, modified_at, has_subfolders
                 FROM afolders
-                WHERE path IN ({})
-                  AND has_subfolders IS NOT NULL",
-                placeholders
+                WHERE path IN ({placeholders})
+                  AND has_subfolders IS NOT NULL"
             );
             let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
             let rows = stmt
@@ -1215,7 +1210,7 @@ impl AFolder {
             .iter()
             .enumerate()
             .map(|(index, (old_path, new_path))| {
-                (old_path, new_path, format!("{}.__lap_move_{}_{}", old_path, album_id, index))
+                (old_path, new_path, format!("{old_path}.__lap_move_{album_id}_{index}"))
             })
             .collect::<Vec<_>>();
         // Apply outer destination paths first so a folder moved into another
@@ -1610,7 +1605,7 @@ impl AFolder {
             let rows = stmt
                 .query_map(params![new_path, destination_pattern], |row| row.get(0))
                 .map_err(|e| e.to_string())?;
-            rows.filter_map(|row| row.ok()).collect()
+            rows.filter_map(std::result::Result::ok).collect()
         };
 
         for folder_id in destination_folder_ids {
@@ -1656,7 +1651,7 @@ impl AFolder {
             let rows = stmt
                 .query_map(params![folder_path, destination_pattern], |row| row.get(0))
                 .map_err(|e| e.to_string())?;
-            rows.filter_map(|row| row.ok()).collect()
+            rows.filter_map(std::result::Result::ok).collect()
         };
         for folder_id in destination_folder_ids {
             tx.execute(
@@ -1687,7 +1682,7 @@ impl AFolder {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Self::fetch(folder_path)?
-            .ok_or_else(|| format!("Copied folder missing from DB: {}", folder_path))
+            .ok_or_else(|| format!("Copied folder missing from DB: {folder_path}"))
     }
 
     /// delete a folder and all its child folders and files from db
@@ -1706,7 +1701,7 @@ impl AFolder {
                 .query_map(params![folder_path, path_pattern], |row| row.get(0))
                 .map_err(|e| e.to_string())?;
 
-            rows.filter_map(|r| r.ok()).collect()
+            rows.filter_map(std::result::Result::ok).collect()
         };
 
         // Delete all files in those folders
@@ -1814,7 +1809,7 @@ impl AFolder {
                     AND xf.album_id = a.album_id
                     AND (
                         a.path = xf.path
-                        OR instr(a.path, xf.path || '{}') = 1
+                        OR instr(a.path, xf.path || '{sep}') = 1
                     )
                 ),
                 (SELECT COUNT(*) FROM afiles f
@@ -1823,8 +1818,7 @@ impl AFolder {
                  ))
             FROM afolders a
             WHERE a.is_favorite = 1
-            ORDER BY a.name",
-            sep
+            ORDER BY a.name"
         );
 
         let mut stmt = conn.prepare(query.as_str()).map_err(|e| e.to_string())?;
@@ -1857,7 +1851,7 @@ impl AFolder {
 }
 
 fn missing_folder_roots(mut missing_paths: Vec<String>) -> Vec<String> {
-    missing_paths.sort_by_key(|path| path.len());
+    missing_paths.sort_by_key(std::string::String::len);
     let mut roots = Vec::new();
     for path in missing_paths {
         if roots
@@ -2197,8 +2191,7 @@ impl ACollection {
     fn now_ts() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as i64)
-            .unwrap_or(0)
+            .map_or(0, |duration| duration.as_secs() as i64)
     }
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
@@ -2400,8 +2393,7 @@ impl ACollection {
             .collect::<Vec<_>>()
             .join(",");
         let existing_sql = format!(
-            "SELECT file_id FROM acollections_files WHERE collection_id = ?1 AND file_id IN ({})",
-            placeholders
+            "SELECT file_id FROM acollections_files WHERE collection_id = ?1 AND file_id IN ({placeholders})"
         );
         let mut params_for_existing: Vec<Box<dyn rusqlite::types::ToSql>> =
             vec![Box::new(collection_id)];
@@ -2411,7 +2403,7 @@ impl ACollection {
         let existing: HashSet<i64> = {
             let mut stmt = conn.prepare(&existing_sql).map_err(|e| e.to_string())?;
             let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params_for_existing.iter().map(|p| p.as_ref()).collect();
+                params_for_existing.iter().map(std::convert::AsRef::as_ref).collect();
             let rows = stmt
                 .query_map(&param_refs[..], |row| row.get::<_, i64>(0))
                 .map_err(|e| e.to_string())?;
@@ -3214,7 +3206,7 @@ impl AFile {
             // Fallback: infer lens make from lens model prefix when LensMake is missing.
             if e_lens_make.is_none() {
                 if let Some(model) = e_lens_model.as_deref() {
-                    e_lens_make = t_lens::infer_lens_make(model).map(|s| s.to_string());
+                    e_lens_make = t_lens::infer_lens_make(model).map(std::string::ToString::to_string);
                 }
             }
 
@@ -3300,7 +3292,7 @@ impl AFile {
 
             if e_lens_make.is_none() {
                 if let Some(model) = e_lens_model.as_deref() {
-                    e_lens_make = t_lens::infer_lens_make(model).map(|s| s.to_string());
+                    e_lens_make = t_lens::infer_lens_make(model).map(std::string::ToString::to_string);
                 }
             }
         }
@@ -3524,7 +3516,7 @@ impl AFile {
     /// Read the same timestamp used by scans before deciding an import destination.
     pub fn capture_timestamp_with_raw_info(file_path: &str, file_type: i64, raw_info: Option<&t_libraw::RawInfo>) -> Result<i64, String> {
         Self::native_capture_date(file_path, file_type, raw_info)?.1
-            .ok_or_else(|| format!("Could not read a date from: {}", file_path))
+            .ok_or_else(|| format!("Could not read a date from: {file_path}"))
     }
 
     pub(crate) fn geocode(
@@ -4274,9 +4266,9 @@ impl AFile {
 
     pub(crate) fn append_condition(where_clause: String, condition: &str) -> String {
         if where_clause.trim().is_empty() {
-            format!(" WHERE {}", condition)
+            format!(" WHERE {condition}")
         } else {
-            format!("{} AND {}", where_clause, condition)
+            format!("{where_clause} AND {condition}")
         }
     }
 
@@ -4302,7 +4294,7 @@ impl AFile {
         query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
         query.push_str(" LIMIT ? OFFSET ?");
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         final_params.push(&limit);
         final_params.push(&offset);
@@ -4332,13 +4324,13 @@ impl AFile {
         query.push_str(" INNER JOIN acollections_files cf ON a.id = cf.file_id");
         query.push_str(&joins);
         query.push_str(&where_clause);
-        query.push_str(&format!(" AND {} = ?", group_id_expr));
+        query.push_str(&format!(" AND {group_id_expr} = ?"));
         query.push_str(" GROUP BY a.id");
         query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
         query.push_str(" LIMIT ? OFFSET ?");
 
         let group_id = group_id.to_string();
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         final_params.push(&group_id);
         final_params.push(&limit);
@@ -4612,7 +4604,7 @@ impl AFile {
                 }
                 return Self::fetch(folder_id, file_path)?
                     .map(|file| (file, 1))
-                    .ok_or_else(|| format!("Inserted file missing from DB: {}", file_path));
+                    .ok_or_else(|| format!("Inserted file missing from DB: {file_path}"));
             }
             CloudScanAction::MarkSeen => {
                 let file_id = existing_id.ok_or("Existing DB record is missing file id")?;
@@ -4697,8 +4689,7 @@ impl AFile {
                     }
                 } else {
                     return Err(format!(
-                        "Existing DB record is missing file id, skipping '{}'",
-                        file_path
+                        "Existing DB record is missing file id, skipping '{file_path}'"
                     ));
                 }
             } else {
@@ -4802,7 +4793,7 @@ impl AFile {
         };
         new_file
             .map(|f| (f, 1))
-            .ok_or_else(|| format!("Inserted file missing from DB: {}", file_path))
+            .ok_or_else(|| format!("Inserted file missing from DB: {file_path}"))
     }
 
     /// Clear the deferred-XMP marker once the background worker has merged
@@ -5525,7 +5516,7 @@ impl AFile {
             Path::new(name)
                 .file_stem()
                 .and_then(|stem| stem.to_str())
-                .map(|stem| stem.to_ascii_lowercase())
+                .map(str::to_ascii_lowercase)
         }
 
         fn video_match_stems(name: &str) -> Vec<String> {
@@ -5564,8 +5555,7 @@ impl AFile {
         ) -> bool {
             is_live_photo_image(candidate)
                 && lower_stem(&candidate.name)
-                    .map(|stem| video_stems.contains(&stem))
-                    .unwrap_or(false)
+                    .is_some_and(|stem| video_stems.contains(&stem))
         }
 
         fn has_content_identifier(candidate: &Candidate) -> bool {
@@ -5606,9 +5596,9 @@ impl AFile {
         let mut candidate_names = HashSet::new();
         for stem in affected_stems {
             for extension in ["heic", "heif", "hif", "jpg", "jpeg", "mov"] {
-                candidate_names.insert(format!("{}.{}", stem, extension));
+                candidate_names.insert(format!("{stem}.{extension}"));
             }
-            candidate_names.insert(format!("{}_hevc.mov", stem));
+            candidate_names.insert(format!("{stem}_hevc.mov"));
         }
 
         let conn = open_conn()?;
@@ -5953,7 +5943,7 @@ impl AFile {
             if album.excludes_path(Path::new(&folder.path)) { return Ok(0); }
             if album.file_types & 5 != 5 { return Self::clear_raw_jpeg_pairs_in_folder(folder_id); }
         }
-        fn stem(name: &str) -> Option<String> { Path::new(name).file_stem()?.to_str().map(|value| value.to_ascii_lowercase()) }
+        fn stem(name: &str) -> Option<String> { Path::new(name).file_stem()?.to_str().map(str::to_ascii_lowercase) }
         fn ext(name: &str) -> String { Path::new(name).extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase() }
         let files = Self::get_files_by_folder_id(folder_id)?;
         let mut companions = HashMap::<String, Vec<i64>>::new();
@@ -6081,8 +6071,7 @@ impl AFile {
         };
 
         let date_expr = format!(
-            "strftime('%Y-%m-%d', {}, 'unixepoch', 'localtime')",
-            date_col
+            "strftime('%Y-%m-%d', {date_col}, 'unixepoch', 'localtime')"
         );
         let query = format!(
             "SELECT {} AS group_date, COUNT(1)
@@ -6103,14 +6092,14 @@ impl AFile {
 
         let mut stmt = conn
             .prepare(&query)
-            .map_err(|e| format!("Failed to prepare query: {}", e))?;
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
 
         // Use collect() to simplify result collection
         let results: Vec<(String, i64)> = stmt
             .query_map(params![], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| format!("Query execution failed: {}", e))?
+            .map_err(|e| format!("Query execution failed: {e}"))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to process rows: {}", e))?;
+            .map_err(|e| format!("Failed to process rows: {e}"))?;
 
         Ok(results)
     }
@@ -6178,7 +6167,7 @@ impl AFile {
         query.push_str(" LIMIT ? OFFSET ?");
         let resolved_limit = if limit > 0 { limit } else { -1 };
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&resolved_limit);
         final_params.push(&offset);
         Self::query_files(&query, &final_params)
@@ -6280,8 +6269,7 @@ impl AFile {
                     "ASC"
                 };
                 format!(
-                    "CAST(group_id AS INTEGER) {}, label COLLATE NOCASE ASC",
-                    dir
+                    "CAST(group_id AS INTEGER) {dir}, label COLLATE NOCASE ASC"
                 )
             }
             GROUP_BY_FOLDER_PATH => match folder_sort {
@@ -6356,9 +6344,9 @@ impl AFile {
         query.push_str(&joins);
         query.push_str(&where_clause);
         if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
+            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
         } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
+            query.push_str(&format!(" AND {group_id_expr} = ?"));
         }
         sql_params.push(Box::new(group_id.to_string()));
 
@@ -6366,7 +6354,7 @@ impl AFile {
         query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
         query.push_str(" LIMIT ? OFFSET ?");
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&limit);
         final_params.push(&offset);
         Self::query_files(&query, &final_params)
@@ -6432,7 +6420,7 @@ impl AFile {
                     let file_index = file_index_cursor + group_file_offset + index as i64;
                     let file_id = file.id.unwrap_or(file_index);
                     rows.push(GroupedQueryRow::Item {
-                        row_id: format!("item-row-{}", file_id),
+                        row_id: format!("item-row-{file_id}"),
                         group_id: group.id.clone(),
                         file_index,
                         file: Box::new(file),
@@ -6480,13 +6468,13 @@ impl AFile {
     pub(crate) fn build_order_clause_values(sort_type: i64, sort_order: i64, random_seed: i64) -> String {
         let dir = if sort_order == 1 { "DESC" } else { "ASC" };
         match sort_type {
-            0 => format!("a.taken_date {}, a.id {}", dir, dir),
-            1 => format!("a.created_at {}, a.id {}", dir, dir),
-            2 => format!("a.modified_at {}, a.id {}", dir, dir),
-            3 => format!("a.name_pinyin {}, a.id {}", dir, dir),
+            0 => format!("a.taken_date {dir}, a.id {dir}"),
+            1 => format!("a.created_at {dir}, a.id {dir}"),
+            2 => format!("a.modified_at {dir}, a.id {dir}"),
+            3 => format!("a.name_pinyin {dir}, a.id {dir}"),
             4 => format!("{} {}, a.id {}", Self::ITEM_SIZE_SQL, dir, dir),
-            5 => format!("a.width {}, a.height {}, a.id {}", dir, dir, dir),
-            6 => format!("a.duration {}, a.id {}", dir, dir),
+            5 => format!("a.width {dir}, a.height {dir}, a.id {dir}"),
+            6 => format!("a.duration {dir}, a.id {dir}"),
             // A seed makes random order stable for every request in one virtualized
             // result set, while a new query can supply a different order.
             7 => {
@@ -6497,9 +6485,9 @@ impl AFile {
                 let seed = random_seed.rem_euclid(2_147_483_647);
                 format!("((({id_hash} | {seed}) - ({id_hash} & {seed}))), a.id")
             }
-            8 => format!("a.id {}", dir), // added order
+            8 => format!("a.id {dir}"), // added order
             9 => "a.id ASC".to_string(), // internal: stable append order during scanning
-            _ => format!("a.taken_date {}, a.id {}", dir, dir),
+            _ => format!("a.taken_date {dir}, a.id {dir}"),
         }
     }
 
@@ -6561,7 +6549,7 @@ impl AFile {
                 continue;
             }
             parts.push("LOWER(a.name) LIKE ?".to_string());
-            sql_params.push(Box::new(format!("%.{}", ext)));
+            sql_params.push(Box::new(format!("%.{ext}")));
         }
         if parts.is_empty() {
             return Err("Extension value required".to_string());
@@ -6581,7 +6569,7 @@ impl AFile {
             return Ok(match operator {
                 "contains" | "has" => "1 = 1".to_string(),
                 "not_contains" | "not_has" => "1 = 0".to_string(),
-                _ => return Err(format!("Unsupported name operator: {}", operator)),
+                _ => return Err(format!("Unsupported name operator: {operator}")),
             });
         }
         let name =
@@ -6589,14 +6577,14 @@ impl AFile {
         let name = name.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         match operator {
             "contains" | "has" => {
-                sql_params.push(Box::new(format!("%{}%", name)));
-                Ok(format!("{} LIKE ? ESCAPE '\\' COLLATE NOCASE", column))
+                sql_params.push(Box::new(format!("%{name}%")));
+                Ok(format!("{column} LIKE ? ESCAPE '\\' COLLATE NOCASE"))
             }
             "not_contains" | "not_has" => {
-                sql_params.push(Box::new(format!("%{}%", name)));
-                Ok(format!("{} NOT LIKE ? ESCAPE '\\' COLLATE NOCASE", column))
+                sql_params.push(Box::new(format!("%{name}%")));
+                Ok(format!("{column} NOT LIKE ? ESCAPE '\\' COLLATE NOCASE"))
             }
-            _ => Err(format!("Unsupported name operator: {}", operator)),
+            _ => Err(format!("Unsupported name operator: {operator}")),
         }
     }
 
@@ -6605,7 +6593,7 @@ impl AFile {
             "date_taken" => Ok("a.taken_date"),
             "date_created" => Ok("a.created_at"),
             "date_modified" => Ok("a.modified_at"),
-            _ => Err(format!("Unsupported date field: {}", field)),
+            _ => Err(format!("Unsupported date field: {field}")),
         }
     }
 
@@ -6639,7 +6627,7 @@ impl AFile {
             "day" | "days" => 1,
             "month" | "months" => 30,
             "year" | "years" => 365,
-            _ => return Err(format!("Unsupported relative date unit: {}", unit)),
+            _ => return Err(format!("Unsupported relative date unit: {unit}")),
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -6663,7 +6651,7 @@ impl AFile {
                 .ok_or_else(|| "Invalid month date".to_string())?,
             "this_year" => chrono::NaiveDate::from_ymd_opt(today.year(), 1, 1)
                 .ok_or_else(|| "Invalid year date".to_string())?,
-            _ => return Err(format!("Unsupported date period: {}", period)),
+            _ => return Err(format!("Unsupported date period: {period}")),
         };
         let end_date = today + chrono::Duration::days(1);
         let start = chrono::Local
@@ -6694,7 +6682,7 @@ impl AFile {
             "landscape" => Ok("(a.width > 0 AND a.height > 0 AND a.width > a.height)".to_string()),
             "portrait" => Ok("(a.width > 0 AND a.height > 0 AND a.height > a.width)".to_string()),
             "square" => Ok("(a.width > 0 AND a.height > 0 AND a.width = a.height)".to_string()),
-            _ => Err(format!("Unsupported orientation value: {}", orientation)),
+            _ => Err(format!("Unsupported orientation value: {orientation}")),
         }
     }
 
@@ -6710,42 +6698,42 @@ impl AFile {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} = ?", column));
+                conditions.push(format!("{column} = ?"));
                 sql_params.push(Box::new(v));
             }
             "neq" | "is_not" => {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} != ?", column));
+                conditions.push(format!("{column} != ?"));
                 sql_params.push(Box::new(v));
             }
             "gt" => {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} > ?", column));
+                conditions.push(format!("{column} > ?"));
                 sql_params.push(Box::new(v));
             }
             "gte" => {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} >= ?", column));
+                conditions.push(format!("{column} >= ?"));
                 sql_params.push(Box::new(v));
             }
             "lt" => {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} < ?", column));
+                conditions.push(format!("{column} < ?"));
                 sql_params.push(Box::new(v));
             }
             "lte" => {
                 let Some(v) = Self::smart_rule_i64(value) else {
                     return Err("Numeric value required".to_string());
                 };
-                conditions.push(format!("{} <= ?", column));
+                conditions.push(format!("{column} <= ?"));
                 sql_params.push(Box::new(v));
             }
             "between" => {
@@ -6759,13 +6747,13 @@ impl AFile {
                     .or_else(|| value.get("end"))
                     .and_then(Self::smart_rule_i64)
                     .ok_or_else(|| "Range end value required".to_string())?;
-                conditions.push(format!("{} BETWEEN ? AND ?", column));
+                conditions.push(format!("{column} BETWEEN ? AND ?"));
                 sql_params.push(Box::new(start));
                 sql_params.push(Box::new(end));
             }
-            "empty" => conditions.push(format!("({} IS NULL OR {} = 0)", column, column)),
-            "not_empty" => conditions.push(format!("({} IS NOT NULL AND {} > 0)", column, column)),
-            _ => return Err(format!("Unsupported numeric operator: {}", operator)),
+            "empty" => conditions.push(format!("({column} IS NULL OR {column} = 0)")),
+            "not_empty" => conditions.push(format!("({column} IS NOT NULL AND {column} > 0)")),
+            _ => return Err(format!("Unsupported numeric operator: {operator}")),
         }
         Ok(())
     }
@@ -6785,7 +6773,7 @@ impl AFile {
             let number = |value: &JsonValue| -> Result<i64, String> {
                 Self::smart_rule_i64(value)
                     .filter(|v| *v >= 0 && (field != "rating" || *v <= 5) && (field != "culling" || *v <= 2))
-                    .ok_or_else(|| format!("Invalid {} value", field))
+                    .ok_or_else(|| format!("Invalid {field} value"))
             };
             if operator == "between" {
                 let start = number(value.get("min").or_else(|| value.get("start")).unwrap_or(&JsonValue::Null))?;
@@ -6805,7 +6793,7 @@ impl AFile {
                 let condition =
                     Self::build_file_type_condition(mask).unwrap_or_else(|| "1 = 1".to_string());
                 Ok(if matches!(operator, "is_not" | "neq" | "not_in") {
-                    format!("NOT {}", condition)
+                    format!("NOT {condition}")
                 } else {
                     condition
                 })
@@ -6826,20 +6814,20 @@ impl AFile {
                         "a.media_subtype = 'raw_jpeg_pair'",
                         "(a.media_subtype IS NULL OR a.media_subtype != 'raw_jpeg_pair')",
                     ),
-                    other => return Err(format!("Unsupported media subtype: {}", other)),
+                    other => return Err(format!("Unsupported media subtype: {other}")),
                 };
                 if matches!(operator, "is_not" | "neq" | "not_in") {
                     Ok(negative.to_string())
                 } else if matches!(operator, "is" | "eq" | "in") {
                     Ok(positive.to_string())
                 } else {
-                    Err(format!("Unsupported media subtype operator: {}", operator))
+                    Err(format!("Unsupported media subtype operator: {operator}"))
                 }
             }
             "extension" => {
                 let condition = Self::build_smart_extension_condition(value, sql_params)?;
                 Ok(if matches!(operator, "is_not" | "not_in" | "neq") {
-                    format!("NOT {}", condition)
+                    format!("NOT {condition}")
                 } else {
                     condition
                 })
@@ -6877,13 +6865,13 @@ impl AFile {
                         let (start, end) = Self::smart_rule_date_period_range(value)?;
                         sql_params.push(Box::new(start));
                         sql_params.push(Box::new(end));
-                        Ok(format!("{} >= ? AND {} < ?", date_col, date_col))
+                        Ok(format!("{date_col} >= ? AND {date_col} < ?"))
                     }
                     "before" | "lt" => {
                         let v = Self::smart_rule_date_value(value, "value")
                             .ok_or_else(|| "Date value required".to_string())?;
                         sql_params.push(Box::new(v));
-                        Ok(format!("{} < ?", date_col))
+                        Ok(format!("{date_col} < ?"))
                     }
                     "on" => {
                         let v = Self::smart_rule_date_value(value, "value")
@@ -6891,14 +6879,14 @@ impl AFile {
                         let (start, end) = Self::smart_rule_day_range(v)?;
                         sql_params.push(Box::new(start));
                         sql_params.push(Box::new(end));
-                        Ok(format!("({} >= ? AND {} < ?)", date_col, date_col))
+                        Ok(format!("({date_col} >= ? AND {date_col} < ?)"))
                     }
                     "after" | "gt" => {
                         let v = Self::smart_rule_date_value(value, "value")
                             .ok_or_else(|| "Date value required".to_string())?;
                         let (_, end) = Self::smart_rule_day_range(v)?;
                         sql_params.push(Box::new(end));
-                        Ok(format!("{} >= ?", date_col))
+                        Ok(format!("{date_col} >= ?"))
                     }
                     "between" => {
                         let start = Self::smart_rule_date_value(value, "start")
@@ -6908,19 +6896,19 @@ impl AFile {
                         if start >= end { return Err("Date range start must precede end".to_string()); }
                         sql_params.push(Box::new(start));
                         sql_params.push(Box::new(end));
-                        Ok(format!("{} >= ? AND {} < ?", date_col, date_col))
+                        Ok(format!("{date_col} >= ? AND {date_col} < ?"))
                     }
                     "in_last" => {
                         let cutoff = Self::smart_rule_relative_date_cutoff(value)?;
                         sql_params.push(Box::new(cutoff));
-                        Ok(format!("{} >= ?", date_col))
+                        Ok(format!("{date_col} >= ?"))
                     }
                     "older_than" => {
                         let cutoff = Self::smart_rule_relative_date_cutoff(value)?;
                         sql_params.push(Box::new(cutoff));
-                        Ok(format!("{} < ?", date_col))
+                        Ok(format!("{date_col} < ?"))
                     }
-                    _ => Err(format!("Unsupported date operator: {}", operator)),
+                    _ => Err(format!("Unsupported date operator: {operator}")),
                 }
             }
             "size" => {
@@ -6961,7 +6949,7 @@ impl AFile {
             }
             "orientation" => {
                 if operator != "is" && operator != "eq" {
-                    return Err(format!("Unsupported orientation operator: {}", operator));
+                    return Err(format!("Unsupported orientation operator: {operator}"));
                 }
                 Self::build_smart_orientation_condition(value)
             }
@@ -6987,7 +6975,7 @@ impl AFile {
                     sql_params.push(Box::new(id));
                     Ok("NOT EXISTS (WITH RECURSIVE descendants(id) AS (SELECT id FROM atags WHERE id=? UNION ALL SELECT t.id FROM atags t JOIN descendants d ON t.parent_id=d.id) SELECT 1 FROM afile_tags ft JOIN descendants d ON d.id=ft.tag_id WHERE ft.file_id=a.id)".to_string())
                 } else {
-                    Err(format!("Unsupported tag operator: {}", operator))
+                    Err(format!("Unsupported tag operator: {operator}"))
                 }
             }
             "person" => {
@@ -7006,7 +6994,7 @@ impl AFile {
                     sql_params.push(Box::new(id));
                     Ok("NOT EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.person_id = ?)".to_string())
                 } else {
-                    Err(format!("Unsupported person operator: {}", operator))
+                    Err(format!("Unsupported person operator: {operator}"))
                 }
             }
             "album" => {
@@ -7018,14 +7006,14 @@ impl AFile {
                 } else if matches!(operator, "is_not" | "neq") {
                     Ok("b.album_id != ?".to_string())
                 } else {
-                    Err(format!("Unsupported album operator: {}", operator))
+                    Err(format!("Unsupported album operator: {operator}"))
                 }
             }
             "collection" => {
                 if matches!(operator, "empty" | "not_empty") {
                     let condition = "EXISTS (SELECT 1 FROM acollections_files cf WHERE cf.file_id = a.id)";
                     return Ok(if operator == "empty" {
-                        format!("NOT ({})", condition)
+                        format!("NOT ({condition})")
                     } else {
                         condition.to_string()
                     });
@@ -7037,9 +7025,9 @@ impl AFile {
                 if matches!(operator, "is" | "eq") {
                     Ok(condition.to_string())
                 } else if matches!(operator, "is_not" | "neq") {
-                    Ok(format!("NOT ({})", condition))
+                    Ok(format!("NOT ({condition})"))
                 } else {
-                    Err(format!("Unsupported collection operator: {}", operator))
+                    Err(format!("Unsupported collection operator: {operator}"))
                 }
             }
             "camera" | "lens" | "location" => {
@@ -7050,16 +7038,16 @@ impl AFile {
                         _ => &["a.geo_cc", "a.geo_admin1", "a.geo_name"],
                     };
                     let condition = columns.iter()
-                        .map(|column| format!("TRIM(COALESCE({}, '')) != ''", column))
+                        .map(|column| format!("TRIM(COALESCE({column}, '')) != ''"))
                         .collect::<Vec<_>>().join(" OR ");
                     return Ok(if operator == "empty" {
-                        format!("NOT ({})", condition)
+                        format!("NOT ({condition})")
                     } else {
-                        format!("({})", condition)
+                        format!("({condition})")
                     });
                 }
                 let id = Self::smart_rule_string(value)
-                    .ok_or_else(|| format!("{} id required", field))?;
+                    .ok_or_else(|| format!("{field} id required"))?;
                 let parts: Vec<&str> = id.split("||").collect();
                 let mut conditions = Vec::new();
                 match field {
@@ -7100,16 +7088,16 @@ impl AFile {
                     _ => {}
                 }
                 if conditions.is_empty() {
-                    return Err(format!("{} id required", field));
+                    return Err(format!("{field} id required"));
                 }
                 let condition = format!("({})", conditions.join(" AND "));
                 Ok(if matches!(operator, "not_has" | "is_not" | "neq") {
-                    format!("NOT COALESCE({}, 0)", condition)
+                    format!("NOT COALESCE({condition}, 0)")
                 } else {
                     condition
                 })
             }
-            _ => Err(format!("Unsupported smart rule field: {}", field)),
+            _ => Err(format!("Unsupported smart rule field: {field}")),
         }
     }
 
@@ -7207,7 +7195,7 @@ impl AFile {
         } else {
             format!("{}{}{}", Self::build_count_query(), joins, where_clause)
         };
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         Self::query_count_and_sum(&sql, &final_params)
     }
 
@@ -7229,7 +7217,7 @@ impl AFile {
         ));
         query.push_str(" LIMIT ? OFFSET ?");
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&limit);
         final_params.push(&offset);
         Self::query_files(&query, &final_params)
@@ -7257,9 +7245,9 @@ impl AFile {
         query.push_str(&joins);
         query.push_str(&where_clause);
         if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
+            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
         } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
+            query.push_str(&format!(" AND {group_id_expr} = ?"));
         }
         sql_params.push(Box::new(group_id.to_string()));
 
@@ -7270,7 +7258,7 @@ impl AFile {
         ));
         query.push_str(" LIMIT ? OFFSET ?");
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&limit);
         final_params.push(&offset);
         Self::query_files(&query, &final_params)
@@ -7373,7 +7361,7 @@ impl AFile {
             Ok(engine) if engine.is_loaded() => "AI Models Loaded".into(),
             Ok(_) => "AI Engine Initialized (Models Not Loaded)".into(),
             Err(std::sync::TryLockError::WouldBlock) => "AI Models Loading or Busy".into(),
-            Err(error) => format!("AI initialization failed: {}", error),
+            Err(error) => format!("AI initialization failed: {error}"),
         }
     }
 
@@ -7456,8 +7444,7 @@ impl AFile {
                         Ok(res) => res?,
                         Err(_) => {
                             return Err(format!(
-                                "Embedding panic while encoding original image: {}",
-                                file_path
+                                "Embedding panic while encoding original image: {file_path}"
                             ))
                         }
                     },
@@ -7467,8 +7454,7 @@ impl AFile {
                 Ok(res) => res?,
                 Err(_) => {
                     return Err(format!(
-                        "Embedding panic while encoding original image: {}",
-                        file_path
+                        "Embedding panic while encoding original image: {file_path}"
                     ))
                 }
             },
@@ -7476,7 +7462,7 @@ impl AFile {
 
         // 5. Save to DB
         let _ =
-            Self::update_embedding(file_id, embedding).map_err(|e| format!("DB Error: {}", e))?;
+            Self::update_embedding(file_id, embedding).map_err(|e| format!("DB Error: {e}"))?;
 
         Ok("Embedding generated and saved".to_string())
     }
@@ -7538,7 +7524,7 @@ impl AFile {
         let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
         for entry in walkdir::WalkDir::new(&album.path)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
         {
             if entry.file_type().is_file() {
                 existing.insert(entry.path().to_string_lossy().to_lowercase());
@@ -7951,7 +7937,7 @@ impl AThumb {
     fn acquire_generation_guard(file_id: i64, thumbnail_size: u32) -> ThumbGenerationGuard {
         let key = Self::generation_lock_key(file_id, thumbnail_size);
         let locks = thumb_generation_locks();
-        let mut active = locks.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = locks.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
         loop {
             if !active.contains(&key) {
@@ -7962,7 +7948,7 @@ impl AThumb {
             active = locks
                 .available
                 .wait(active)
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
@@ -8042,7 +8028,7 @@ impl AThumb {
                     if let Ok(metadata) = fs::metadata(path) {
                         hasher.update(&metadata.len().to_le_bytes());
                         let modified = metadata.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-                        hasher.update(&modified.map(|time| time.as_nanos()).unwrap_or_default().to_le_bytes());
+                        hasher.update(&modified.map_or_default(|time| time.as_nanos()).to_le_bytes());
                     }
                 }
             }
@@ -8075,7 +8061,7 @@ impl AThumb {
             .join(album_id.to_string());
         Ok(cache_root
             .join(&thumb_key[0..2])
-            .join(format!("{}.{}", thumb_key, extension)))
+            .join(format!("{thumb_key}.{extension}")))
     }
 
     fn read_thumb_cache_bytes(
@@ -8145,7 +8131,7 @@ impl AThumb {
             let _lease = t_storage::DbConnectionLease::acquire()?;
             let db_path = crate::t_storage::get_library_db_path(&target_library_id)?;
             let conn = rusqlite::Connection::open(&db_path)
-                .map_err(|e| format!("Failed to open library DB: {}", e))?;
+                .map_err(|e| format!("Failed to open library DB: {e}"))?;
             let mut stmt = conn
                 .prepare("SELECT thumb_key FROM athumbs WHERE thumb_key IS NOT NULL")
                 .map_err(|e| e.to_string())?;
@@ -8169,7 +8155,7 @@ impl AThumb {
             files_removed: 0,
             bytes_freed: 0,
         };
-        for entry in WalkDir::new(cache_root).into_iter().filter_map(|entry| entry.ok()) {
+        for entry in WalkDir::new(cache_root).into_iter().filter_map(std::result::Result::ok) {
             if !entry.file_type().is_file()
                 || !entry.path().extension().and_then(|ext| ext.to_str())
                     .is_some_and(|ext| Self::CACHE_EXTENSIONS.contains(&ext))
@@ -8269,7 +8255,7 @@ impl AThumb {
             if let Err(error) =
                 Self::relocate_thumb_cache_for_key(&library_id, thumb_key, old_album_id, new_album_id)
             {
-                eprintln!("Error while relocating folder thumbnail cache: {}", error);
+                eprintln!("Error while relocating folder thumbnail cache: {error}");
             }
         }
     }
@@ -8713,8 +8699,7 @@ impl AThumb {
             .join(",");
         let query = format!(
             "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at
-            FROM athumbs WHERE file_id IN ({})",
-            placeholders
+            FROM athumbs WHERE file_id IN ({placeholders})"
         );
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
@@ -9551,7 +9536,7 @@ pub const DB_CORRUPTED_MSG: &str = "Database is corrupted. Please switch to anot
 fn corrupted_path_guard() -> std::sync::MutexGuard<'static, Option<String>> {
     CORRUPTED_DB_PATH
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Cheap, path-relative corruption check for the hot `open_conn` path: the caller has already
@@ -9566,7 +9551,7 @@ pub fn is_database_corrupted() -> bool {
         Err(e) => {
             // This bool is the sole signal behind the startup guards and the UI banner; a transient
             // config-read failure must be diagnosable rather than silently reported as healthy.
-            eprintln!("is_database_corrupted: failed to resolve current db path: {}", e);
+            eprintln!("is_database_corrupted: failed to resolve current db path: {e}");
             false
         }
     }
@@ -9660,23 +9645,23 @@ impl DerefMut for PooledConn {
 
 fn setup_conn(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| format!("Failed to set SQLite busy timeout: {}", e))?;
+        .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
         row.get::<_, String>(0)
     })
-    .map_err(|e| format!("Failed to enable WAL mode: {}", e))?;
+    .map_err(|e| format!("Failed to enable WAL mode: {e}"))?;
     conn.execute("PRAGMA synchronous = NORMAL", [])
-        .map_err(|e| format!("Failed to set SQLite synchronous mode: {}", e))?;
+        .map_err(|e| format!("Failed to set SQLite synchronous mode: {e}"))?;
     conn.execute("PRAGMA foreign_keys = ON", [])
-        .map_err(|e| format!("Failed to enable foreign keys: {}", e))?;
+        .map_err(|e| format!("Failed to enable foreign keys: {e}"))?;
     Ok(())
 }
 
 fn create_conn() -> Result<(String, Connection), String> {
     let path = t_storage::get_current_db_path()
-        .map_err(|e| format!("Failed to get the database file path: {}", e))?;
+        .map_err(|e| format!("Failed to get the database file path: {e}"))?;
     let conn = Connection::open(&path)
-        .map_err(|e| format!("Failed to open database connection: {}", e))?;
+        .map_err(|e| format!("Failed to open database connection: {e}"))?;
     setup_conn(&conn)?;
     Ok((path, conn))
 }
@@ -9718,7 +9703,7 @@ pub(crate) fn open_conn() -> Result<PooledConn, String> {
         return Ok(PooledConn::new((path, conn), lease));
     }
     let current_path = t_storage::get_current_db_path()
-        .map_err(|e| format!("Failed to get the database file path: {}", e))?;
+        .map_err(|e| format!("Failed to get the database file path: {e}"))?;
     if is_path_corrupted(&current_path) {
         return Err(DB_CORRUPTED_MSG.to_string());
     }
@@ -9747,13 +9732,13 @@ pub fn create_db() -> Result<(), String> {
         // is_corruption_error fallback below still catches genuine corruption.
         match database_is_corrupt(&path) {
             Ok(true) => {
-                eprintln!("create_db: corruption detected for '{}'", path);
+                eprintln!("create_db: corruption detected for '{path}'");
                 mark_db_corrupted(&path);
                 return Err(DB_CORRUPTED_MSG.to_string());
             }
             Ok(false) => {}
             Err(e) => {
-                eprintln!("create_db: integrity pre-check skipped ({}); falling back to migration open", e)
+                eprintln!("create_db: integrity pre-check skipped ({e}); falling back to migration open")
             }
         }
     }
@@ -9765,7 +9750,7 @@ pub fn create_db() -> Result<(), String> {
             Ok(())
         }
         Err(err) if is_corruption_error(&err) => {
-            eprintln!("create_db: database corruption detected for '{}': {}", path, err);
+            eprintln!("create_db: database corruption detected for '{path}': {err}");
             mark_db_corrupted(&path);
             Err(DB_CORRUPTED_MSG.to_string())
         }
@@ -10712,8 +10697,7 @@ mod album_filter_tests {
         let query_ids = |params: &QueryParams| {
             let (joins, conditions, values) = AFile::build_search_query_parts(params);
             let sql = format!(
-                "SELECT a.id FROM afiles a JOIN afolders b ON b.id=a.folder_id {}{} ORDER BY a.id",
-                joins, conditions
+                "SELECT a.id FROM afiles a JOIN afolders b ON b.id=a.folder_id {joins}{conditions} ORDER BY a.id"
             );
             let mut stmt = conn.prepare(&sql).unwrap();
             stmt.query_map(params_from_iter(values.iter()), |r| r.get::<_, i64>(0))
@@ -10730,8 +10714,7 @@ mod album_filter_tests {
         let smart: SmartQueryParams = serde_json::from_value(serde_json::json!({"sortType":0,"sortOrder":0,"rules":[{"id":"rating","field":"rating","operator":"eq","value":5}]})).unwrap();
         let (joins, conditions, values, _) = AFile::build_smart_query_parts(&smart).unwrap();
         let sql = format!(
-            "SELECT a.id FROM afiles a JOIN afolders b ON b.id=a.folder_id {}{} ORDER BY a.id",
-            joins, conditions
+            "SELECT a.id FROM afiles a JOIN afolders b ON b.id=a.folder_id {joins}{conditions} ORDER BY a.id"
         );
         let ids = conn
             .prepare(&sql)
@@ -11327,8 +11310,7 @@ mod smart_folder_name_tests {
                 &rule, &mut Vec::new(), &mut false, &mut params,
             ).unwrap();
             let ids: Vec<i64> = conn.prepare(&format!(
-                "SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE {} ORDER BY a.id",
-                condition,
+                "SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id WHERE {condition} ORDER BY a.id",
             )).unwrap().query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))
                 .unwrap().collect::<Result<_, _>>().unwrap();
             assert_eq!(ids, expected);
@@ -11348,7 +11330,7 @@ mod smart_folder_name_tests {
                     ).unwrap();
                     let alias = column.split('.').next().unwrap();
                     let matches: Vec<String> = conn.prepare(&format!(
-                        "SELECT name FROM names {} WHERE {}", alias, condition,
+                        "SELECT name FROM names {alias} WHERE {condition}",
                     )).unwrap().query_map(rusqlite::params_from_iter(params.iter()), |row| row.get(0))
                         .unwrap().collect::<Result<_, _>>().unwrap();
                     if operator == "contains" {
@@ -11375,7 +11357,7 @@ mod smart_folder_name_tests {
                 ).unwrap();
                 assert_eq!(condition, if operator == "contains" { "1 = 1" } else { "1 = 0" });
                 let matches: usize = conn.prepare(&format!(
-                    "SELECT COUNT(*) FROM names WHERE {}", condition,
+                    "SELECT COUNT(*) FROM names WHERE {condition}",
                 )).unwrap().query_row([], |row| row.get(0)).unwrap();
                 assert_eq!(matches, expected);
             }

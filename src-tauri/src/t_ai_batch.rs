@@ -32,8 +32,7 @@ pub fn batch_size() -> usize {
     std::env::var("LAP_AI_BATCH")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .map(|n| n.clamp(1, 32))
-        .unwrap_or(DEFAULT_BATCH)
+        .map_or(DEFAULT_BATCH, |n| n.clamp(1, 32))
 }
 
 struct Slot {

@@ -71,7 +71,7 @@ fn build_rename_plan(
     let new_stem = Path::new(new_name)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .ok_or_else(|| format!("Invalid new file name: {}", new_name))?;
+        .ok_or_else(|| format!("Invalid new file name: {new_name}"))?;
     let mut plans = Vec::new();
     let mut seen_sidecar_paths = HashSet::new();
 
@@ -175,8 +175,7 @@ pub(crate) fn rollback_rename_changes(
     if let Some(new_file_path) = new_file_path {
         if let Err(error) = fs::rename(new_file_path, old_file_path) {
             eprintln!(
-                "Failed to rollback primary rename '{}' to '{}': {}",
-                new_file_path, old_file_path, error
+                "Failed to rollback primary rename '{new_file_path}' to '{old_file_path}': {error}"
             );
         }
     }
@@ -186,7 +185,7 @@ pub(crate) fn rollback_rename_changes(
         .map(|(file_id, (name, name_pinyin))| (*file_id, name.clone(), name_pinyin.clone()))
         .collect::<Vec<_>>();
     if let Err(error) = AFile::batch_update_names(&db_updates) {
-        eprintln!("Failed to rollback file names in DB: {}", error);
+        eprintln!("Failed to rollback file names in DB: {error}");
     }
 }
 
@@ -269,8 +268,8 @@ pub(crate) fn apple_aae_sidecar_paths(file_path: &str) -> Vec<PathBuf> {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return Vec::new();
     };
-    let direct_name = format!("{}.aae", stem).to_ascii_lowercase();
-    let full_name = format!("{}.aae", file_name).to_ascii_lowercase();
+    let direct_name = format!("{stem}.aae").to_ascii_lowercase();
+    let full_name = format!("{file_name}.aae").to_ascii_lowercase();
 
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
@@ -370,7 +369,7 @@ pub(crate) fn file_record_for_path(file_path: &str) -> Result<Option<AFile>, Str
     let parent = path
         .parent()
         .and_then(|parent| parent.to_str())
-        .ok_or_else(|| format!("Invalid file path: {}", file_path))?;
+        .ok_or_else(|| format!("Invalid file path: {file_path}"))?;
     let Some(folder) = AFolder::fetch(parent)? else {
         return Ok(None);
     };
@@ -450,7 +449,7 @@ fn build_apple_sidecar_transfer_plan_from_sources(
                 let Some(ext) = old_path.extension().and_then(|ext| ext.to_str()) else {
                     continue;
                 };
-                let new_path = target_parent.join(format!("{}.{}", target_stem, ext));
+                let new_path = target_parent.join(format!("{target_stem}.{ext}"));
                 if old_path != &new_path {
                     plans.push(SidecarTransferPlan {
                         old_path: old_path.clone(),
@@ -490,10 +489,10 @@ fn build_aae_transfer_target_name(
     let ext = old_path.extension().and_then(|ext| ext.to_str())?;
     let old_name_lower = old_sidecar_name.to_ascii_lowercase();
 
-    if old_name_lower == format!("{}.{}", old_primary_stem, ext).to_ascii_lowercase() {
-        Some(format!("{}.{}", target_stem, ext))
-    } else if old_name_lower == format!("{}.{}", old_primary_name, ext).to_ascii_lowercase() {
-        Some(format!("{}.{}", target_name, ext))
+    if old_name_lower == format!("{old_primary_stem}.{ext}").to_ascii_lowercase() {
+        Some(format!("{target_stem}.{ext}"))
+    } else if old_name_lower == format!("{old_primary_name}.{ext}").to_ascii_lowercase() {
+        Some(format!("{target_name}.{ext}"))
     } else {
         None
     }
@@ -515,9 +514,9 @@ pub(crate) fn sibling_candidate_path(base: &Path, index: usize) -> PathBuf {
         .unwrap_or_default();
     let ext = base.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     let name = if ext.is_empty() {
-        format!("{}({})", stem, index)
+        format!("{stem}({index})")
     } else {
-        format!("{}({}).{}", stem, index, ext)
+        format!("{stem}({index}).{ext}")
     };
     parent.join(name)
 }
@@ -561,8 +560,7 @@ pub(crate) fn resolve_group_primary_target(
         }
     }
     Err(format!(
-        "Failed to resolve unique target path for {}",
-        file_path
+        "Failed to resolve unique target path for {file_path}"
     ))
 }
 
@@ -613,7 +611,7 @@ pub(crate) fn collect_replaced_file_ids_for_targets<'a, I>(
 pub(crate) fn rollback_copied_transfers(transfers: Vec<t_utils::TransferResult>) {
     for transfer in transfers.into_iter().rev() {
         if let Err(error) = transfer.rollback_copy() {
-            eprintln!("Failed to rollback copied sidecar: {}", error);
+            eprintln!("Failed to rollback copied sidecar: {error}");
         }
     }
 }
@@ -633,7 +631,7 @@ fn build_sidecar_rename_plan(
 ) -> Option<SidecarRenamePlan> {
     let parent = old_path.parent()?;
     let ext = old_path.extension().and_then(|ext| ext.to_str())?;
-    let new_name = format!("{}.{}", new_stem, ext);
+    let new_name = format!("{new_stem}.{ext}");
     let new_path = parent.join(&new_name);
     if old_path == new_path {
         return None;
@@ -659,10 +657,10 @@ fn build_aae_rename_plan(
     let ext = old_path.extension().and_then(|ext| ext.to_str())?;
     let old_name_lower = old_sidecar_name.to_ascii_lowercase();
     let new_sidecar_name =
-        if old_name_lower == format!("{}.{}", old_primary_stem, ext).to_ascii_lowercase() {
-            format!("{}.{}", new_stem, ext)
-        } else if old_name_lower == format!("{}.{}", old_primary_name, ext).to_ascii_lowercase() {
-            format!("{}.{}", new_name, ext)
+        if old_name_lower == format!("{old_primary_stem}.{ext}").to_ascii_lowercase() {
+            format!("{new_stem}.{ext}")
+        } else if old_name_lower == format!("{old_primary_name}.{ext}").to_ascii_lowercase() {
+            format!("{new_name}.{ext}")
         } else {
             return None;
         };

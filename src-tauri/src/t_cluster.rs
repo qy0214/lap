@@ -213,8 +213,7 @@ where
             let best_label = label_weights
                 .into_iter()
                 .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                .map(|(label, _)| label)
-                .unwrap_or(labels[node]);
+                .map_or(labels[node], |(label, _)| label);
 
             if labels[node] != best_label {
                 labels[node] = best_label;

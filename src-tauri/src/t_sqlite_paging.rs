@@ -71,7 +71,6 @@ pub fn defer_page_join(sql: &str) -> Option<String> {
         format!("SELECT a.id {inner_from}{order}{TAIL}")
     };
     Some(format!(
-        "{select_part} {} WHERE a.id IN ({inner_select}){order}",
-        BASE_FROM
+        "{select_part} {BASE_FROM} WHERE a.id IN ({inner_select}){order}"
     ))
 }

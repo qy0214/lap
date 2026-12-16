@@ -38,8 +38,7 @@ const EXTERNAL_PLAYER_REQUIRED_ERROR: &str = "video_requires_external_player";
 
 fn thumbnail_ffmpeg_threads() -> usize {
     let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     if logical_cores <= 8 { 2 } else { 4 }
 }
 
@@ -241,7 +240,7 @@ async fn probe_json_with_timeout(file_path: &str, timeout_secs: u64) -> Result<V
         .stderr(debug_stderr())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("ffprobe failed to spawn: {}", e))?;
+        .map_err(|e| format!("ffprobe failed to spawn: {e}"))?;
 
     // Dropping wait_with_output also drops the kill_on_drop child, so timeout
     // and request cancellation both terminate ffprobe instead of orphaning it.
@@ -263,8 +262,8 @@ async fn probe_json_with_timeout(file_path: &str, timeout_secs: u64) -> Result<V
                 ))
             }
         }
-        Ok(Err(e)) => Err(format!("ffprobe execution failed: {}", e)),
-        Err(_) => Err(format!("ffprobe timed out after {}s", timeout_secs)),
+        Ok(Err(e)) => Err(format!("ffprobe execution failed: {e}")),
+        Err(_) => Err(format!("ffprobe timed out after {timeout_secs}s")),
     }
 }
 
@@ -502,8 +501,7 @@ async fn run_thumbnail_command(
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!(
-            "thumbnail extraction timed out after {}s",
-            timeout_secs
+            "thumbnail extraction timed out after {timeout_secs}s"
         )),
     }
 }
@@ -541,20 +539,17 @@ pub async fn get_video_thumbnail(
     };
     let ffmpeg_threads = thumbnail_ffmpeg_threads().to_string();
     let filter = format!(
-        "scale=w={}:h={}:force_original_aspect_ratio=decrease",
-        thumbnail_size, thumbnail_size
+        "scale=w={thumbnail_size}:h={thumbnail_size}:force_original_aspect_ratio=decrease"
     );
 
     let primary_strategy = probe
-        .as_ref()
-        .map(|_| choose_thumbnail_strategy(probe_info.as_ref(), seek_time))
-        .unwrap_or_else(|| {
+        .as_ref().map_or_else(|| {
             if seek_time > 0 {
                 ThumbnailStrategy::FastSeek(seek_time)
             } else {
                 ThumbnailStrategy::FirstFrame
             }
-        });
+        }, |_| choose_thumbnail_strategy(probe_info.as_ref(), seek_time));
 
     match run_thumbnail_command(file_path, &ffmpeg_threads, &filter, &stream_map, primary_strategy, 20).await {
         Ok(result) => return Ok(result),
@@ -594,8 +589,7 @@ pub async fn get_video_thumbnail(
         Ok(result) => Ok(result),
         Err(err) => {
             eprintln!(
-                "FFmpeg total thumbnail failure for {}. Err: {}",
-                file_path, err
+                "FFmpeg total thumbnail failure for {file_path}. Err: {err}"
             );
             Ok(None)
         }
@@ -852,12 +846,12 @@ async fn is_moov_at_start_async(file_path: &str) -> Result<bool, String> {
     use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(file_path)
         .await
-        .map_err(|e| format!("failed to open video for moov scan: {}", e))?;
+        .map_err(|e| format!("failed to open video for moov scan: {e}"))?;
     let mut buf = vec![0u8; 1024 * 1024]; // 1MB scan buffer
     let n = file
         .read(&mut buf)
         .await
-        .map_err(|e| format!("failed to read video for moov scan: {}", e))?;
+        .map_err(|e| format!("failed to read video for moov scan: {e}"))?;
 
     let mut pos = 0usize;
     while pos.checked_add(8).is_some_and(|end| end <= n) {
@@ -1187,7 +1181,7 @@ pub async fn prepare_video(
                     VideoAction::Transcode
                 } else {
                     finish_video_request(&state, &player_id, request_id).await;
-                    return Err(format!("Probe failed: {}", e));
+                    return Err(format!("Probe failed: {e}"));
                 }
             }
         };
@@ -1373,7 +1367,7 @@ pub async fn prepare_video(
                             guard.remove(&player_id);
                             drop(guard);
                             finish_video_request(&state, &player_id, request_id).await;
-                            return Err(format!("Process crashed: {}", e));
+                            return Err(format!("Process crashed: {e}"));
                         }
                     }
                 } else {
@@ -1420,8 +1414,7 @@ pub async fn prepare_video(
             if let Some(stderr_task) = stderr_task {
                 if let Ok(err_log) = stderr_task.await {
                     eprintln!(
-                        "FFmpeg stage failed ({:?}) output:\n{}",
-                        current_action, err_log
+                        "FFmpeg stage failed ({current_action:?}) output:\n{err_log}"
                     );
                 }
             }
@@ -1439,7 +1432,7 @@ pub async fn prepare_video(
                 continue;
             }
             finish_video_request(&state, &player_id, request_id).await;
-            return Err(format!("FFmpeg failed: {}", final_status));
+            return Err(format!("FFmpeg failed: {final_status}"));
         }
     }
 }
@@ -1481,13 +1474,12 @@ async fn auto_cleanup_video_cache_async(dir: PathBuf) {
 
 async fn get_cache_filename_async(p: &str, ext: &str) -> String {
     let meta = tokio::fs::metadata(p).await.ok();
-    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
     let mtime = meta
         .as_ref()
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     format!("{:x}_{}_{}.{}", hash_id(p), size, mtime, ext)
 }
 

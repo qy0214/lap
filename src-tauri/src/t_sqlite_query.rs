@@ -33,11 +33,10 @@ impl AFile {
                     AND xf.album_id = {folder_alias}.album_id
                     AND (
                         {folder_alias}.path = xf.path
-                        OR instr({folder_alias}.path, xf.path || '{}') = 1
+                        OR instr({folder_alias}.path, xf.path || '{sep}') = 1
                     )
                 )
-            END)",
-            sep
+            END)"
         )
     }
 
@@ -116,7 +115,7 @@ impl AFile {
             )
         };
 
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         Self::query_count_and_sum(&sql, &final_params)
     }
@@ -147,7 +146,7 @@ impl AFile {
             Self::group_order_clause(params),
             item_size = Self::ITEM_SIZE_SQL
         );
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -193,7 +192,7 @@ impl AFile {
             Self::build_order_clause(params)
         );
         let group_id = group_id.to_string();
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         final_params.push(&group_id);
         Self::query_file_ids(&query, &final_params)
@@ -216,7 +215,7 @@ impl AFile {
              ORDER BY {}",
             Self::build_order_clause(params)
         );
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&collection_id);
         Self::query_file_ids(&query, &final_params)
     }
@@ -292,7 +291,7 @@ impl AFile {
                 2 => "a.modified_at",
                 _ => "a.taken_date",
             };
-            conditions.push(format!("{} >= ? AND {} < ?", date_col, date_col));
+            conditions.push(format!("{date_col} >= ? AND {date_col} < ?"));
             sql_params.push(Box::new(params.start_date));
             sql_params.push(Box::new(params.end_date));
         } else if params.start_date == -1 && params.end_date == -1 {
@@ -439,7 +438,7 @@ impl AFile {
             format!("{}{}{}", Self::build_count_query(), joins, where_clause)
         };
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         Self::query_count_and_sum(&sql, &final_params)
     }
 
@@ -464,7 +463,7 @@ impl AFile {
             Self::group_order_clause(params),
             item_size = Self::ITEM_SIZE_SQL
         );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -500,15 +499,15 @@ impl AFile {
              {joins}{where_clause}"
         );
         if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
+            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
         } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
+            query.push_str(&format!(" AND {group_id_expr} = ?"));
         }
         sql_params.push(Box::new(group_id.to_string()));
         query.push_str(" GROUP BY a.id");
         query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -552,7 +551,7 @@ impl AFile {
         }
         sql_params.push(Box::new(file_id));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let group_id = conn
             .query_row(&query, &final_params[..], |row| row.get::<_, String>(0))
@@ -591,7 +590,7 @@ impl AFile {
         }
         query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -627,7 +626,7 @@ impl AFile {
             Self::smart_group_order_clause(params),
             item_size = Self::ITEM_SIZE_SQL
         );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -667,9 +666,9 @@ impl AFile {
              {joins}{where_clause}"
         );
         if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {} = ?", group_id_expr));
+            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
         } else {
-            query.push_str(&format!(" AND {} = ?", group_id_expr));
+            query.push_str(&format!(" AND {group_id_expr} = ?"));
         }
         sql_params.push(Box::new(group_id.to_string()));
         query.push_str(" GROUP BY a.id");
@@ -678,7 +677,7 @@ impl AFile {
             Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed)
         ));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -709,7 +708,7 @@ impl AFile {
             Self::build_order_clause_values(params.sort_type, params.sort_order, params.random_seed)
         ));
 
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -752,7 +751,7 @@ impl AFile {
 
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&file_id);
 
         stmt.query_row(final_params.as_slice(), |row| row.get(0))
@@ -821,7 +820,7 @@ impl AFile {
         );
 
         let conn = open_conn()?;
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let timelines = stmt
             .query_map(final_params.as_slice(), |row| {
@@ -875,7 +874,7 @@ impl AFile {
 
         let conn = open_conn()?;
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&file_id);
 
         stmt.query_row(final_params.as_slice(), |row| row.get(0))
@@ -924,31 +923,24 @@ impl AFile {
         let query = format!(
             "WITH ranked_files AS (
                 SELECT 
-                    ROW_NUMBER() OVER (ORDER BY {} {}) - 1 AS position,
-                    {} AS year,
-                    {} AS month,
-                    {} AS date
+                    ROW_NUMBER() OVER (ORDER BY {date_field} {order_clause}) - 1 AS position,
+                    {year_extract} AS year,
+                    {month_extract} AS month,
+                    {date_extract} AS date
                 FROM afiles a
                 LEFT JOIN afolders b ON a.folder_id = b.id
-                {}
-                {}
+                {joins}
+                {where_clause}
             )
             SELECT year, month, date, MIN(position) as position
             FROM ranked_files
             WHERE year IS NOT NULL
             GROUP BY year, month, date
-            ORDER BY position ASC",
-            date_field,
-            order_clause,
-            year_extract,
-            month_extract,
-            date_extract,
-            joins,
-            where_clause
+            ORDER BY position ASC"
         );
 
         let conn = open_conn()?;
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
 
         let timelines = stmt
@@ -1253,7 +1245,7 @@ impl AGpsMapPoint {
              GROUP BY ROUND(gps_latitude, 2), ROUND(gps_longitude, 2)",
             AFile::build_order_clause(params), joins, where_clause,
         );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let points = stmt
             .query_map(final_params.as_slice(), |row| {
@@ -1266,7 +1258,7 @@ impl AGpsMapPoint {
                 })
             })
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
+            .filter_map(std::result::Result::ok)
             .collect();
         Ok(points)
     }

@@ -112,7 +112,7 @@ pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, 
 
 fn collect_samples(dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(std::result::Result::ok) {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -231,8 +231,7 @@ fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<Pha
         let mut timings = StageTimings::default();
         let found = engine
             .process_bytes_timed(bytes, &mut timings)
-            .map(|(faces, _)| faces)
-            .unwrap_or_default();
+            .map_or_default(|(faces, _)| faces);
         stages.merge(&timings);
         faces += found.len();
         per_sample.push(found);
@@ -349,7 +348,7 @@ fn run_pool(
         } = outcome
         {
             processed += 1;
-            let found = result.map(|(faces, _)| faces).unwrap_or_default();
+            let found = result.map_or_default(|(faces, _)| faces);
             faces += found.len();
             if let Some(slot) = per_sample.get_mut(file_id as usize) {
                 *slot = found;
@@ -449,8 +448,8 @@ fn equivalence(baseline: &[Vec<FaceData>], candidate: &[Vec<FaceData>]) -> Value
     };
 
     json!({
-        "face_count_baseline": baseline.iter().map(|v| v.len()).sum::<usize>(),
-        "face_count_candidate": candidate.iter().map(|v| v.len()).sum::<usize>(),
+        "face_count_baseline": baseline.iter().map(std::vec::Vec::len).sum::<usize>(),
+        "face_count_candidate": candidate.iter().map(std::vec::Vec::len).sum::<usize>(),
         "per_sample_count_diff": count_diff,
         "matched_faces": matched,
         "unmatched_faces": unmatched,
@@ -553,7 +552,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
     let detection_batch_dynamic = shapes
         .get("detection")
         .and_then(|v| v.get(0))
-        .and_then(|v| v.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .is_some_and(|dim| dim < 0);
 
     let serial = run_serial(&samples, &model_dir, 4)?;
@@ -590,7 +589,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
         "hardware": {
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "logical_cores": std::thread::available_parallelism().map(|n| n.get()).ok(),
+            "logical_cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
             "available_memory_mb": super::available_memory_mb(),
             "peak_rss_mb": peak_mb,
         },
@@ -655,7 +654,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
 /// Parse `lap bench ...` arguments. Returns None when the first argument is not
 /// the `bench` sub-command.
 pub fn parse_cli(args: &[String]) -> Option<Result<(BenchOptions, Option<PathBuf>), String>> {
-    if args.get(1).map(|a| a.as_str()) != Some("bench") {
+    if args.get(1).map(std::string::String::as_str) != Some("bench") {
         return None;
     }
     Some(parse_bench_args(args))
@@ -825,18 +824,16 @@ mod gpu_ep_probe {
         println!("model {} input {:?} -> {:?}", path.display(), shape, filled);
 
         let cpu_times = time_runs(&mut cpu, &filled, 3);
-        println!("cpu   : {:?}", cpu_times);
+        println!("cpu   : {cpu_times:?}");
 
         let devices: Vec<i32> = std::env::var("LAP_GPU_EP_PROBE_DEVICES")
-            .ok()
-            .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
-            .unwrap_or_else(|| vec![0, 1]);
+            .ok().map_or_else(|| vec![0, 1], |v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect());
         for device in devices {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut gpu = build(&path, Some(device));
                 time_runs(&mut gpu, &filled, 3)
             })) {
-                Ok(times) => println!("dml{device} : {:?}", times),
+                Ok(times) => println!("dml{device} : {times:?}"),
                 Err(_) => println!("dml{device} : session failed"),
             }
         }

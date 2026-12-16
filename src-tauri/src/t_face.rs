@@ -82,8 +82,7 @@ pub(crate) fn detect_model_path(model_dir: &std::path::Path) -> std::path::PathB
     let hq = model_dir.join(crate::t_common::DETECTION_MODEL_HQ);
     let light = model_dir.join(crate::t_common::DETECTION_MODEL);
     let force_fast = std::env::var("LAP_FACE_DET_MODEL")
-        .map(|v| v.eq_ignore_ascii_case("fast") || v == "500m")
-        .unwrap_or(false);
+        .is_ok_and(|v| v.eq_ignore_ascii_case("fast") || v == "500m");
     if !force_fast && hq.exists() {
         hq
     } else {
@@ -278,7 +277,7 @@ fn load_for_face_analysis(path: &str) -> Result<DynamicImage, String> {
         }
         // fall through to the generic decoder on failure
     }
-    image::open(path).map_err(|e| format!("Failed to open image: {}", e))
+    image::open(path).map_err(|e| format!("Failed to open image: {e}"))
 }
 
 type PendingFaceWrite = (i64, i32, Vec<(String, Vec<f32>)>);
@@ -315,25 +314,25 @@ fn flush_pending_face_writes(
     let tx = match db_conn.unchecked_transaction() {
         Ok(tx) => tx,
         Err(e) => {
-            eprintln!("Failed to begin face write batch: {}", e);
+            eprintln!("Failed to begin face write batch: {e}");
             pending.clear();
             return;
         }
     };
     for (file_id, status, faces) in pending.iter() {
         if let Err(e) = t_sqlite::Face::mark_scanned_with_conn(&tx, *file_id, *status) {
-            eprintln!("Failed to mark file {} as scanned: {}", file_id, e);
+            eprintln!("Failed to mark file {file_id} as scanned: {e}");
             continue;
         }
         for (bbox_json, embedding) in faces {
             match t_sqlite::Face::add_with_conn(&tx, *file_id, bbox_json, embedding) {
                 Ok(_) => *total_faces += 1,
-                Err(e) => eprintln!("Failed to store face: {}", e),
+                Err(e) => eprintln!("Failed to store face: {e}"),
             }
         }
     }
     if let Err(e) = tx.commit() {
-        eprintln!("Failed to commit face write batch: {}", e);
+        eprintln!("Failed to commit face write batch: {e}");
     }
     pending.clear();
 }
@@ -563,8 +562,7 @@ const FACE_TASK_QUEUE_CAPACITY: usize = 64;
 /// targets 80% of the cores, capped at 16 and by free memory.
 pub(crate) fn face_worker_count() -> usize {
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     let target = (cores * 4 / 5).clamp(2, FACE_WORKER_MAX);
     match available_memory_mb() {
         Some(mb) => {
@@ -588,8 +586,7 @@ pub(crate) fn face_worker_count() -> usize {
 /// split.
 pub(crate) fn face_worker_intra_threads(workers: usize) -> usize {
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     (cores / workers.max(1)).max(1)
 }
 
@@ -597,8 +594,7 @@ pub(crate) fn face_worker_intra_threads(workers: usize) -> usize {
 /// Windows; any value other than "0"/"false" keeps it on.
 fn lap_face_gpu_disabled() -> bool {
     std::env::var("LAP_FACE_GPU")
-        .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
 /// Acceleration preference coming from the settings UI.
@@ -651,8 +647,7 @@ fn gpu_runtime_failed() -> bool {
 fn note_gpu_runtime_failure(reason: &str) {
     if !GPU_RUNTIME_FAILED.swap(true, Ordering::Relaxed) {
         eprintln!(
-            "[face-index] DirectML failed at inference time ({}); falling back to the CPU pool for the rest of this session",
-            reason
+            "[face-index] DirectML failed at inference time ({reason}); falling back to the CPU pool for the rest of this session"
         );
     }
 }
@@ -753,15 +748,13 @@ pub(crate) fn list_dxgi_adapters() -> Vec<GpuAdapter> {
 fn adapter_label(id: i32) -> String {
     list_dxgi_adapters()
         .into_iter()
-        .find(|adapter| adapter.id == u32::try_from(id).unwrap_or(u32::MAX))
-        .map(|adapter| {
+        .find(|adapter| adapter.id == u32::try_from(id).unwrap_or(u32::MAX)).map_or_else(|| "unknown adapter".to_string(), |adapter| {
             if adapter.dedicated_vram_mb > 0 {
                 format!("{} ({} MB)", adapter.name, adapter.dedicated_vram_mb)
             } else {
                 adapter.name
             }
         })
-        .unwrap_or_else(|| "unknown adapter".to_string())
 }
 
 /// Per-device override for the DirectML device id (`LAP_FACE_GPU_DEVICE`), so a
@@ -850,7 +843,7 @@ fn build_session(
             ])
             .map_err(|e| e.to_string())?
             .commit_from_file(path)
-            .map_err(|e| format!("Failed to load model with DirectML: {}", e));
+            .map_err(|e| format!("Failed to load model with DirectML: {e}"));
         if let Ok(session) = result {
             return Ok((session, true));
         }
@@ -868,7 +861,7 @@ fn build_session(
         .with_intra_threads(intra_threads)
         .map_err(|e| e.to_string())?
         .commit_from_file(path)
-        .map_err(|e| format!("Failed to load model: {}", e))?;
+        .map_err(|e| format!("Failed to load model: {e}"))?;
     Ok((session, false))
 }
 
@@ -1101,8 +1094,7 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
             if !require_2x || gpu.as_secs_f64() * 2.0 < cpu.as_secs_f64() =>
         {
             println!(
-                "[face-index] DirectML EP active on device {id} (gpu {:.1?} vs cpu {:.1?})",
-                gpu, cpu
+                "[face-index] DirectML EP active on device {id} (gpu {gpu:.1?} vs cpu {cpu:.1?})"
             );
             GpuProbe {
                 cpu_ms,
@@ -1112,8 +1104,7 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
         }
         Some((id, gpu)) => {
             eprintln!(
-                "[face-index] DirectML device {id} is not 2x faster than CPU ({:.1?} vs {:.1?}); using CPU",
-                gpu, cpu
+                "[face-index] DirectML device {id} is not 2x faster than CPU ({gpu:.1?} vs {cpu:.1?}); using CPU"
             );
             GpuProbe {
                 cpu_ms,
@@ -1166,14 +1157,12 @@ impl FaceEngine {
         // Check if models exist
         if !detection_model_path.exists() {
             return Err(format!(
-                "Detection model not found at {:?}",
-                detection_model_path
+                "Detection model not found at {detection_model_path:?}"
             ));
         }
         if !embedding_model_path.exists() {
             return Err(format!(
-                "Embedding model not found at {:?}",
-                embedding_model_path
+                "Embedding model not found at {embedding_model_path:?}"
             ));
         }
 
@@ -1282,7 +1271,7 @@ impl FaceEngine {
                 .as_mut()
                 .unwrap()
                 .run(inputs!["input.1" => input_value])
-                .map_err(|e| format!("Detection inference error: {}", e))?;
+                .map_err(|e| format!("Detection inference error: {e}"))?;
 
             let mut all_detections = Vec::new();
             let strides = [8, 16, 32];
@@ -1311,10 +1300,10 @@ impl FaceEngine {
 
                 let (_, scores_data) = scores_tensor
                     .try_extract_tensor::<f32>()
-                    .map_err(|e| format!("Failed stride {} scores: {}", stride, e))?;
+                    .map_err(|e| format!("Failed stride {stride} scores: {e}"))?;
                 let (_, boxes_data) = boxes_tensor
                     .try_extract_tensor::<f32>()
-                    .map_err(|e| format!("Failed stride {} boxes: {}", stride, e))?;
+                    .map_err(|e| format!("Failed stride {stride} boxes: {e}"))?;
                 // SCRFD also regresses the 5 facial landmarks; without them the
                 // 112x112 crop is only a stretch-resize and the embedding loses
                 // accuracy on yawed faces. Missing output => box-only mode.
@@ -1501,12 +1490,12 @@ impl FaceEngine {
             .as_mut()
             .unwrap()
             .run(inputs!["input.1" => input_value])
-            .map_err(|e| format!("Embedding inference error: {}", e))?;
+            .map_err(|e| format!("Embedding inference error: {e}"))?;
 
         let embedding = &outputs[0];
         let (_, embedding_data) = embedding
             .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract embedding: {}", e))?;
+            .map_err(|e| format!("Failed to extract embedding: {e}"))?;
 
         // Normalize embedding to unit vector
         let emb_vec = embedding_data.to_vec();
@@ -1544,7 +1533,7 @@ impl FaceEngine {
         image_bytes: &[u8],
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let img = image::load_from_memory(image_bytes)
-            .map_err(|e| format!("Failed to load image from memory: {}", e))?;
+            .map_err(|e| format!("Failed to load image from memory: {e}"))?;
         self.process_dynamic_image(&img)
     }
 
@@ -1558,7 +1547,7 @@ impl FaceEngine {
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let decode_start = Instant::now();
         let img = image::load_from_memory(image_bytes)
-            .map_err(|e| format!("Failed to load image from memory: {}", e))?;
+            .map_err(|e| format!("Failed to load image from memory: {e}"))?;
         timings.decode_ns += t_utils::nanos_u64(decode_start.elapsed().as_nanos());
         self.process_dynamic_image_timed(&img, Some(timings))
     }
@@ -1785,7 +1774,7 @@ pub fn run_face_indexing(
         let (processed_count, existing_faces_count) = match t_sqlite::Face::get_stats() {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("Failed to get stats: {}", e);
+                eprintln!("Failed to get stats: {e}");
                 (0, 0)
             }
         };
@@ -1793,7 +1782,7 @@ pub fn run_face_indexing(
         let files = match t_sqlite::Face::get_unprocessed_image_files() {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("Failed to get unprocessed files: {}", e);
+                eprintln!("Failed to get unprocessed files: {e}");
                 let _ = app_handle.emit(
                     "face_index_finished",
                     serde_json::json!({
@@ -1842,7 +1831,7 @@ pub fn run_face_indexing(
         let db_conn = match t_sqlite::open_conn() {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("Failed to open DB connection for face indexing: {}", e);
+                eprintln!("Failed to open DB connection for face indexing: {e}");
                 let _ = app_handle.emit(
                     "face_index_finished",
                     serde_json::json!({
@@ -1984,8 +1973,7 @@ pub fn run_face_indexing(
                                         0,
                                     ) {
                                         eprintln!(
-                                            "Face worker failed to load models on CPU: {}",
-                                            cpu_err
+                                            "Face worker failed to load models on CPU: {cpu_err}"
                                         );
                                         let _ = result_tx
                                             .send(FaceTaskOutcome::WorkerStopped(cpu_err));
@@ -1998,7 +1986,7 @@ pub fn run_face_indexing(
                                 }
                             }
                             Err(e) => {
-                                eprintln!("Face worker failed to load models: {}", e);
+                                eprintln!("Face worker failed to load models: {e}");
                                 let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(e));
                                 break;
                             }
@@ -2130,7 +2118,7 @@ pub fn run_face_indexing(
         while let Ok(outcome) = result_rx.recv() {
             match outcome {
                 FaceTaskOutcome::WorkerStopped(reason) => {
-                    eprintln!("Face worker stopped early: {}", reason);
+                    eprintln!("Face worker stopped early: {reason}");
                 }
                 FaceTaskOutcome::Done {
                     file_id,
@@ -2175,7 +2163,7 @@ pub fn run_face_indexing(
                             pending_writes.push((file_id, status, face_rows));
                         }
                         Err(e) => {
-                            eprintln!("Failed to process image: {}", e);
+                            eprintln!("Failed to process image: {e}");
                             // Status 2 means the image was processed without a
                             // face result, so resume will not retry it.
                             pending_writes.push((file_id, 2, Vec::new()));
@@ -2288,7 +2276,7 @@ pub fn run_face_indexing(
         ) {
             Ok(count) => count,
             Err(e) => {
-                eprintln!("Clustering failed: {}", e);
+                eprintln!("Clustering failed: {e}");
                 0
             }
         };
@@ -2316,16 +2304,14 @@ pub mod eval;
 /// `LAP_FACE_LEGACY_ALIGN=1` restores the padded box crop.
 fn legacy_alignment_disabled() -> bool {
     std::env::var("LAP_FACE_LEGACY_ALIGN")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// Escape hatch used by `lap face-eval`: `LAP_FACE_BGR=1` feeds the detector
 /// BGR planes (the legacy behaviour) instead of RGB.
 fn detection_plane_bgr() -> bool {
     std::env::var("LAP_FACE_BGR")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 #[cfg(test)]

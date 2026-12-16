@@ -198,13 +198,13 @@ pub fn get_supported_format_extensions() -> SupportedFormatExtensions {
         .iter()
         .chain(t_common::FFMPEG_BACKED_IMGS.iter())
         .chain(t_common::AFFINITY_IMGS.iter())
-        .map(|ext| ext.to_string())
+        .map(std::string::ToString::to_string)
         .collect();
     let raw: Vec<String> = t_common::RAW_IMGS
         .iter()
-        .map(|ext| ext.to_string())
+        .map(std::string::ToString::to_string)
         .collect();
-    let video: Vec<String> = t_common::VIDEOS.iter().map(|ext| ext.to_string()).collect();
+    let video: Vec<String> = t_common::VIDEOS.iter().map(std::string::ToString::to_string).collect();
     let mut options: Vec<ExtensionOption> = image
         .iter()
         .chain(raw.iter())
@@ -395,7 +395,7 @@ pub async fn reset_db_storage_dir(
 fn revalidate_db_after_path_change() {
     t_sqlite::clear_conn_pool();
     if let Err(e) = t_sqlite::create_db() {
-        eprintln!("db storage dir changed: post-move create_db failed: {}", e);
+        eprintln!("db storage dir changed: post-move create_db failed: {e}");
     }
 }
 
@@ -460,7 +460,7 @@ pub async fn switch_library(app_handle: tauri::AppHandle, id: String) -> Result<
         }
     })
     .await
-    .map_err(|e| format!("Failed to join switch library task: {}", e))??;
+    .map_err(|e| format!("Failed to join switch library task: {e}"))??;
 
     if corrupted {
         return Ok(());
@@ -468,12 +468,12 @@ pub async fn switch_library(app_handle: tauri::AppHandle, id: String) -> Result<
     t_utils::restore_album_scopes(&app_handle)?;
     tauri::async_runtime::spawn_blocking(|| -> Result<(), String> {
         let mut albums = Album::get_all_albums()
-            .map_err(|e| format!("Error while checking albums after switching library: {}", e))?;
+            .map_err(|e| format!("Error while checking albums after switching library: {e}"))?;
         t_utils::refresh_all_album_accessibility(&mut albums);
         Ok(())
     })
     .await
-    .map_err(|e| format!("Failed to join album accessibility check: {}", e))??;
+    .map_err(|e| format!("Failed to join album accessibility check: {e}"))??;
     t_utils::start_folder_mtime_sync(app_handle);
     Ok(())
 }
@@ -482,8 +482,7 @@ pub async fn switch_library(app_handle: tauri::AppHandle, id: String) -> Result<
 #[tauri::command]
 pub fn get_device_profile() -> Result<serde_json::Value, String> {
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     let memory_mb = t_face::available_memory_mb();
     // Same rules the backend applies, so the frontend budget matches reality:
     // thumbnails keep `cores - 2` permits (2..=16), further capped by memory
@@ -525,7 +524,7 @@ pub async fn get_thumbnail_cache_size() -> Result<u64, String> {
 pub async fn get_library_info(id: String) -> Result<LibraryInfo, String> {
     tauri::async_runtime::spawn_blocking(move || t_config::get_library_info(&id))
         .await
-        .map_err(|e| format!("Failed to join library info task: {}", e))?
+        .map_err(|e| format!("Failed to join library info task: {e}"))?
 }
 
 /// save library state
@@ -554,7 +553,7 @@ pub fn get_all_albums(refresh_accessibility: bool) -> Result<Vec<Album>, String>
     // Best-effort: repair stale covers so the album list never renders a
     // broken thumbnail.
     let albums = Album::get_all_albums()
-        .map_err(|e| format!("Error while getting all albums: {}", e))?;
+        .map_err(|e| format!("Error while getting all albums: {e}"))?;
     for album in &albums {
         if let Some(album_id) = album.id {
             let _ = Album::auto_set_cover(album_id);
@@ -563,7 +562,7 @@ pub fn get_all_albums(refresh_accessibility: bool) -> Result<Vec<Album>, String>
 
     // Reload to reflect any repaired covers.
     let mut albums = Album::get_all_albums()
-        .map_err(|e| format!("Error while getting all albums: {}", e))?;
+        .map_err(|e| format!("Error while getting all albums: {e}"))?;
     if refresh_accessibility {
         t_utils::refresh_all_album_accessibility(&mut albums);
     } else {
@@ -635,7 +634,7 @@ pub async fn relink_album(
 #[tauri::command]
 pub fn get_album(album_id: i64) -> Result<Album, String> {
     let mut album = Album::get_album_by_id(album_id)
-        .map_err(|e| format!("Error while getting one album: {}", e))?;
+        .map_err(|e| format!("Error while getting one album: {e}"))?;
     t_utils::apply_album_accessibility(&mut album);
     Ok(album)
 }
@@ -647,7 +646,7 @@ pub async fn check_album_accessibility(album_id: i64) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (mut album, generation) = with_current_library(&library_id, || {
             let album = Album::get_album_by_id(album_id)
-                .map_err(|e| format!("Error while checking album accessibility: {}", e))?;
+                .map_err(|e| format!("Error while checking album accessibility: {e}"))?;
             Ok((album, t_utils::album_accessibility_generation()))
         })?;
         // Network I/O must not hold the library-switch lock. Ignore stale probes.
@@ -662,7 +661,7 @@ pub async fn check_album_accessibility(album_id: i64) -> Result<bool, String> {
 /// recount files for an album and return updated album
 #[tauri::command]
 pub fn recount_album(album_id: i64) -> Result<Album, String> {
-    Album::recount_album(album_id).map_err(|e| format!("Error while recounting album: {}", e))
+    Album::recount_album(album_id).map_err(|e| format!("Error while recounting album: {e}"))
 }
 
 #[tauri::command]
@@ -687,8 +686,7 @@ pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, 
     file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>, scan_immediately: Option<bool>) -> Result<Album, String> {
     t_utils::authorize_directory_scope(&app_handle, folder_path).map_err(|e| {
         format!(
-            "Error while authorizing album folder '{}': {}",
-            folder_path, e
+            "Error while authorizing album folder '{folder_path}': {e}"
         )
     })?;
 
@@ -763,15 +761,13 @@ pub async fn remove_album(state: State<'_, IndexCancellation>, id: i64) -> Resul
         let album_sync_lock = t_utils::album_sync_lock(id);
         let _album_sync_guard = album_sync_lock
             .lock()
-            .map_err(|_| format!("Album sync lock poisoned: {}", id))?;
+            .map_err(|_| format!("Album sync lock poisoned: {id}"))?;
         Album::delete_from_db(id)
-            .map_err(|e| format!("Error while removing album with id {}: {}", id, e))?
+            .map_err(|e| format!("Error while removing album with id {id}: {e}"))?
     };
     t_utils::release_album_sync_lock(id);
 
-    let library_id = crate::t_config::load_app_config()
-        .map(|c| c.current_library_id)
-        .unwrap_or_else(|_| "default".to_string());
+    let library_id = crate::t_config::load_app_config().map_or_else(|_| "default".to_string(), |c| c.current_library_id);
     if let Err(error) = crate::t_cache_storage::remove_album_cache(&library_id, id) {
         eprintln!("Album {id} was removed, but its thumbnail cache could not be cleaned: {error}");
     }
@@ -781,14 +777,14 @@ pub async fn remove_album(state: State<'_, IndexCancellation>, id: i64) -> Resul
 
 #[tauri::command]
 pub fn reorder_albums(items: Vec<AlbumDisplayOrder>) -> Result<usize, String> {
-    Album::reorder_display_order(items).map_err(|e| format!("Error while reordering albums: {}", e))
+    Album::reorder_display_order(items).map_err(|e| format!("Error while reordering albums: {e}"))
 }
 
 /// set album cover
 #[tauri::command]
 pub fn set_album_cover(id: i64, file_id: i64) -> Result<usize, String> {
     Album::update_column(id, "cover_file_id", &file_id)
-        .map_err(|e| format!("Error while setting album cover: {}", e))
+        .map_err(|e| format!("Error while setting album cover: {e}"))
 }
 
 /// index album
@@ -820,7 +816,7 @@ pub fn index_album(
         )
         .await
         {
-            eprintln!("Error indexing album {}: {}", album_id, e);
+            eprintln!("Error indexing album {album_id}: {e}");
         }
     });
     Ok(())
@@ -896,7 +892,7 @@ pub fn select_folder(
     if !t_utils::directory_accessible(folder_path) {
         if let Some(renamed_path) = find_renamed_sibling_folder(album_id, folder_path)? {
             t_utils::authorize_directory_scope(&app_handle, &renamed_path).map_err(|e| {
-                format!("Error while authorizing folder '{}': {}", renamed_path, e)
+                format!("Error while authorizing folder '{renamed_path}': {e}")
             })?;
             let inode = t_utils::FileInfo::new(&renamed_path)
                 .ok()
@@ -904,7 +900,7 @@ pub fn select_folder(
                 .filter(|inode| *inode != 0);
             AFolder::migrate_path_by_inode(album_id, &renamed_path, inode)?;
             return AFolder::fetch(&renamed_path)?.ok_or_else(|| {
-                format!("Renamed folder missing from DB: {}", renamed_path)
+                format!("Renamed folder missing from DB: {renamed_path}")
             });
         }
 
@@ -916,10 +912,10 @@ pub fn select_folder(
     }
 
     t_utils::authorize_directory_scope(&app_handle, folder_path)
-        .map_err(|e| format!("Error while authorizing folder '{}': {}", folder_path, e))?;
+        .map_err(|e| format!("Error while authorizing folder '{folder_path}': {e}"))?;
 
     AFolder::add_to_db(album_id, folder_path)
-        .map_err(|e| format!("Error while adding folder to DB: {}", e))
+        .map_err(|e| format!("Error while adding folder to DB: {e}"))
 }
 
 /// fetch folder and build a FileNode
@@ -933,7 +929,7 @@ pub async fn fetch_folder(
         t_utils::FileNode::build_nodes(&path, is_recursive, sort)
     })
     .await
-    .map_err(|e| format!("Failed to fetch folder: {}", e))?
+    .map_err(|e| format!("Failed to fetch folder: {e}"))?
 }
 
 /// count all files in a folder (include all sub-folders)
@@ -950,7 +946,7 @@ pub async fn count_folder(path: String, file_types: Option<i64>, excluded_folder
         })
     })
         .await
-        .map_err(|e| format!("Failed to count folder: {}", e))?
+        .map_err(|e| format!("Failed to count folder: {e}"))?
 }
 
 /// create a new folder
@@ -969,7 +965,7 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Result<Option<
     Ok(match new_folder_path {
         Some(new_path) => {
             if let Err(e) = Album::rename_root_folder(folder_path, &new_path) {
-                eprintln!("Error while renaming root folder in DB: {}", e);
+                eprintln!("Error while renaming root folder in DB: {e}");
                 return Ok(None);
             }
             Some(new_path)
@@ -1008,10 +1004,9 @@ pub fn move_folder(
         let rollback_error = transfer.rollback_move(Path::new(folder_path)).err();
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "Error while moving folder in DB: {}; rollback also failed: {}",
-                error, rollback_error
+                "Error while moving folder in DB: {error}; rollback also failed: {rollback_error}"
             ),
-            None => format!("Error while moving folder in DB: {}", error),
+            None => format!("Error while moving folder in DB: {error}"),
         });
     }
     if let Some(old_album_id) = old_album_id {
@@ -1039,10 +1034,9 @@ pub fn move_folder_outside_library(
         let rollback_error = transfer.rollback_move(Path::new(folder_path)).err();
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "Error while removing folder from DB: {}; rollback also failed: {}",
-                error, rollback_error
+                "Error while removing folder from DB: {error}; rollback also failed: {rollback_error}"
             ),
-            None => format!("Error while removing folder from DB: {}", error),
+            None => format!("Error while removing folder from DB: {error}"),
         });
     }
 
@@ -1074,10 +1068,9 @@ pub fn copy_folder(
             let rollback_error = transfer.rollback_copy().err();
             return Err(match rollback_error {
                 Some(rollback_error) => format!(
-                    "Error while adding copied folder to DB: {}; rollback also failed: {}",
-                    error, rollback_error
+                    "Error while adding copied folder to DB: {error}; rollback also failed: {rollback_error}"
                 ),
-                None => format!("Error while adding copied folder to DB: {}", error),
+                None => format!("Error while adding copied folder to DB: {error}"),
             });
         }
     }
@@ -1125,8 +1118,7 @@ fn folder_delete_contains(parent: &Path, child: &Path) -> bool {
     {
         let normalize = |path: &Path| {
             let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
-            PathBuf::from(path.strip_prefix("\\\\?\\unc\\").map(|rest| format!("\\\\{rest}"))
-                .unwrap_or_else(|| path.strip_prefix("\\\\?\\").unwrap_or(&path).to_string()))
+            PathBuf::from(path.strip_prefix("\\\\?\\unc\\").map_or_else(|| path.strip_prefix("\\\\?\\").unwrap_or(&path).to_string(), |rest| format!("\\\\{rest}")))
         };
         normalize(child).starts_with(normalize(parent))
     }
@@ -1310,7 +1302,7 @@ pub fn delete_folder(folder_path: &str, library_id: &str, expected_identity: &st
             }
         }
         let deleted_count = AFolder::delete_folder(folder_path)
-            .map_err(|e| format!("Error while deleting folder from DB: {}", e))?;
+            .map_err(|e| format!("Error while deleting folder from DB: {e}"))?;
         Ok(FolderTrashResult { deleted_count, can_delete_permanently: false, may_have_partially_completed: false, error: None })
     }))
 }
@@ -1325,7 +1317,7 @@ pub fn delete_folder_permanently(folder_path: &str, library_id: &str, expected_i
         t_utils::delete_folder_permanently(folder_path)?;
 
         AFolder::delete_folder(folder_path)
-            .map_err(|e| format!("Error while deleting folder from DB: {}", e))
+            .map_err(|e| format!("Error while deleting folder from DB: {e}"))
     }))
 }
 
@@ -1646,14 +1638,14 @@ mod external_app_env_tests {
 #[tauri::command]
 pub async fn get_query_count_and_sum(params: QueryParams) -> Result<(i64, i64), String> {
     AFile::get_query_count_and_sum(&params)
-        .map_err(|e| format!("Error while getting query files count: {}", e))
+        .map_err(|e| format!("Error while getting query files count: {e}"))
 }
 
 /// get query time line
 #[tauri::command]
 pub async fn get_query_time_line(params: QueryParams) -> Result<Vec<ATimeLine>, String> {
     AFile::get_query_time_line(&params)
-        .map_err(|e| format!("Error while getting query timeline: {}", e))
+        .map_err(|e| format!("Error while getting query timeline: {e}"))
 }
 
 /// get query file
@@ -1664,14 +1656,14 @@ pub async fn get_query_files(
     limit: i64,
 ) -> Result<Vec<AFile>, String> {
     AFile::get_query_files(&params, offset, limit)
-        .map_err(|e| format!("Error while getting query files: {}", e))
+        .map_err(|e| format!("Error while getting query files: {e}"))
 }
 
 /// Get file metadata for a bounded set of IDs without traversing a virtualized query.
 #[tauri::command]
 pub async fn get_files_by_ids(file_ids: Vec<i64>) -> Result<Vec<AFile>, String> {
     AFile::get_files_by_ids(&file_ids)
-        .map_err(|e| format!("Error while getting files by IDs: {}", e))
+        .map_err(|e| format!("Error while getting files by IDs: {e}"))
 }
 
 /// Get grouped render rows for a normal query.
@@ -1683,7 +1675,7 @@ pub async fn get_grouped_query_rows(
     limit: i64,
 ) -> Result<GroupedQueryResult, String> {
     AFile::get_grouped_query_rows(&params, offset, limit)
-        .map_err(|e| format!("Error while getting grouped query rows: {}", e))
+        .map_err(|e| format!("Error while getting grouped query rows: {e}"))
 }
 
 /// Get all file ids in one group for a normal query.
@@ -1691,7 +1683,7 @@ pub async fn get_grouped_query_rows(
 #[tauri::command]
 pub async fn get_group_file_ids(params: QueryParams, group_id: String) -> Result<Vec<i64>, String> {
     AFile::get_group_file_ids(&params, &group_id)
-        .map_err(|e| format!("Error while getting group file ids: {}", e))
+        .map_err(|e| format!("Error while getting group file ids: {e}"))
 }
 
 /// Get a file's index in the flattened grouped query result.
@@ -1701,7 +1693,7 @@ pub async fn get_grouped_file_position(
     file_id: i64,
 ) -> Result<Option<i64>, String> {
     AFile::get_grouped_file_position(&params, file_id)
-        .map_err(|e| format!("Error while getting grouped file position: {}", e))
+        .map_err(|e| format!("Error while getting grouped file position: {e}"))
 }
 
 /// Get all file ids in the current normal query.
@@ -1709,15 +1701,15 @@ pub async fn get_grouped_file_position(
 #[tauri::command]
 pub async fn get_query_file_ids(params: QueryParams) -> Result<Vec<i64>, String> {
     AFile::get_query_file_ids(&params)
-        .map_err(|e| format!("Error while getting query file ids: {}", e))
+        .map_err(|e| format!("Error while getting query file ids: {e}"))
 }
 
 #[tauri::command]
 pub async fn get_library_visible_counts(id: Option<String>) -> Result<t_sqlite::LibraryVisibleCounts, String> {
     tauri::async_runtime::spawn_blocking(move || AFile::get_library_visible_counts(id.as_deref()))
         .await
-        .map_err(|e| format!("Failed to join library count task: {}", e))?
-        .map_err(|e| format!("Error while getting library visible counts: {}", e))
+        .map_err(|e| format!("Failed to join library count task: {e}"))?
+        .map_err(|e| format!("Error while getting library visible counts: {e}"))
 }
 
 #[tauri::command]
@@ -1726,40 +1718,40 @@ pub async fn get_query_file_position(
     file_id: i64,
 ) -> Result<Option<i64>, String> {
     AFile::get_query_file_position(&params, file_id)
-        .map_err(|e| format!("Error while getting query file position: {}", e))
+        .map_err(|e| format!("Error while getting query file position: {e}"))
 }
 
 // collection
 
 #[tauri::command]
 pub fn list_collections() -> Result<Vec<ACollection>, String> {
-    ACollection::list().map_err(|e| format!("Error while listing collections: {}", e))
+    ACollection::list().map_err(|e| format!("Error while listing collections: {e}"))
 }
 
 #[tauri::command]
 pub fn get_collection_counts() -> Result<HashMap<i64, i64>, String> {
     ACollection::get_counts()
-        .map_err(|e| format!("Error while getting collection counts: {}", e))
+        .map_err(|e| format!("Error while getting collection counts: {e}"))
 }
 
 #[tauri::command]
 pub fn create_collection(name: &str) -> Result<ACollection, String> {
-    ACollection::create(name).map_err(|e| format!("Error while creating collection: {}", e))
+    ACollection::create(name).map_err(|e| format!("Error while creating collection: {e}"))
 }
 
 #[tauri::command]
 pub fn rename_collection(id: i64, name: &str) -> Result<usize, String> {
-    ACollection::rename(id, name).map_err(|e| format!("Error while renaming collection: {}", e))
+    ACollection::rename(id, name).map_err(|e| format!("Error while renaming collection: {e}"))
 }
 
 #[tauri::command]
 pub fn delete_collection(id: i64) -> Result<usize, String> {
-    ACollection::delete(id).map_err(|e| format!("Error while deleting collection: {}", e))
+    ACollection::delete(id).map_err(|e| format!("Error while deleting collection: {e}"))
 }
 
 #[tauri::command]
 pub fn reorder_collections(items: Vec<ACollectionOrder>) -> Result<usize, String> {
-    ACollection::reorder(items).map_err(|e| format!("Error while reordering collections: {}", e))
+    ACollection::reorder(items).map_err(|e| format!("Error while reordering collections: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -1783,7 +1775,7 @@ pub fn add_files_to_collection(
             added_file_ids,
             skipped_file_ids,
         })
-        .map_err(|e| format!("Error while adding files to collection: {}", e))
+        .map_err(|e| format!("Error while adding files to collection: {e}"))
 }
 
 #[tauri::command]
@@ -1792,7 +1784,7 @@ pub fn remove_files_from_collection(
     file_ids: Vec<i64>,
 ) -> Result<usize, String> {
     ACollection::remove_files(collection_id, file_ids)
-        .map_err(|e| format!("Error while removing files from collection: {}", e))
+        .map_err(|e| format!("Error while removing files from collection: {e}"))
 }
 
 #[tauri::command]
@@ -1800,24 +1792,24 @@ pub fn get_collection_selection_counts(
     file_ids: Vec<i64>,
 ) -> Result<Vec<ACollectionSelectionCount>, String> {
     ACollection::get_selection_counts(&file_ids)
-        .map_err(|e| format!("Error while getting collection selection counts: {}", e))
+        .map_err(|e| format!("Error while getting collection selection counts: {e}"))
 }
 
 #[tauri::command]
 pub fn clear_collection(collection_id: i64) -> Result<usize, String> {
-    ACollection::clear(collection_id).map_err(|e| format!("Error while clearing collection: {}", e))
+    ACollection::clear(collection_id).map_err(|e| format!("Error while clearing collection: {e}"))
 }
 
 #[tauri::command]
 pub fn get_collection_file_ids(collection_id: i64) -> Result<Vec<i64>, String> {
     ACollection::file_ids(collection_id)
-        .map_err(|e| format!("Error while getting collection file ids: {}", e))
+        .map_err(|e| format!("Error while getting collection file ids: {e}"))
 }
 
 #[tauri::command]
 pub fn get_file_collections(file_id: i64) -> Result<Vec<AFileCollection>, String> {
     ACollection::for_file(file_id)
-        .map_err(|e| format!("Error while getting file collections: {}", e))
+        .map_err(|e| format!("Error while getting file collections: {e}"))
 }
 
 #[tauri::command]
@@ -1826,7 +1818,7 @@ pub fn get_collection_count_and_sum(
     params: QueryParams,
 ) -> Result<(i64, i64), String> {
     AFile::get_collection_count_and_sum(collection_id, &params)
-        .map_err(|e| format!("Error while getting collection count: {}", e))
+        .map_err(|e| format!("Error while getting collection count: {e}"))
 }
 
 #[tauri::command]
@@ -1837,7 +1829,7 @@ pub fn get_collection_files(
     limit: i64,
 ) -> Result<Vec<AFile>, String> {
     AFile::get_collection_files(collection_id, &params, offset, limit)
-        .map_err(|e| format!("Error while getting collection files: {}", e))
+        .map_err(|e| format!("Error while getting collection files: {e}"))
 }
 
 #[tauri::command]
@@ -1848,7 +1840,7 @@ pub fn get_collection_grouped_query_rows(
     limit: i64,
 ) -> Result<GroupedQueryResult, String> {
     AFile::get_collection_grouped_query_rows(collection_id, &params, offset, limit)
-        .map_err(|e| format!("Error while getting grouped collection rows: {}", e))
+        .map_err(|e| format!("Error while getting grouped collection rows: {e}"))
 }
 
 #[tauri::command]
@@ -1858,7 +1850,7 @@ pub fn get_collection_group_file_ids(
     group_id: String,
 ) -> Result<Vec<i64>, String> {
     AFile::get_collection_group_file_ids(collection_id, &params, &group_id)
-        .map_err(|e| format!("Error while getting collection group file ids: {}", e))
+        .map_err(|e| format!("Error while getting collection group file ids: {e}"))
 }
 
 #[tauri::command]
@@ -1867,19 +1859,19 @@ pub fn get_collection_query_file_ids(
     params: QueryParams,
 ) -> Result<Vec<i64>, String> {
     AFile::get_collection_query_file_ids(collection_id, &params)
-        .map_err(|e| format!("Error while getting collection query file ids: {}", e))
+        .map_err(|e| format!("Error while getting collection query file ids: {e}"))
 }
 
 #[tauri::command]
 pub async fn get_smart_query_count_and_sum(params: SmartQueryParams) -> Result<(i64, i64), String> {
     AFile::get_smart_query_count_and_sum(&params)
-        .map_err(|e| format!("Error while getting smart query files count: {}", e))
+        .map_err(|e| format!("Error while getting smart query files count: {e}"))
 }
 
 #[tauri::command]
 pub async fn get_smart_query_time_line(params: SmartQueryParams) -> Result<Vec<ATimeLine>, String> {
     AFile::get_smart_query_time_line(&params)
-        .map_err(|e| format!("Error while getting smart query timeline: {}", e))
+        .map_err(|e| format!("Error while getting smart query timeline: {e}"))
 }
 
 #[tauri::command]
@@ -1889,7 +1881,7 @@ pub async fn get_smart_query_files(
     limit: i64,
 ) -> Result<Vec<AFile>, String> {
     AFile::get_smart_query_files(&params, offset, limit)
-        .map_err(|e| format!("Error while getting smart query files: {}", e))
+        .map_err(|e| format!("Error while getting smart query files: {e}"))
 }
 
 /// Get grouped render rows for a smart query.
@@ -1901,7 +1893,7 @@ pub async fn get_smart_grouped_query_rows(
     limit: i64,
 ) -> Result<GroupedQueryResult, String> {
     AFile::get_smart_grouped_query_rows(&params, offset, limit)
-        .map_err(|e| format!("Error while getting smart grouped query rows: {}", e))
+        .map_err(|e| format!("Error while getting smart grouped query rows: {e}"))
 }
 
 /// Get all file ids in one group for a smart query.
@@ -1912,7 +1904,7 @@ pub async fn get_smart_group_file_ids(
     group_id: String,
 ) -> Result<Vec<i64>, String> {
     AFile::get_smart_group_file_ids(&params, &group_id)
-        .map_err(|e| format!("Error while getting smart group file ids: {}", e))
+        .map_err(|e| format!("Error while getting smart group file ids: {e}"))
 }
 
 /// Get all file ids in the current smart query.
@@ -1920,7 +1912,7 @@ pub async fn get_smart_group_file_ids(
 #[tauri::command]
 pub async fn get_smart_query_file_ids(params: SmartQueryParams) -> Result<Vec<i64>, String> {
     AFile::get_smart_query_file_ids(&params)
-        .map_err(|e| format!("Error while getting smart query file ids: {}", e))
+        .map_err(|e| format!("Error while getting smart query file ids: {e}"))
 }
 
 #[tauri::command]
@@ -1929,7 +1921,7 @@ pub async fn get_smart_query_file_position(
     file_id: i64,
 ) -> Result<Option<i64>, String> {
     AFile::get_smart_query_file_position(&params, file_id)
-        .map_err(|e| format!("Error while getting smart query file position: {}", e))
+        .map_err(|e| format!("Error while getting smart query file position: {e}"))
 }
 
 /// get all files from the folder
@@ -1980,7 +1972,7 @@ pub async fn sync_album_folder_mtimes(
         )
     })
     .await
-    .map_err(|e| format!("folder sync task failed: {}", e))??;
+    .map_err(|e| format!("folder sync task failed: {e}"))??;
     if !result.folder_path_migrations.is_empty() {
         let _ = app_handle.emit(
             "album-folder-paths-migrated",
@@ -2165,7 +2157,7 @@ fn rename_file_impl(file_id: i64, file_path: &str, new_name: &str) -> Result<Opt
                 }
             }
             if let Err(e) = AFile::batch_update_names(&db_updates) {
-                eprintln!("Error while renaming file group in DB: {}", e);
+                eprintln!("Error while renaming file group in DB: {e}");
                 rollback_rename_changes(
                     file_path,
                     Some(&new_file_path),
@@ -2300,23 +2292,22 @@ fn move_file_with_cache(
         rollback_moved_components(component_transfers);
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "Error while moving file group in DB: {}; rollback also failed: {}",
-                error, rollback_error
+                "Error while moving file group in DB: {error}; rollback also failed: {rollback_error}"
             ),
-            None => format!("Error while moving file group in DB: {}", error),
+            None => format!("Error while moving file group in DB: {error}"),
         });
     }
 
     if let (Some(old_album_id), Some(new_album_id)) = (old_album_id, new_album_id) {
         let _ = AThumb::relocate_for_file(file_id, old_album_id, new_album_id)
-            .map_err(|e| format!("Error while relocating thumbnail cache: {}", e));
+            .map_err(|e| format!("Error while relocating thumbnail cache: {e}"));
     }
     for (component_id, _, transfer) in component_transfers {
         if let Some(component_id) = component_id {
             if let (Some(old_album_id), Some(new_album_id)) = (old_album_id, new_album_id) {
                 let _ = AThumb::relocate_for_file(component_id, old_album_id, new_album_id)
                     .map_err(|e| {
-                        format!("Error while relocating Live Photo thumbnail cache: {}", e)
+                        format!("Error while relocating Live Photo thumbnail cache: {e}")
                     });
             }
         }
@@ -2386,10 +2377,9 @@ fn move_file_outside_library_with_cache(
         rollback_moved_components(component_transfers);
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "Error while removing file from DB: {}; rollback also failed: {}",
-                error, rollback_error
+                "Error while removing file from DB: {error}; rollback also failed: {rollback_error}"
             ),
-            None => format!("Error while removing file from DB: {}", error),
+            None => format!("Error while removing file from DB: {error}"),
         });
     }
 
@@ -2487,7 +2477,7 @@ fn import_single_file(file_path: &str, folder_id: i64, folder_path: &str) -> Res
     t_utils::require_local_content(Path::new(file_path)).map_err(|error| error.to_string())?;
     // Validate the source is a supported type *before* copying.
     t_utils::get_file_type(file_path)
-        .ok_or_else(|| format!("Unsupported file type: {}", file_path))?;
+        .ok_or_else(|| format!("Unsupported file type: {file_path}"))?;
 
     let source = Path::new(file_path);
     let base = Path::new(folder_path).join(source.file_name().ok_or("Missing import file name")?);
@@ -2628,7 +2618,7 @@ pub fn import_and_organize(
             completed_paths.into_iter().collect(),
             group_raw_jpeg_pairs,
             |progress| { let _ = app_handle.emit("import-organize-progress", progress); },
-            || cancellation.lock().map(|import| import.cancelled).unwrap_or(true),
+            || cancellation.lock().map_or(true, |import| import.cancelled),
         );
         if let Ok(mut import) = cancellation.lock() {
             import.running = false;
@@ -2692,7 +2682,7 @@ async fn import_url_inner(
 ) -> Result<Option<AFile>, String> {
     let response = reqwest::get(url)
         .await
-        .map_err(|e| format!("Failed to download image: {}", e))?;
+        .map_err(|e| format!("Failed to download image: {e}"))?;
 
     // Reject HTTP error statuses
     let status = response.status();
@@ -2713,7 +2703,7 @@ async fn import_url_inner(
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| "Response missing Content-Type header".to_string())?;
         let m = ct.split(';').next().unwrap_or(ct).trim().to_string();
-        t_utils::image_mime_to_ext(&m).ok_or_else(|| format!("Unsupported image format: {}", m))?;
+        t_utils::image_mime_to_ext(&m).ok_or_else(|| format!("Unsupported image format: {m}"))?;
         m
     };
     let original_name = response
@@ -2727,7 +2717,7 @@ async fn import_url_inner(
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| format!("Failed to read response: {}", e))?;
+        .map_err(|e| format!("Failed to read response: {e}"))?;
 
     let dest_folder = folder_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2738,13 +2728,13 @@ async fn import_url_inner(
             .or_else(|| t_utils::save_bytes_to_folder(&bytes, &mime, &dest_folder))
             .ok_or_else(|| "Failed to save downloaded image".to_string())?;
         let file_type = t_utils::get_file_type(&new_path)
-            .ok_or_else(|| format!("Unsupported file type: {}", new_path))?;
+            .ok_or_else(|| format!("Unsupported file type: {new_path}"))?;
         let now = chrono::Utc::now().timestamp_millis();
         let (file, _) = AFile::add_to_db(folder_id, &new_path, file_type, now)?;
         Ok(Some(file))
     })
     .await
-    .map_err(|e| format!("Failed to save file: {}", e))?
+    .map_err(|e| format!("Failed to save file: {e}"))?
 }
 
 fn filename_from_content_disposition(value: &str) -> Option<String> {
@@ -2830,20 +2820,20 @@ pub async fn import_file_bytes(
             .ok_or_else(|| "Failed to save dropped file".to_string())?;
         let file_type = t_utils::get_file_type(&new_path).ok_or_else(|| {
             let _ = std::fs::remove_file(&new_path);
-            format!("Unsupported file type: {}", new_path)
+            format!("Unsupported file type: {new_path}")
         })?;
         let now = chrono::Utc::now().timestamp_millis();
         let (file, _) = AFile::add_to_db(folder_id, &new_path, file_type, now)?;
         Ok(Some(file))
     })
     .await
-    .map_err(|e| format!("Failed to save file: {}", e))?
+    .map_err(|e| format!("Failed to save file: {e}"))?
 }
 
 fn index_clipboard_file(new_path: &str, folder_id: i64) -> Result<AFile, String> {
     let file_type = t_utils::get_file_type(new_path).ok_or_else(|| {
         let _ = std::fs::remove_file(new_path);
-        format!("Unsupported file type after copy: {}", new_path)
+        format!("Unsupported file type after copy: {new_path}")
     })?;
     let now = chrono::Utc::now().timestamp_millis();
     match AFile::add_to_db(folder_id, new_path, file_type, now) {
@@ -3463,7 +3453,7 @@ pub async fn import_clipboard(
     }
 
     let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("Failed to open clipboard: {}", e))?;
+        arboard::Clipboard::new().map_err(|e| format!("Failed to open clipboard: {e}"))?;
     if let Ok(file_paths) = clipboard.get().file_list() {
         if !file_paths.is_empty() {
             return import_clipboard_paths(file_paths, folder_id, folder_path, group_raw_jpeg_pairs);
@@ -3473,7 +3463,7 @@ pub async fn import_clipboard(
     let clipboard_image = match clipboard.get_image() {
         Ok(image) => image,
         Err(arboard::Error::ContentNotAvailable) => return Ok(Vec::new()),
-        Err(error) => return Err(format!("Failed to read clipboard image: {}", error)),
+        Err(error) => return Err(format!("Failed to read clipboard image: {error}")),
     };
     let width = u32::try_from(clipboard_image.width)
         .map_err(|_| "Clipboard image width is too large".to_string())?;
@@ -3485,12 +3475,12 @@ pub async fn import_clipboard(
     let mut bytes = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(rgba)
         .write_to(&mut bytes, image::ImageFormat::Png)
-        .map_err(|e| format!("Failed to encode clipboard image: {}", e))?;
+        .map_err(|e| format!("Failed to encode clipboard image: {e}"))?;
     let new_path = t_utils::save_bytes_to_folder(bytes.get_ref(), "image/png", folder_path)
         .ok_or_else(|| "Failed to save clipboard image".to_string())?;
     let file_type = t_utils::get_file_type(&new_path).ok_or_else(|| {
         let _ = std::fs::remove_file(&new_path);
-        format!("Unsupported file type: {}", new_path)
+        format!("Unsupported file type: {new_path}")
     })?;
     let now = chrono::Utc::now().timestamp_millis();
     match AFile::add_to_db(folder_id, &new_path, file_type, now) {
@@ -3588,15 +3578,14 @@ pub(crate) fn delete_file_group_with(
                     }
                 }
                 Err(error) => delete_errors.push(format!(
-                    "Failed to delete paired media '{}': {}",
-                    path, error
+                    "Failed to delete paired media '{path}': {error}"
                 )),
             }
         }
     }
 
     if let Err(error) = delete_apple_aae_sidecars(file_path, permanently) {
-        delete_errors.push(format!("Failed to delete Apple sidecar: {}", error));
+        delete_errors.push(format!("Failed to delete Apple sidecar: {error}"));
     }
 
     if let Err(error) = crate::metadata::files::delete_orphans(
@@ -3607,11 +3596,11 @@ pub(crate) fn delete_file_group_with(
     ) { delete_errors.push(error); }
 
     AFile::batch_delete(&deleted_file_ids)
-        .map_err(|e| format!("Error while deleting removed files from DB: {}", e))?;
+        .map_err(|e| format!("Error while deleting removed files from DB: {e}"))?;
 
     let failed_count = usize::from(!delete_errors.is_empty());
     for error in delete_errors {
-        eprintln!("{}", error);
+        eprintln!("{error}");
     }
     Ok(BatchDeleteResult {
         failed_count,
@@ -3624,7 +3613,7 @@ pub(crate) fn delete_file_group_with(
 #[tauri::command]
 pub fn delete_db_file(file_id: i64) -> Result<usize, String> {
     // delete the file from db
-    AFile::delete(file_id).map_err(|e| format!("Error while deleting file from DB: {}", e))
+    AFile::delete(file_id).map_err(|e| format!("Error while deleting file from DB: {e}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3674,7 +3663,7 @@ pub async fn batch_delete_files(
         delete_files_grouped(files, permanently, group_raw_pairs)
     })
         .await
-        .map_err(|e| format!("Failed to run batch delete: {}", e))?
+        .map_err(|e| format!("Failed to run batch delete: {e}"))?
 }
 
 fn delete_selected_files(
@@ -4073,7 +4062,7 @@ fn delete_resolved_files(
         let mut component_targets = Vec::new();
         for (id, path) in components {
             if !t_utils::file_accessible(&path) {
-                return Err(format!("original_unavailable: {}", path));
+                return Err(format!("original_unavailable: {path}"));
             }
             t_utils::validate_destructive_target(&path)?;
             if seen_ids.insert(id) {
@@ -4116,7 +4105,7 @@ fn delete_resolved_files(
                 deleted_file_ids.push(*file_id);
             } else {
                 group_failed = true;
-                eprintln!("Failed to delete paired file: {}", file_path);
+                eprintln!("Failed to delete paired file: {file_path}");
             }
         }
 
@@ -4134,7 +4123,7 @@ fn delete_resolved_files(
     }
 
     AFile::batch_delete(&deleted_file_ids)
-        .map_err(|e| format!("Error while deleting files from DB: {}", e))?;
+        .map_err(|e| format!("Error while deleting files from DB: {e}"))?;
     if cleanup_sidecars {
         let deleted_ids: HashSet<_> = deleted_file_ids.iter().copied().collect();
         let removed = delete_groups.iter()
@@ -4618,7 +4607,7 @@ pub async fn clean_unused_thumbnail_cache(library_id: Option<String>) -> Result<
         AThumb::clean_unused_cache(library_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Failed to join clean thumbnail cache task: {}", e))?
+    .map_err(|e| format!("Failed to join clean thumbnail cache task: {e}"))?
 }
 
 /// get a file's thumb image, if not exist, create a new one
@@ -4638,7 +4627,7 @@ pub async fn get_file_thumb(
     let album_id = match album_id.filter(|id| *id > 0) {
         Some(id) => id,
         None => AFile::get_file_info(file_id)
-            .map_err(|e| format!("Error while getting file info for thumbnail: {}", e))?
+            .map_err(|e| format!("Error while getting file info for thumbnail: {e}"))?
             .and_then(|file| file.album_id)
             .unwrap_or(0),
     };
@@ -4648,7 +4637,7 @@ pub async fn get_file_thumb(
         force_regenerate,
         t_utils::album_accessible(album_id),
     )
-    .map_err(|e| format!("Error while getting thumbnail: {}", e))?
+    .map_err(|e| format!("Error while getting thumbnail: {e}"))?
     {
         return Ok(Some(thumb));
     }
@@ -4679,7 +4668,7 @@ pub async fn get_file_thumb_by_id(
     force_regenerate: bool,
 ) -> Result<Option<AThumb>, String> {
     let Some(file) = AFile::get_file_info(file_id)
-        .map_err(|e| format!("Error while getting file info for thumbnail: {}", e))?
+        .map_err(|e| format!("Error while getting file info for thumbnail: {e}"))?
     else {
         return Ok(None);
     };
@@ -4697,7 +4686,7 @@ pub async fn get_file_thumb_by_id(
         force_regenerate,
         file.album_accessible,
     )
-    .map_err(|e| format!("Error while getting thumbnail: {}", e))?
+    .map_err(|e| format!("Error while getting thumbnail: {e}"))?
     {
         return Ok(Some(thumb));
     }
@@ -4798,7 +4787,7 @@ pub async fn get_file_thumbs(
 /// get a file's info
 #[tauri::command]
 pub fn get_file_info(file_id: i64) -> Result<Option<AFile>, String> {
-    AFile::get_file_info(file_id).map_err(|e| format!("Error while getting file info: {}", e))
+    AFile::get_file_info(file_id).map_err(|e| format!("Error while getting file info: {e}"))
 }
 
 /// Detail inspection never writes catalog organization metadata or downloads cloud files.
@@ -4857,7 +4846,7 @@ pub fn cancel_file_metadata_requests(request_ids: Vec<String>) -> Result<(), Str
 #[tauri::command]
 pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
     let file = AFile::get_file_info(file_id)
-        .map_err(|e| format!("Error while looking up file: {}", e))?
+        .map_err(|e| format!("Error while looking up file: {e}"))?
         .ok_or_else(|| "File not found in catalog".to_string())?;
     let file_path = file
         .file_path
@@ -4870,23 +4859,22 @@ pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
         .ok_or_else(|| "File is not a Motion Photo".to_string())?;
     t_utils::require_local_content(Path::new(file_path)).map_err(|error| error.to_string())?;
 
-    let metadata = fs::metadata(file_path).map_err(|e| format!("Failed to stat file: {}", e))?;
+    let metadata = fs::metadata(file_path).map_err(|e| format!("Failed to stat file: {e}"))?;
     let mtime_secs = metadata
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let library_id = t_config::load_app_config()?.current_library_id;
     let cache_dir = t_config::get_app_cache_dir()?
         .join(library_id)
         .join("motion");
-    fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {}", e))?;
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
 
     let version_prefix = format!("{}-{}-{}-", file_id, metadata.len(), mtime_secs);
     // Fast path: if the stored offset's cache entry already exists, return it
     // without re-detecting (which would read the whole file).
-    let stored_cache = cache_dir.join(format!("{}{}.mp4", version_prefix, stored_offset));
+    let stored_cache = cache_dir.join(format!("{version_prefix}{stored_offset}.mp4"));
     if stored_cache.exists() {
         return Ok(stored_cache.to_string_lossy().into_owned());
     }
@@ -4896,8 +4884,7 @@ pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
     // Cache miss: re-evaluate at playback time so files indexed before an
     // improved detector use the authoritative XMP offset without a rescan.
     let offset = crate::t_motion_photo::detect_motion_photo(Path::new(file_path))
-        .map(|offset| offset as i64)
-        .unwrap_or(stored_offset);
+        .map_or(stored_offset, |offset| offset as i64);
     let offset_u64 = offset as u64;
     // Validate the offset still points at an MP4 box. An edited/replaced file is
     // no longer a motion photo, and extracting from a stale offset would produce
@@ -4909,10 +4896,10 @@ pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
     }
     if offset != stored_offset {
         AFile::update_column(file_id, "motion_photo_offset", &offset)
-            .map_err(|e| format!("Failed to update Motion Photo offset: {}", e))?;
+            .map_err(|e| format!("Failed to update Motion Photo offset: {e}"))?;
     }
 
-    let cache_path = cache_dir.join(format!("{}{}.mp4", version_prefix, offset));
+    let cache_path = cache_dir.join(format!("{version_prefix}{offset}.mp4"));
     if cache_path.exists() {
         return Ok(cache_path.to_string_lossy().into_owned());
     }
@@ -4924,7 +4911,7 @@ pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
 /// Drop cache entries superseded by `keep` (an updated offset or an earlier
 /// version of the same file) so the cache does not grow unbounded.
 fn evict_stale_motion_videos(cache_dir: &Path, file_id: i64, keep: &Path) {
-    let file_prefix = format!("{}-", file_id);
+    let file_prefix = format!("{file_id}-");
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return;
     };
@@ -4946,24 +4933,24 @@ fn evict_stale_motion_videos(cache_dir: &Path, file_id: i64, keep: &Path) {
 fn extract_embedded_mp4(source: &str, offset: u64, dest: &Path) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     t_utils::require_local_content(Path::new(source)).map_err(|error| error.to_string())?;
-    let mut src = fs::File::open(source).map_err(|e| format!("Failed to open source: {}", e))?;
+    let mut src = fs::File::open(source).map_err(|e| format!("Failed to open source: {e}"))?;
     src.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("Failed to seek to video offset: {}", e))?;
+        .map_err(|e| format!("Failed to seek to video offset: {e}"))?;
     let temp_path = dest.with_extension(format!("mp4-{}.part", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut dst = fs::File::create(&temp_path)
-            .map_err(|e| format!("Failed to create cache file: {}", e))?;
+            .map_err(|e| format!("Failed to create cache file: {e}"))?;
         let mut buf = vec![0u8; 1024 * 1024];
         loop {
-            let n = src.read(&mut buf).map_err(|e| format!("Failed to read source: {}", e))?;
+            let n = src.read(&mut buf).map_err(|e| format!("Failed to read source: {e}"))?;
             if n == 0 {
                 break;
             }
             dst.write_all(&buf[..n])
-                .map_err(|e| format!("Failed to write cache file: {}", e))?;
+                .map_err(|e| format!("Failed to write cache file: {e}"))?;
         }
         dst.sync_all()
-            .map_err(|e| format!("Failed to finalize cache file: {}", e))?;
+            .map_err(|e| format!("Failed to finalize cache file: {e}"))?;
         match fs::rename(&temp_path, dest) {
             Ok(()) => Ok(()),
             // Another request may have completed the same cache entry first.
@@ -4971,7 +4958,7 @@ fn extract_embedded_mp4(source: &str, offset: u64, dest: &Path) -> Result<(), St
                 let _ = fs::remove_file(&temp_path);
                 Ok(())
             }
-            Err(e) => Err(format!("Failed to publish cache file: {}", e)),
+            Err(e) => Err(format!("Failed to publish cache file: {e}")),
         }
     })();
     if result.is_err() {
@@ -4985,7 +4972,7 @@ fn extract_embedded_mp4(source: &str, offset: u64, dest: &Path) -> Result<(), St
 pub fn update_file_info(file_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
     let now = chrono::Utc::now().timestamp_millis();
     AFile::update_file_info(file_id, file_path, now)
-        .map_err(|e| format!("Error while updating file info: {}", e))
+        .map_err(|e| format!("Error while updating file info: {e}"))
 }
 
 #[derive(Default, serde::Serialize)]
@@ -5072,7 +5059,7 @@ pub async fn refresh_selected_file_info(
 #[tauri::command]
 pub fn add_file_to_db(folder_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
     let file_type = t_utils::get_file_type(file_path)
-        .ok_or_else(|| format!("Unsupported file type: {}", file_path))?;
+        .ok_or_else(|| format!("Unsupported file type: {file_path}"))?;
     let now = chrono::Utc::now().timestamp_millis();
     let (file, _) = AFile::add_to_db(folder_id, file_path, file_type, now)?;
     Ok(Some(file))
@@ -5104,14 +5091,14 @@ pub async fn check_file_accessibility(file_path: String) -> bool {
 #[tauri::command]
 pub fn set_file_rotate(file_id: i64, rotate: i32) -> Result<usize, String> {
     AFile::update_column(file_id, "rotate", &rotate)
-        .map_err(|e| format!("Error while setting file rotate: {}", e))
+        .map_err(|e| format!("Error while setting file rotate: {e}"))
 }
 
 /// get a file's has_tags status (true or false)
 #[tauri::command]
 pub fn get_file_has_tags(file_id: i64) -> Result<bool, String> {
     AFile::get_has_tags(file_id)
-        .map_err(|e| format!("Error while getting file has_tags status: {}", e))
+        .map_err(|e| format!("Error while getting file has_tags status: {e}"))
 }
 
 // favorite
@@ -5120,14 +5107,14 @@ pub fn get_file_has_tags(file_id: i64) -> Result<bool, String> {
 #[tauri::command]
 pub fn get_favorite_folders() -> Result<Vec<AFolder>, String> {
     AFolder::get_favorite_folders()
-        .map_err(|e| format!("Error while getting favorite folders: {}", e))
+        .map_err(|e| format!("Error while getting favorite folders: {e}"))
 }
 
 /// get a folder's favorite status (true or false)
 #[tauri::command]
 pub fn get_folder_favorite(folder_path: &str) -> Result<bool, String> {
     let is_favorite_opt = AFolder::get_is_favorite(folder_path)
-        .map_err(|e| format!("Error while getting folder favorite: {}", e))?;
+        .map_err(|e| format!("Error while getting folder favorite: {e}"))?;
 
     match is_favorite_opt {
         Some(val) => Ok(val),
@@ -5139,14 +5126,14 @@ pub fn get_folder_favorite(folder_path: &str) -> Result<bool, String> {
 #[tauri::command]
 pub fn set_folder_favorite(folder_id: i64, is_favorite: bool) -> Result<usize, String> {
     AFolder::update_column(folder_id, "is_favorite", &is_favorite)
-        .map_err(|e| format!("Error while setting folder favorite: {}", e))
+        .map_err(|e| format!("Error while setting folder favorite: {e}"))
 }
 
 /// get a folder's search exclusion status (true or false)
 #[tauri::command]
 pub fn get_folder_search_excluded(folder_path: &str) -> Result<bool, String> {
     let is_excluded_opt = AFolder::get_is_excluded_from_search(folder_path)
-        .map_err(|e| format!("Error while getting folder search exclusion: {}", e))?;
+        .map_err(|e| format!("Error while getting folder search exclusion: {e}"))?;
 
     match is_excluded_opt {
         Some(is_excluded) => Ok(is_excluded),
@@ -5162,12 +5149,12 @@ pub fn set_folder_search_excluded(
     is_excluded: bool,
 ) -> Result<usize, String> {
     let folder = AFolder::add_to_db(album_id, folder_path)
-        .map_err(|e| format!("Error while ensuring folder in DB: {}", e))?;
+        .map_err(|e| format!("Error while ensuring folder in DB: {e}"))?;
     let folder_id = folder
         .id
         .ok_or_else(|| "Folder was saved without an id".to_string())?;
     AFolder::update_column(folder_id, "is_excluded_from_search", &is_excluded)
-        .map_err(|e| format!("Error while setting folder search exclusion: {}", e))
+        .map_err(|e| format!("Error while setting folder search exclusion: {e}"))
 }
 
 fn update_file_metadata_column(
@@ -5177,7 +5164,7 @@ fn update_file_metadata_column(
 ) -> Result<usize, String> {
     let updated = AFile::update_column(file_id, column, value)?;
     if updated == 0 {
-        return Err(format!("No file record found for id {}", file_id));
+        return Err(format!("No file record found for id {file_id}"));
     }
     Ok(updated)
 }
@@ -5186,7 +5173,7 @@ fn update_file_metadata_column(
 #[tauri::command]
 pub fn set_file_favorite(file_id: i64, is_favorite: bool) -> Result<usize, String> {
     update_file_metadata_column(file_id, "is_favorite", &is_favorite)
-        .map_err(|e| format!("Error while setting file favorite: {}", e))
+        .map_err(|e| format!("Error while setting file favorite: {e}"))
 }
 
 /// set a file's rating (0-5)
@@ -5194,7 +5181,7 @@ pub fn set_file_favorite(file_id: i64, is_favorite: bool) -> Result<usize, Strin
 pub fn set_file_rating(file_id: i64, rating: i32) -> Result<usize, String> {
     let clamped = rating.clamp(0, 5);
     update_file_metadata_column(file_id, "rating", &clamped)
-        .map_err(|e| format!("Error while setting file rating: {}", e))
+        .map_err(|e| format!("Error while setting file rating: {e}"))
 }
 
 /// Set a file's culling status (0: unreviewed, 1: pick, 2: reject).
@@ -5202,7 +5189,7 @@ pub fn set_file_rating(file_id: i64, rating: i32) -> Result<usize, String> {
 pub fn set_file_culling_flag(file_id: i64, culling_flag: i32) -> Result<usize, String> {
     let clamped = culling_flag.clamp(0, 2);
     update_file_metadata_column(file_id, "culling_flag", &clamped)
-        .map_err(|e| format!("Error while setting file culling flag: {}", e))
+        .map_err(|e| format!("Error while setting file culling flag: {e}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -5226,7 +5213,7 @@ pub fn batch_update_file_metadata(params: BatchFileMetadataUpdate) -> Result<usi
         params.rotate_delta,
         params.comment.as_deref(),
     )
-    .map_err(|e| format!("Error while updating file metadata: {}", e))
+    .map_err(|e| format!("Error while updating file metadata: {e}"))
 }
 
 // xmp
@@ -5293,7 +5280,7 @@ pub async fn save_xmp_metadata(
         Ok(crate::metadata::xmp::save_batch(&conn, &file_ids))
     })
     .await
-    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| format!("Task join error: {e}"))?
 }
 
 // tag
@@ -5312,70 +5299,70 @@ pub fn move_tag(tag_id: i64, parent_id: Option<i64>) -> Result<(), String> {
 #[tauri::command]
 pub fn get_all_tags(sort: i64) -> Result<Vec<ATag>, String> {
     ATag::get_all(sort)
-        .map_err(|e| format!("Error while getting all tags: {}", e))
+        .map_err(|e| format!("Error while getting all tags: {e}"))
 }
 
 #[tauri::command]
 pub fn get_tag_counts() -> Result<HashMap<i64, i64>, String> {
     ATag::get_counts()
-        .map_err(|e| format!("Error while getting tag counts: {}", e))
+        .map_err(|e| format!("Error while getting tag counts: {e}"))
 }
 
 /// get tag name by id
 #[tauri::command]
 pub fn get_tag_name(tag_id: i64) -> Result<String, String> {
-    ATag::get_name(tag_id).map_err(|e| format!("Error while getting tag name: {}", e))
+    ATag::get_name(tag_id).map_err(|e| format!("Error while getting tag name: {e}"))
 }
 
 /// create a new tag
 #[tauri::command]
 pub fn create_tag(name: &str, parent_id: Option<i64>) -> Result<ATag, String> {
-    ATag::add(name, parent_id).map_err(|e| format!("Error while creating tag: {}", e))
+    ATag::add(name, parent_id).map_err(|e| format!("Error while creating tag: {e}"))
 }
 
 /// rename a tag
 #[tauri::command]
 pub fn rename_tag(tag_id: i64, new_name: &str) -> Result<usize, String> {
-    ATag::rename(tag_id, new_name).map_err(|e| format!("Error while renaming tag: {}", e))
+    ATag::rename(tag_id, new_name).map_err(|e| format!("Error while renaming tag: {e}"))
 }
 
 /// delete a tag
 #[tauri::command]
 pub fn delete_tag(tag_id: i64) -> Result<usize, String> {
-    ATag::delete(tag_id).map_err(|e| format!("Error while deleting tag: {}", e))
+    ATag::delete(tag_id).map_err(|e| format!("Error while deleting tag: {e}"))
 }
 
 /// delete multiple tags
 #[tauri::command]
 pub fn delete_tags(tag_ids: Vec<i64>) -> Result<usize, String> {
-    ATag::delete_batch(&tag_ids).map_err(|e| format!("Error while deleting tags: {}", e))
+    ATag::delete_batch(&tag_ids).map_err(|e| format!("Error while deleting tags: {e}"))
 }
 
 /// get all tags for a specific file
 #[tauri::command]
 pub fn get_tags_for_file(file_id: i64) -> Result<Vec<ATag>, String> {
     ATag::get_tags_for_file(file_id)
-        .map_err(|e| format!("Error while getting tags for file: {}", e))
+        .map_err(|e| format!("Error while getting tags for file: {e}"))
 }
 
 /// add a tag to a file
 #[tauri::command]
 pub fn add_tag_to_file(file_id: i64, tag_id: i64) -> Result<(), String> {
     ATag::add_tag_to_file(file_id, tag_id)
-        .map_err(|e| format!("Error while adding tag to file: {}", e))
+        .map_err(|e| format!("Error while adding tag to file: {e}"))
 }
 
 /// remove a tag from a file
 #[tauri::command]
 pub fn remove_tag_from_file(file_id: i64, tag_id: i64) -> Result<usize, String> {
     ATag::remove_tag_from_file(file_id, tag_id)
-        .map_err(|e| format!("Error while removing tag from file: {}", e))
+        .map_err(|e| format!("Error while removing tag from file: {e}"))
 }
 
 #[tauri::command]
 pub fn get_tag_selection_counts(file_ids: Vec<i64>) -> Result<Vec<ATagSelectionCount>, String> {
     ATag::get_selection_counts(&file_ids)
-        .map_err(|e| format!("Error while getting tag selection counts: {}", e))
+        .map_err(|e| format!("Error while getting tag selection counts: {e}"))
 }
 
 #[tauri::command]
@@ -5385,7 +5372,7 @@ pub fn apply_tags_to_files(
     remove_tag_ids: Vec<i64>,
 ) -> Result<Vec<ATagFileState>, String> {
     ATag::apply_to_files(&file_ids, &add_tag_ids, &remove_tag_ids)
-        .map_err(|e| format!("Error while applying tags to files: {}", e))
+        .map_err(|e| format!("Error while applying tags to files: {e}"))
 }
 
 // calendar
@@ -5394,7 +5381,7 @@ pub fn apply_tags_to_files(
 #[tauri::command]
 pub fn get_taken_dates(sort: i64) -> Result<Vec<(String, i64)>, String> {
     AFile::get_taken_dates(sort)
-        .map_err(|e| format!("Error while getting taken dates: {}", e))
+        .map_err(|e| format!("Error while getting taken dates: {e}"))
 }
 
 // camera
@@ -5402,13 +5389,13 @@ pub fn get_taken_dates(sort: i64) -> Result<Vec<(String, i64)>, String> {
 /// get a file's camera make and model info
 #[tauri::command]
 pub fn get_camera_info(sort: i64) -> Result<Vec<ACamera>, String> {
-    ACamera::get_from_db(sort).map_err(|e| format!("Error while getting camera info: {}", e))
+    ACamera::get_from_db(sort).map_err(|e| format!("Error while getting camera info: {e}"))
 }
 
 /// get a file's lens make and model info
 #[tauri::command]
 pub fn get_lens_info(sort: i64) -> Result<Vec<ALens>, String> {
-    ALens::get_from_db(sort).map_err(|e| format!("Error while getting lens info: {}", e))
+    ALens::get_from_db(sort).map_err(|e| format!("Error while getting lens info: {e}"))
 }
 
 // location
@@ -5416,7 +5403,7 @@ pub fn get_lens_info(sort: i64) -> Result<Vec<ALens>, String> {
 /// get a file's location info
 #[tauri::command]
 pub fn get_location_info(sort: i64) -> Result<Vec<ALocation>, String> {
-    ALocation::get_from_db(sort).map_err(|e| format!("Error while getting location info: {}", e))
+    ALocation::get_from_db(sort).map_err(|e| format!("Error while getting location info: {e}"))
 }
 
 #[tauri::command]
@@ -5424,7 +5411,7 @@ pub fn get_gps_map_points(
     params: t_sqlite::QueryParams,
 ) -> Result<Vec<t_sqlite::AGpsMapPoint>, String> {
     t_sqlite::AGpsMapPoint::get_map_points_from_db(&params)
-        .map_err(|e| format!("Error while getting GPS map points: {}", e))
+        .map_err(|e| format!("Error while getting GPS map points: {e}"))
 }
 
 // settings
@@ -5446,11 +5433,11 @@ pub fn get_build_time() -> u64 {
 pub fn get_storage_file_info() -> Result<t_utils::FileInfo, String> {
     // Get the database file path
     let db_file_path = t_storage::get_current_db_path()
-        .map_err(|e| format!("Failed to get the database file path: {}", e))?;
+        .map_err(|e| format!("Failed to get the database file path: {e}"))?;
 
     match t_utils::FileInfo::new(&db_file_path) {
         Ok(info) => Ok(info),
-        Err(e) => Err(format!("Failed to get the database file size: {}", e)),
+        Err(e) => Err(format!("Failed to get the database file size: {e}")),
     }
 }
 
@@ -5564,7 +5551,7 @@ pub async fn search_similar_images(
                 &app_handle.state::<t_ai::AiState>(),
                 params,
             )
-                .map_err(|e| format!("Error while searching similar images: {}", e))
+                .map_err(|e| format!("Error while searching similar images: {e}"))
         })
     })
     .await
@@ -5679,7 +5666,7 @@ pub fn get_face_accel_info() -> Option<t_face::FaceAccelInfo> {
 #[tauri::command]
 pub fn get_face_stats() -> Result<t_face::FaceStats, String> {
     let (total, processed, unprocessed, faces) = t_sqlite::Face::get_stats_full()
-        .map_err(|e| format!("Error while getting face stats: {}", e))?;
+        .map_err(|e| format!("Error while getting face stats: {e}"))?;
 
     Ok(t_face::FaceStats {
         total,
@@ -5700,7 +5687,7 @@ pub fn cancel_face_index(state: State<t_face::FaceIndexCancellation>) -> Result<
 /// reset all faces (delete all faces and persons)
 #[tauri::command]
 pub fn reset_faces() -> Result<(), String> {
-    t_sqlite::Face::reset_all().map_err(|e| format!("Error while resetting faces: {}", e))
+    t_sqlite::Face::reset_all().map_err(|e| format!("Error while resetting faces: {e}"))
 }
 
 /// check if face indexing is running, return (is_running, progress)
@@ -5721,40 +5708,40 @@ pub fn is_face_indexing(
 /// get all persons with face counts
 #[tauri::command]
 pub fn get_persons(sort: i64) -> Result<Vec<Person>, String> {
-    Person::get_all(sort).map_err(|e| format!("Error while getting persons: {}", e))
+    Person::get_all(sort).map_err(|e| format!("Error while getting persons: {e}"))
 }
 
 /// Get a page of persons with face counts.
 #[tauri::command]
 pub fn get_persons_page(request: PersonPageRequest) -> Result<PersonPage, String> {
     Person::get_page(&request)
-        .map_err(|e| format!("Error while getting persons page: {}", e))
+        .map_err(|e| format!("Error while getting persons page: {e}"))
 }
 
 /// rename a person
 #[tauri::command]
 pub fn rename_person(person_id: i64, name: String) -> Result<usize, String> {
-    Person::rename(person_id, &name).map_err(|e| format!("Error while renaming person: {}", e))
+    Person::rename(person_id, &name).map_err(|e| format!("Error while renaming person: {e}"))
 }
 
 /// delete a person
 #[tauri::command]
 pub fn delete_person(person_id: i64) -> Result<usize, String> {
-    Person::delete(person_id).map_err(|e| format!("Error while deleting person: {}", e))
+    Person::delete(person_id).map_err(|e| format!("Error while deleting person: {e}"))
 }
 
 /// get faces for a file
 #[tauri::command]
 pub fn get_faces_for_file(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {
     t_sqlite::Face::get_for_file(file_id)
-        .map_err(|e| format!("Error while getting faces for file: {}", e))
+        .map_err(|e| format!("Error while getting faces for file: {e}"))
 }
 
 /// Get a single person's face thumbnail (Base64 encoded).
 #[tauri::command]
 pub fn get_person_thumbnail(person_id: i64) -> Result<Option<String>, String> {
     t_sqlite::Person::get_thumbnail(person_id)
-        .map_err(|e| format!("Error while getting person thumbnail: {}", e))
+        .map_err(|e| format!("Error while getting person thumbnail: {e}"))
 }
 
 // ----------------------------------------------------------------------------
@@ -5842,7 +5829,7 @@ pub async fn dedup_delete(
 ) -> Result<crate::t_dedup::DedupDeleteResult, String> {
     tauri::async_runtime::spawn_blocking(move || crate::t_dedup::delete(request))
         .await
-        .map_err(|e| format!("Failed to run dedup delete: {}", e))?
+        .map_err(|e| format!("Failed to run dedup delete: {e}"))?
 }
 
 // ----------------------------------------------------------------------------

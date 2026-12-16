@@ -37,8 +37,7 @@ pub fn path_exists(path: &str) -> bool {
 
 pub fn directory_accessible(path: &str) -> bool {
     if !fs::metadata(path)
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_dir())
     {
         return false;
     }
@@ -74,17 +73,16 @@ pub fn guard_command<T>(name: &str, body: impl FnOnce() -> Result<T, String>) ->
 
 pub fn trash_path(path: &str) -> Result<(), String> {
     let metadata = fs::metadata(path)
-        .map_err(|_| format!("Path does not exist: {}", path))?;
+        .map_err(|_| format!("Path does not exist: {path}"))?;
     if !metadata.is_file() {
-        return Err(format!("Trash only supports files: {}", path));
+        return Err(format!("Trash only supports files: {path}"));
     }
 
     move_to_trash(path).map_err(|error| error.to_string())?;
 
     if path_exists(path) {
         return Err(format!(
-            "Failed to move path to Trash. The path still exists on disk: {}",
-            path
+            "Failed to move path to Trash. The path still exists on disk: {path}"
         ));
     }
 
@@ -188,25 +186,22 @@ pub(crate) fn move_folder_to_trash(path: &str) -> Result<(), trash::Error> {
 pub fn delete_file_permanently(path: &str) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| {
         format!(
-            "Failed to read metadata before permanent delete: {} ({})",
-            path, e
+            "Failed to read metadata before permanent delete: {path} ({e})"
         )
     })?;
 
     if metadata.is_dir() {
         return Err(format!(
-            "Permanent delete only supports files, not directories: {}",
-            path
+            "Permanent delete only supports files, not directories: {path}"
         ));
     }
 
     fs::remove_file(path)
-        .map_err(|e| format!("Failed to permanently delete file: {} ({})", path, e))?;
+        .map_err(|e| format!("Failed to permanently delete file: {path} ({e})"))?;
 
     if path_exists(path) {
         return Err(format!(
-            "Failed to permanently delete file. The path still exists on disk: {}",
-            path
+            "Failed to permanently delete file. The path still exists on disk: {path}"
         ));
     }
 
@@ -216,25 +211,22 @@ pub fn delete_file_permanently(path: &str) -> Result<(), String> {
 pub fn delete_folder_permanently(path: &str) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| {
         format!(
-            "Failed to read metadata before permanent delete: {} ({})",
-            path, e
+            "Failed to read metadata before permanent delete: {path} ({e})"
         )
     })?;
 
     if !metadata.is_dir() {
         return Err(format!(
-            "Permanent folder delete only supports directories, not files: {}",
-            path
+            "Permanent folder delete only supports directories, not files: {path}"
         ));
     }
 
     fs::remove_dir_all(path)
-        .map_err(|e| format!("Failed to permanently delete folder: {} ({})", path, e))?;
+        .map_err(|e| format!("Failed to permanently delete folder: {path} ({e})"))?;
 
     if path_exists(path) {
         return Err(format!(
-            "Failed to permanently delete folder. The path still exists on disk: {}",
-            path
+            "Failed to permanently delete folder. The path still exists on disk: {path}"
         ));
     }
 
@@ -448,11 +440,11 @@ impl PackageInfo {
             description: env!("CARGO_PKG_DESCRIPTION").to_string(),
             authors: env!("CARGO_PKG_AUTHORS")
                 .split(':')
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .collect(),
-            repository: option_env!("CARGO_PKG_REPOSITORY").map(|s| s.to_string()),
-            license: option_env!("CARGO_PKG_LICENSE").map(|s| s.to_string()),
-            homepage: option_env!("CARGO_PKG_HOMEPAGE").map(|s| s.to_string()),
+            repository: option_env!("CARGO_PKG_REPOSITORY").map(std::string::ToString::to_string),
+            license: option_env!("CARGO_PKG_LICENSE").map(std::string::ToString::to_string),
+            homepage: option_env!("CARGO_PKG_HOMEPAGE").map(std::string::ToString::to_string),
         }
     }
 }
@@ -505,11 +497,11 @@ impl FileNode {
 
         // Check if the path exists and is a directory
         if !root_path.exists() {
-            return Err(format!("Path does not exist: {}", path));
+            return Err(format!("Path does not exist: {path}"));
         }
 
         if !root_path.is_dir() {
-            return Err(format!("Path is not a directory: {}", path));
+            return Err(format!("Path is not a directory: {path}"));
         }
 
         // Create the root FileNode
@@ -541,7 +533,7 @@ impl FileNode {
             Self::collect_paths(children, &mut paths);
         }
         let flags = AFolder::get_flags_many(&paths).unwrap_or_else(|error| {
-            eprintln!("Failed to read folder flags: {}", error);
+            eprintln!("Failed to read folder flags: {error}");
             HashMap::new()
         });
         let deferred = match album.as_ref() {
@@ -652,7 +644,7 @@ impl FileNode {
     fn hydrate_subfolder_states(nodes: &mut [Self]) {
         let paths = nodes.iter().map(|node| node.path.clone()).collect::<Vec<_>>();
         let cached = FolderSubfolderState::get_many(&paths).unwrap_or_else(|error| {
-            eprintln!("Failed to read folder subfolder-state cache: {}", error);
+            eprintln!("Failed to read folder subfolder-state cache: {error}");
             HashMap::new()
         });
         for node in nodes {
@@ -675,7 +667,7 @@ impl FileNode {
 /// True when the file name starts with `.` (Unix dotfile convention).
 /// Non-UTF-8 names are silently treated as not-hidden.
 fn is_dotfile(name: &std::ffi::OsStr) -> bool {
-    name.to_str().map(|s| s.starts_with('.')).unwrap_or(false)
+    name.to_str().is_some_and(|s| s.starts_with('.'))
 }
 
 /// True on Windows when `FILE_ATTRIBUTE_HIDDEN` is set; always false on other platforms.
@@ -800,7 +792,7 @@ pub fn validate_destructive_target(path: &str) -> Result<(), String> {
 /// The protected-directory comparison works on plain paths, so drop the prefix.
 fn strip_verbatim_prefix(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        return format!("\\\\{}", rest);
+        return format!("\\\\{rest}");
     }
     path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
@@ -869,8 +861,7 @@ pub fn detect_visible_subfolder(path: &Path) -> std::io::Result<bool> {
         let entry = entry?;
         if entry
             .file_type()
-            .map(|file_type| file_type.is_dir())
-            .unwrap_or(false)
+            .is_ok_and(|file_type| file_type.is_dir())
             && !is_fs_entry_hidden(&entry)
         {
             return Ok(true);
@@ -1022,7 +1013,7 @@ pub fn authorize_directory_scope(
     let scopes = app_handle.state::<tauri::Scopes>();
     scopes
         .allow_directory(dir_path, true)
-        .map_err(|e| format!("Failed to authorize directory '{}': {}", dir_path, e))?;
+        .map_err(|e| format!("Failed to authorize directory '{dir_path}': {e}"))?;
     // Album roots are the only files the asset/media scope may serve (the static
     // scope in tauri.conf.json is just the app cache). The scope matches the
     // canonicalized request path against the patterns it was handed, so register
@@ -1033,7 +1024,7 @@ pub fn authorize_directory_scope(
         if canonical != dir_path {
             scopes
                 .allow_directory(canonical.as_ref(), true)
-                .map_err(|e| format!("Failed to authorize directory '{}': {}", canonical, e))?;
+                .map_err(|e| format!("Failed to authorize directory '{canonical}': {e}"))?;
         }
     }
     Ok(())
@@ -1054,7 +1045,7 @@ static RELINK_CHECKS: Lazy<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBo
 pub(crate) fn cancel_album_relink(request_id: &str) {
     if let Some(cancel) = RELINK_CHECKS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(request_id)
     {
         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1086,7 +1077,7 @@ fn compare_relink_directory(
         for _ in 0..4 {
             let (receiver, state, failed) = (&receiver, &state, &failed);
             scope.spawn(move || loop {
-                let path = match receiver.lock().unwrap_or_else(|e| e.into_inner()).recv() {
+                let path = match receiver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv() {
                     Ok(path) => path,
                     Err(_) => break,
                 };
@@ -1094,7 +1085,7 @@ fn compare_relink_directory(
                     continue;
                 }
                 let metadata = fs::metadata(&path);
-                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 match metadata {
                     Ok(metadata) if metadata.is_file() => {
                         let relative = path
@@ -1134,7 +1125,7 @@ fn compare_relink_directory(
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(_) => {
-                    state.lock().unwrap_or_else(|e| e.into_inner()).3 =
+                    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).3 =
                         Some("album.relink.errors.unavailable".into());
                     break;
                 }
@@ -1148,7 +1139,7 @@ fn compare_relink_directory(
                 .expect("walked path belongs to target");
             let indexed = state
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0
                 .contains_key(relative);
             if !indexed {
@@ -1168,7 +1159,7 @@ fn compare_relink_directory(
     if cancel.load(Ordering::Acquire) {
         return Err("album.relink.errors.cancelled".into());
     }
-    let (remaining, mut result, _, error) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    let (remaining, mut result, _, error) = state.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(error) = error {
         return Err(error);
     }
@@ -1242,7 +1233,7 @@ pub(crate) fn preview_album_relink(
     })();
     RELINK_CHECKS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(request_id);
     result
 }
@@ -1433,9 +1424,7 @@ pub fn get_external_app_display_name(app_path: &str) -> Result<String, String> {
     }
 
     Ok(resolve_external_app_display_name(app_path)
-        .filter(|name| !name.trim().is_empty())
-        .map(|name| normalize_external_app_name(&name))
-        .unwrap_or_else(|| fallback_external_app_name(app_path)))
+        .filter(|name| !name.trim().is_empty()).map_or_else(|| fallback_external_app_name(app_path), |name| normalize_external_app_name(&name)))
 }
 
 /// create a new folder at a given path
@@ -1444,18 +1433,18 @@ pub fn create_new_folder(folder_path: &str) -> Option<String> {
     let path = Path::new(folder_path);
 
     if path.exists() {
-        eprintln!("Folder already exists: {}", folder_path);
+        eprintln!("Folder already exists: {folder_path}");
         return None;
     }
 
     match fs::create_dir_all(path) {
         Ok(_) => {
-            println!("Folder created successfully: {}", folder_path);
+            println!("Folder created successfully: {folder_path}");
             let folder_name = path.to_string_lossy().into_owned();
             Some(folder_name)
         }
         Err(e) => {
-            eprintln!("Failed to create folder '{}': {}", folder_path, e);
+            eprintln!("Failed to create folder '{folder_path}': {e}");
             None
         }
     }
@@ -1468,7 +1457,7 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Option<String>
 
     // Check if the folder exists
     if !path.exists() {
-        eprintln!("Folder does not exist: {}", folder_path);
+        eprintln!("Folder does not exist: {folder_path}");
         return None;
     }
 
@@ -1490,11 +1479,11 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Option<String>
     match fs::rename(path, &new_folder_path) {
         Ok(_) => {
             let new_path_str = new_folder_path.to_string_lossy().into_owned();
-            println!("Folder renamed successfully: {}", new_path_str);
+            println!("Folder renamed successfully: {new_path_str}");
             Some(new_path_str)
         }
         Err(e) => {
-            eprintln!("Failed to rename folder '{}': {}", folder_path, e);
+            eprintln!("Failed to rename folder '{folder_path}': {e}");
             None
         }
     }
@@ -1516,9 +1505,9 @@ fn get_unique_path(path: PathBuf) -> PathBuf {
     let mut i = 1;
     loop {
         let new_name = if ext.is_empty() {
-            format!("{}({})", stem, i)
+            format!("{stem}({i})")
         } else {
-            format!("{}({}).{}", stem, i, ext)
+            format!("{stem}({i}).{ext}")
         };
 
         let new_path = parent_dir.join(&new_name);
@@ -1630,7 +1619,7 @@ impl TransferResult {
                     )
                 })?;
                 fs::remove_dir_all(&destination)
-                    .map_err(|e| format!("Failed to clean rollback source folder: {}", e))?;
+                    .map_err(|e| format!("Failed to clean rollback source folder: {e}"))?;
             } else {
                 copy_file_to_path(&destination, source).map_err(|e| {
                     format!(
@@ -1641,7 +1630,7 @@ impl TransferResult {
                     )
                 })?;
                 fs::remove_file(&destination)
-                    .map_err(|e| format!("Failed to clean rollback source file: {}", e))?;
+                    .map_err(|e| format!("Failed to clean rollback source file: {e}"))?;
             }
         }
         self.restore_backup(&destination)
@@ -1654,7 +1643,7 @@ impl TransferResult {
         } else {
             fs::remove_file(&destination)
         }
-        .map_err(|e| format!("Failed to remove copied destination: {}", e))?;
+        .map_err(|e| format!("Failed to remove copied destination: {e}"))?;
         self.restore_backup(&destination)
     }
 
@@ -1701,10 +1690,10 @@ pub fn move_folder_with_policy(
 
     // Ensure the source folder exists
     if !path.exists() {
-        return Err(format!("Folder does not exist: {}", folder_path));
+        return Err(format!("Folder does not exist: {folder_path}"));
     }
     if destination_parent.starts_with(path) || path.parent() == Some(destination_parent) {
-        return Err(format!("Invalid folder move destination: {}", dest_folder));
+        return Err(format!("Invalid folder move destination: {dest_folder}"));
     }
 
     let destination = resolve_transfer_destination(path, dest_folder, policy)?;
@@ -1722,12 +1711,12 @@ pub fn move_folder_with_policy(
     let staged = transfer_temp_path(&destination, "move");
     if let Err(copy_error) = copy_folder_to(path, &staged) {
         let _ = fs::remove_dir_all(&staged);
-        return Err(format!("Failed to stage folder move: {}", copy_error));
+        return Err(format!("Failed to stage folder move: {copy_error}"));
     }
 
     let backup = replace_path_with_staged(&staged, &destination).map_err(|replace_error| {
         let _ = fs::remove_dir_all(&staged);
-        format!("Failed to finalize folder move: {}", replace_error)
+        format!("Failed to finalize folder move: {replace_error}")
     })?;
 
     if let Err(remove_error) = fs::remove_dir_all(path) {
@@ -1736,12 +1725,10 @@ pub fn move_folder_with_policy(
             .err();
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "Folder source cleanup failed: {}; rollback also failed: {}",
-                remove_error, rollback_error
+                "Folder source cleanup failed: {remove_error}; rollback also failed: {rollback_error}"
             ),
             None => format!(
-                "Folder source cleanup failed; move was rolled back: {}",
-                remove_error
+                "Folder source cleanup failed; move was rolled back: {remove_error}"
             ),
         });
     }
@@ -1776,12 +1763,11 @@ pub fn copy_folder_with_policy(
 
     if !src.exists() || !src.is_dir() {
         return Err(format!(
-            "Source folder does not exist or is not a directory: {}",
-            folder_path
+            "Source folder does not exist or is not a directory: {folder_path}"
         ));
     }
     if destination_parent.starts_with(src) {
-        return Err(format!("Invalid folder copy destination: {}", dest_folder));
+        return Err(format!("Invalid folder copy destination: {dest_folder}"));
     }
 
     let destination = resolve_transfer_destination(src, dest_folder, policy)?;
@@ -1791,12 +1777,12 @@ pub fn copy_folder_with_policy(
     let staged = transfer_temp_path(&destination, "copy");
     if let Err(copy_error) = copy_folder_to(src, &staged) {
         let _ = fs::remove_dir_all(&staged);
-        return Err(format!("Failed to copy folder: {}", copy_error));
+        return Err(format!("Failed to copy folder: {copy_error}"));
     }
 
     let backup = replace_path_with_staged(&staged, &destination).map_err(|replace_error| {
         let _ = fs::remove_dir_all(&staged);
-        format!("Failed to finalize folder copy: {}", replace_error)
+        format!("Failed to finalize folder copy: {replace_error}")
     })?;
 
     println!("Folder copied successfully to: {}", destination.display());
@@ -1837,11 +1823,11 @@ pub fn move_file_to_path_with_policy(
 
     let staged = transfer_temp_path(destination, "move");
     if let Err(copy_error) = copy_file_to_path(source, &staged) {
-        return Err(format!("Failed to stage file move: {}", copy_error));
+        return Err(format!("Failed to stage file move: {copy_error}"));
     }
     let backup = replace_path_with_staged(&staged, destination).map_err(|replace_error| {
         let _ = fs::remove_file(&staged);
-        format!("Failed to finalize file move: {}", replace_error)
+        format!("Failed to finalize file move: {replace_error}")
     })?;
     if let Err(remove_error) = fs::remove_file(source) {
         let rollback_error = TransferResult::new(destination, backup)
@@ -1849,12 +1835,10 @@ pub fn move_file_to_path_with_policy(
             .err();
         return Err(match rollback_error {
             Some(rollback_error) => format!(
-                "File source cleanup failed: {}; rollback also failed: {}",
-                remove_error, rollback_error
+                "File source cleanup failed: {remove_error}; rollback also failed: {rollback_error}"
             ),
             None => format!(
-                "File source cleanup failed; move was rolled back: {}",
-                remove_error
+                "File source cleanup failed; move was rolled back: {remove_error}"
             ),
         });
     }
@@ -1880,11 +1864,11 @@ pub fn copy_file_to_path_with_policy(
     }
     let staged = transfer_temp_path(destination, "copy");
     if let Err(copy_error) = copy_file_to_path(source, &staged) {
-        return Err(format!("Failed to copy file: {}", copy_error));
+        return Err(format!("Failed to copy file: {copy_error}"));
     }
     let backup = replace_path_with_staged(&staged, destination).map_err(|replace_error| {
         let _ = fs::remove_file(&staged);
-        format!("Failed to finalize file copy: {}", replace_error)
+        format!("Failed to finalize file copy: {replace_error}")
     })?;
 
     println!("File copied successfully: {}", destination.display());
@@ -1903,7 +1887,7 @@ pub fn import_file(source_path: &str, dest_folder: &str) -> Option<String> {
             Ok(()) => return candidate.to_str().map(str::to_owned),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                eprintln!("Failed to import file: {}", error);
+                eprintln!("Failed to import file: {error}");
                 return None;
             }
         }
@@ -2022,7 +2006,7 @@ where
     let mut xmp_cache = crate::metadata::files::Cache::default();
     let album = Album::get_album_by_id(album_id)?;
     let source = fs::canonicalize(source_path)
-        .map_err(|e| format!("Cannot access source folder: {}", e))?;
+        .map_err(|e| format!("Cannot access source folder: {e}"))?;
     if !source.is_dir() {
         return Err("The import source must be a folder".to_string());
     }
@@ -2033,9 +2017,9 @@ where
         None
     };
     let album_root = fs::canonicalize(&album.path)
-        .map_err(|e| format!("Cannot access album folder: {}", e))?;
+        .map_err(|e| format!("Cannot access album folder: {e}"))?;
     let destination_folder = fs::canonicalize(destination_path)
-        .map_err(|e| format!("Cannot access destination folder: {}", e))?;
+        .map_err(|e| format!("Cannot access destination folder: {e}"))?;
     if !destination_folder.starts_with(&album_root) {
         return Err("The destination folder must be inside the album".to_string());
     }
@@ -2087,7 +2071,7 @@ where
         if !entry.file_type().is_file() { continue; }
         let path = entry.into_path();
         if get_file_type(&path.to_string_lossy()).is_some() {
-            total_size += path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            total_size += path.metadata().map_or(0, |metadata| metadata.len());
             source_files.push(path);
         }
     }
@@ -2110,12 +2094,12 @@ where
         if !content_readable(&path_string)
             || companion.is_some_and(|component| !content_readable(&component.to_string_lossy()))
         {
-            eprintln!("Skipping online-only import source: {}", path_string);
+            eprintln!("Skipping online-only import source: {path_string}");
             failed += 1;
             continue;
         }
         total_size += std::iter::once(path).chain(companion)
-            .map(|component| component.metadata().map(|metadata| metadata.len()).unwrap_or(0))
+            .map(|component| component.metadata().map_or(0, |metadata| metadata.len()))
             .sum::<u64>();
         let file_type = get_file_type(&path_string).expect("supported import file");
         let raw_info = if companion.is_none() && file_type == 3 && structure_root.is_none() {
@@ -2138,7 +2122,7 @@ where
                 None => AFile::capture_timestamp_with_raw_info(&path_string, file_type, raw_info.as_ref())?,
             };
             let date = Local.timestamp_opt(timestamp, 0).single()
-                .ok_or_else(|| format!("Invalid capture date: {}", path_string))?;
+                .ok_or_else(|| format!("Invalid capture date: {path_string}"))?;
             Ok(PathBuf::from(match layout {
                 "day" => date.format("%Y/%Y-%m-%d").to_string(),
                 "month" => date.format("%Y/%Y-%m").to_string(),
@@ -2216,11 +2200,11 @@ where
             let folder_id = if let Some(&id) = folder_ids.get(&target_folder) {
                 id
             } else {
-                fs::create_dir_all(&target_folder).map_err(|e| format!("Cannot create destination folder: {}", e))?;
+                fs::create_dir_all(&target_folder).map_err(|e| format!("Cannot create destination folder: {e}"))?;
 
                 let mut folder = AFolder::add_to_db(album_id, &album_root.to_string_lossy())?;
                 for component in destination_components.iter().map(std::ffi::OsStr::new)
-                    .chain(relative_folder.components().map(|component| component.as_os_str()))
+                    .chain(relative_folder.components().map(std::path::Component::as_os_str))
                 {
                     let parent = Path::new(&folder.path).join(component);
                     folder = AFolder::add_to_db(album_id, &parent.to_string_lossy())?;
@@ -2304,7 +2288,7 @@ where
                         let destination = candidate.to_string_lossy().to_string();
                         if AFile::fetch(folder_id, &destination)?.is_none() {
                             let candidate_type = get_file_type(&destination)
-                                .ok_or_else(|| format!("Unsupported import candidate: {}", destination))?;
+                                .ok_or_else(|| format!("Unsupported import candidate: {destination}"))?;
                             AFile::add_to_db(folder_id, &destination, candidate_type, chrono::Utc::now().timestamp_millis())?;
                         }
                         database_time += database_started.elapsed();
@@ -2316,7 +2300,7 @@ where
             let copy_started = Instant::now();
             xmp_cache.ensure_directory(&target_folder)?;
             let destination = import_file(&path_string, &target_folder.to_string_lossy())
-                .ok_or_else(|| format!("Failed to copy file: {}", path_string))?;
+                .ok_or_else(|| format!("Failed to copy file: {path_string}"))?;
             // The media copy changed the directory; acknowledge this known entry
             // before checking for outside changes in the cached sidecar index.
             xmp_cache.record(Path::new(&destination), &[]);
@@ -2378,7 +2362,7 @@ where
                 }
             }
             Err(error) => {
-                eprintln!("Failed to import '{}': {}", path_string, error);
+                eprintln!("Failed to import '{path_string}': {error}");
                 failed += 1;
             }
         };
@@ -2415,7 +2399,7 @@ where
         phase: "importing".to_string(), processed, total, total_size, imported, skipped, failed, cancelled,
     });
 
-    eprintln!("Import successful steps: comparison {:?}, copy/sidecars {:?}, file database {:?}", compare_time, copy_time, database_time);
+    eprintln!("Import successful steps: comparison {compare_time:?}, copy/sidecars {copy_time:?}, file database {database_time:?}");
     eprintln!("Import processing: {:?}, imported: {}, skipped: {}, failed: {}", import_started.elapsed(), imported, skipped, failed);
     Ok(ImportOrganizeResult { completed_paths: completed_paths.into_iter().collect(), total, imported, skipped, failed, cancelled })
 }
@@ -2470,13 +2454,13 @@ pub fn save_bytes_with_name(bytes: &[u8], name: &str, dest_folder: &str) -> Opti
     let destination = get_unique_path(destination);
 
     let mut file = fs::File::create(&destination)
-        .map_err(|e| eprintln!("Failed to create file: {}", e))
+        .map_err(|e| eprintln!("Failed to create file: {e}"))
         .ok()?;
     std::io::Write::write_all(&mut file, bytes)
-        .map_err(|e| eprintln!("Failed to write file: {}", e))
+        .map_err(|e| eprintln!("Failed to write file: {e}"))
         .ok()?;
     println!("File saved with name: {}", destination.display());
-    destination.to_str().map(|s| s.to_string())
+    destination.to_str().map(std::string::ToString::to_string)
 }
 
 /// Save downloaded bytes to a folder preserving the original file name when possible.
@@ -2489,7 +2473,7 @@ pub fn save_downloaded_bytes_with_name(
 ) -> Option<String> {
     let ext = image_mime_to_ext(content_type)?;
     if !validate_image_bytes(ext, bytes) {
-        eprintln!("Downloaded bytes do not match expected format for .{}", ext);
+        eprintln!("Downloaded bytes do not match expected format for .{ext}");
         return None;
     }
 
@@ -2508,9 +2492,9 @@ pub fn save_downloaded_bytes_with_name(
                 .and_then(|item| item.to_str())
                 .filter(|item| !item.trim().is_empty())
                 .unwrap_or("image");
-            format!("{}.{}", stem, ext)
+            format!("{stem}.{ext}")
         }
-        _ => format!("{}.{}", filename, ext),
+        _ => format!("{filename}.{ext}"),
     };
 
     let mut destination = PathBuf::from(dest_folder);
@@ -2518,13 +2502,13 @@ pub fn save_downloaded_bytes_with_name(
     let destination = get_unique_path(destination);
 
     let mut file = fs::File::create(&destination)
-        .map_err(|e| eprintln!("Failed to create file: {}", e))
+        .map_err(|e| eprintln!("Failed to create file: {e}"))
         .ok()?;
     std::io::Write::write_all(&mut file, bytes)
-        .map_err(|e| eprintln!("Failed to write file: {}", e))
+        .map_err(|e| eprintln!("Failed to write file: {e}"))
         .ok()?;
     println!("File saved from URL: {}", destination.display());
-    destination.to_str().map(|s| s.to_string())
+    destination.to_str().map(std::string::ToString::to_string)
 }
 
 /// Save downloaded bytes to a folder with auto-generated name.
@@ -2533,7 +2517,7 @@ pub fn save_downloaded_bytes_with_name(
 pub fn save_bytes_to_folder(bytes: &[u8], content_type: &str, dest_folder: &str) -> Option<String> {
     let ext = image_mime_to_ext(content_type)?;
     if !validate_image_bytes(ext, bytes) {
-        eprintln!("Downloaded bytes do not match expected format for .{}", ext);
+        eprintln!("Downloaded bytes do not match expected format for .{ext}");
         return None;
     }
 
@@ -2544,13 +2528,13 @@ pub fn save_bytes_to_folder(bytes: &[u8], content_type: &str, dest_folder: &str)
     let destination = get_unique_path(destination);
 
     let mut file = fs::File::create(&destination)
-        .map_err(|e| eprintln!("Failed to create file: {}", e))
+        .map_err(|e| eprintln!("Failed to create file: {e}"))
         .ok()?;
     std::io::Write::write_all(&mut file, bytes)
-        .map_err(|e| eprintln!("Failed to write file: {}", e))
+        .map_err(|e| eprintln!("Failed to write file: {e}"))
         .ok()?;
     println!("File saved from URL: {}", destination.display());
-    destination.to_str().map(|s| s.to_string())
+    destination.to_str().map(std::string::ToString::to_string)
 }
 
 /// rename a file
@@ -2559,7 +2543,7 @@ pub fn rename_file(file_path: &str, new_file_name: &str) -> Option<String> {
 
     // Check if the file exists
     if !path.exists() {
-        eprintln!("File does not exist: {}", file_path);
+        eprintln!("File does not exist: {file_path}");
         return None;
     }
 
@@ -2583,11 +2567,11 @@ pub fn rename_file(file_path: &str, new_file_name: &str) -> Option<String> {
     match fs::rename(path, &new_file_path) {
         Ok(_) => {
             let new_path_str = new_file_path.to_string_lossy().into_owned();
-            println!("File renamed successfully: {}", new_path_str);
+            println!("File renamed successfully: {new_path_str}");
             Some(new_path_str)
         }
         Err(e) => {
-            eprintln!("Failed to rename file '{}': {}", file_path, e);
+            eprintln!("Failed to rename file '{file_path}': {e}");
             None
         }
     }
@@ -2673,8 +2657,7 @@ pub fn get_folder_files(
             .into_iter()
             .filter(|file| {
                 file.id
-                    .map(|id| !companion_ids.contains(&id))
-                    .unwrap_or(true)
+                    .is_none_or(|id| !companion_ids.contains(&id))
             })
             .collect()
     }
@@ -2699,8 +2682,7 @@ pub fn get_folder_files(
             let database_folder_id = folder.id.unwrap_or(folder_id);
             if database_folder_id != folder_id {
                 eprintln!(
-                    "get_folder_files: using folder id {} from DB for path {} instead of stale id {}",
-                    database_folder_id, folder_path, folder_id
+                    "get_folder_files: using folder id {database_folder_id} from DB for path {folder_path} instead of stale id {folder_id}"
                 );
             }
             database_folder_id
@@ -2715,7 +2697,7 @@ pub fn get_folder_files(
         match AFile::get_files_by_folder_id(resolved_folder_id) {
             Ok(files) => files,
             Err(e) => {
-                eprintln!("Failed to get files from DB: {}", e);
+                eprintln!("Failed to get files from DB: {e}");
                 Vec::new()
             }
         }
@@ -2761,7 +2743,7 @@ pub fn get_folder_files(
                         }
                     }
                     Err(e) => {
-                        eprintln!("Failed to add file to DB: {} ({})", file_path_str, e);
+                        eprintln!("Failed to add file to DB: {file_path_str} ({e})");
                     }
                 }
             }
@@ -2902,11 +2884,11 @@ impl AlbumScanGuard {
         let _sync_guard = sync_lock.lock()
             .map_err(|_| format!("Album sync lock poisoned: {album_id}"))?;
         if album_removal_pending(album_id) {
-            return Err(format!("Album {} is being removed", album_id));
+            return Err(format!("Album {album_id} is being removed"));
         }
         let mut active = ACTIVE_ALBUM_SCANS.lock().unwrap();
         if !active.insert(album_id) {
-            return Err(format!("Album {} is already being scanned", album_id));
+            return Err(format!("Album {album_id} is already being scanned"));
         }
         Ok(Self { album_id })
     }
@@ -2977,8 +2959,7 @@ pub async fn wait_for_album_scan_end(album_id: i64) -> Result<(), String> {
     while album_scan_active(album_id) {
         if Instant::now() >= deadline {
             return Err(format!(
-                "Timed out waiting for album {} scan to finish",
-                album_id
+                "Timed out waiting for album {album_id} scan to finish"
             ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3017,7 +2998,7 @@ pub fn start_folder_mtime_sync(app_handle: tauri::AppHandle) {
                     let _ = app_handle.emit("library-total-refreshed", ());
                 }
             }
-            Err(e) => eprintln!("folder mtime sync failed: {}", e),
+            Err(e) => eprintln!("folder mtime sync failed: {e}"),
         }
     });
 }
@@ -3100,8 +3081,7 @@ fn sync_dirty_folders_by_mtime(
         };
         let needs_live_photo_reindex = folder
             .id
-            .map(|id| pending_live_photo_folders.contains(&id))
-            .unwrap_or(true);
+            .is_none_or(|id| pending_live_photo_folders.contains(&id));
         if info.modified != folder.modified_at || needs_live_photo_reindex {
             queue.push((folder, info.modified, needs_live_photo_reindex));
         }
@@ -3390,7 +3370,7 @@ fn sync_folder_direct_files(
                 }
                 Err(error) => {
                     failed_file_count += 1;
-                    counts.failed_size += fs::metadata(file_path_str).map(|m| m.len()).unwrap_or(0);
+                    counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
                     eprintln!("sync_folder: failed to retain excluded image {file_path_str}: {error}");
                     continue;
                 }
@@ -3430,7 +3410,7 @@ fn sync_folder_direct_files(
                     Ok(Some(file)) => file,
                     result => {
                         failed_file_count += 1;
-                        counts.failed_size += fs::metadata(file_path_str).map(|m| m.len()).unwrap_or(0);
+                        counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
                         let error = result.err().unwrap_or_else(|| "Catalog row not found".into());
                         eprintln!("sync_folder: failed to update renamed file {file_path_str}: {error}");
                         continue;
@@ -3495,17 +3475,16 @@ fn sync_folder_direct_files(
                     }
                     Err(e) => {
                         failed_file_count += 1;
-                        counts.failed_size += fs::metadata(file_path_str).map(|m| m.len()).unwrap_or(0);
+                        counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
                         eprintln!(
-                            "sync_folder: failed to add file to DB: {} ({})",
-                            file_path_str, e
+                            "sync_folder: failed to add file to DB: {file_path_str} ({e})"
                         );
                     }
                 }
             }
         } else if !is_ignored_scan_sidecar(path) {
             counts.skipped_count += 1;
-            counts.skipped_size += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            counts.skipped_size += entry.metadata().map_or(0, |m| m.len());
         }
     }
 
@@ -3518,8 +3497,7 @@ fn sync_folder_direct_files(
     let album = Album::get_album_by_id(album_id).map_err(|e| e.to_string())?;
     if !directory_accessible(&album.path) || !directory_accessible(folder_path) {
         return Err(format!(
-            "Folder became inaccessible during sync: {}",
-            folder_path
+            "Folder became inaccessible during sync: {folder_path}"
         ));
     }
     // Keep unmatched metadata throughout Relink protection, including manual refreshes.
@@ -3531,8 +3509,7 @@ fn sync_folder_direct_files(
             }
             let still_exists = file
                 .inode
-                .map(|ino| ino > 0 && seen_inodes.contains(&(ino as u64)))
-                .unwrap_or(false);
+                .is_some_and(|ino| ino > 0 && seen_inodes.contains(&(ino as u64)));
             if still_exists {
                 continue;
             }
@@ -3561,8 +3538,7 @@ fn sync_folder_direct_files(
     if full_live_photo_reindex {
         let files = AFile::get_files_by_folder_id(folder_id).map_err(|error| {
             format!(
-                "Failed to load Live Photo reindex candidates for folder {}: {}",
-                folder_path, error
+                "Failed to load Live Photo reindex candidates for folder {folder_path}: {error}"
             )
         })?;
         for file in files {
@@ -3581,8 +3557,7 @@ fn sync_folder_direct_files(
     if full_live_photo_reindex {
         pairing_result.map_err(|error| {
             format!(
-                "Failed to complete Live Photo reindex for folder {}: {}",
-                folder_path, error
+                "Failed to complete Live Photo reindex for folder {folder_path}: {error}"
             )
         })?;
         FolderScanState::mark_completed(
@@ -3592,14 +3567,12 @@ fn sync_folder_direct_files(
         )
         .map_err(|error| {
             format!(
-                "Failed to mark Live Photo reindex complete for folder {}: {}",
-                folder_path, error
+                "Failed to mark Live Photo reindex complete for folder {folder_path}: {error}"
             )
         })?;
     } else if let Err(error) = pairing_result {
         eprintln!(
-            "Failed to pair Live Photos in folder {}: {}",
-            folder_path, error
+            "Failed to pair Live Photos in folder {folder_path}: {error}"
         );
     }
 
@@ -3784,7 +3757,7 @@ pub fn sync_single_folder(
     let album_sync_lock = album_sync_lock(album_id);
     let _album_sync_guard = album_sync_lock
         .lock()
-        .map_err(|_| format!("Album sync lock poisoned: {}", album_id))?;
+        .map_err(|_| format!("Album sync lock poisoned: {album_id}"))?;
     if album_scan_active(album_id) || album_removal_pending(album_id) {
         return unavailable();
     }
@@ -3818,15 +3791,14 @@ pub fn sync_single_folder(
         }
     };
     let folder =
-        AFolder::fetch(folder_path)?.ok_or_else(|| format!("Folder not found: {}", folder_path))?;
+        AFolder::fetch(folder_path)?.ok_or_else(|| format!("Folder not found: {folder_path}"))?;
 
     let resolved_folder_id = folder
         .id
-        .ok_or_else(|| format!("Folder has no id: {}", folder_path))?;
+        .ok_or_else(|| format!("Folder has no id: {folder_path}"))?;
     if let Some(folder_id) = folder_id.filter(|id| *id != resolved_folder_id) {
         eprintln!(
-            "sync_single_folder: using DB folder id {} for path {} instead of stale id {}",
-            resolved_folder_id, folder_path, folder_id
+            "sync_single_folder: using DB folder id {resolved_folder_id} for path {folder_path} instead of stale id {folder_id}"
         );
     }
     if folder.album_id != album_id {
@@ -4184,8 +4156,7 @@ where
 /// work starts, so the queue depth is bounded instead of the thread count.
 static SYNC_TASK_PERMITS: Lazy<Arc<Semaphore>> = Lazy::new(|| {
     let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+        .map_or(4, std::num::NonZero::get);
     let permits = ((cores as f64) * 0.7).floor().max(2.0) as usize;
     Arc::new(Semaphore::new(permits))
 });
@@ -4407,8 +4378,7 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
+            .map_or(0, |d| d.as_secs()),
     );
     if let Some(fresh) = folder_count_cache_get(&cache_key) {
         return Some(fresh);
@@ -4441,7 +4411,7 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
             let bit = match kind { Some(1) => 1, Some(2) => 2, Some(3) => 4, _ => 0 };
             if bit != 0 && file_types & bit == 0 { continue; }
             if kind.is_some_and(|kind| excluded_image_dimensions(&entry.path().to_string_lossy(), kind, small_image_filter).is_some()) { continue; }
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let size = entry.metadata().map_or(0, |m| m.len());
             if !is_ignored_scan_sidecar(entry.path()) {
                 scan_file_count += 1;
                 total_scan_size += size;
@@ -4501,7 +4471,7 @@ fn is_ignored_scan_sidecar(path: &Path) -> bool {
     matches!(
         path.extension()
             .and_then(|extension| extension.to_str())
-            .map(|extension| extension.to_ascii_lowercase())
+            .map(str::to_ascii_lowercase)
             .as_deref(),
         Some("xmp" | "aae")
     )
@@ -4512,7 +4482,7 @@ pub fn get_file_extension(file_path: &str) -> Option<String> {
     let path = Path::new(file_path);
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
 }
 
 /// get file type by extension (1: image, 2: video, 3: raw image)
@@ -4690,14 +4660,14 @@ pub fn natural_sort_key(s: &str) -> String {
             digits.push(c);
         } else {
             if !digits.is_empty() {
-                let _ = write!(result, "{:0>10}", digits);
+                let _ = write!(result, "{digits:0>10}");
                 digits.clear();
             }
             result.push(c);
         }
     }
     if !digits.is_empty() {
-        let _ = write!(result, "{:0>10}", digits);
+        let _ = write!(result, "{digits:0>10}");
     }
 
     result
@@ -4970,8 +4940,7 @@ struct ProcessingBudget {
 impl ProcessingBudget {
     fn new() -> Self {
         let logical_cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
+            .map_or(4, std::num::NonZero::get);
         let total_budget = ((logical_cores as f64) * 0.7).floor().max(1.0) as usize;
         let heavy_budget = if logical_cores <= 8 { 1 } else { 2 }.min(total_budget);
         let normal_budget = total_budget.saturating_sub(heavy_budget).max(1);
@@ -5092,8 +5061,7 @@ impl ProgressTracker {
         let phase = self.snapshot.phase().to_string();
         let should_emit = self
             .last_emit_at
-            .map(|last| now.duration_since(last) >= self.flush_interval)
-            .unwrap_or(true)
+            .is_none_or(|last| now.duration_since(last) >= self.flush_interval)
             || phase != self.last_phase;
 
         if should_emit {
@@ -5274,13 +5242,12 @@ fn index_single_file(
                         });
                     } else {
                         eprintln!(
-                            "Indexed file has no id, skipping follow-up tasks: {}",
-                            path_str
+                            "Indexed file has no id, skipping follow-up tasks: {path_str}"
                         );
                     }
                 }
             } else {
-                eprintln!("Indexed folder has no id, skipping file: {}", parent_path);
+                eprintln!("Indexed folder has no id, skipping file: {parent_path}");
             }
         None
     }));
@@ -5288,7 +5255,7 @@ fn index_single_file(
     match result {
         Ok(task) => task,
         Err(_) => {
-            eprintln!("Panic while indexing file, skipping: {}", path_str);
+            eprintln!("Panic while indexing file, skipping: {path_str}");
             None
         }
     }
@@ -5309,7 +5276,7 @@ async fn process_thumbnail_task(
     let _thumb_permit = thumb_semaphore
         .acquire()
         .await
-        .map_err(|e| format!("Failed to acquire thumbnail permit: {}", e))?;
+        .map_err(|e| format!("Failed to acquire thumbnail permit: {e}"))?;
 
     let _global_thumb_permit = crate::t_sqlite::thumb_background_generation_permits().acquire_owned().await
         .map_err(|e| e.to_string())?;
@@ -5328,7 +5295,7 @@ async fn process_thumbnail_task(
         }
     })
     .await
-    .map_err(|e| format!("Thumbnail task failed: {}", e))?;
+    .map_err(|e| format!("Thumbnail task failed: {e}"))?;
 
     drop(_global_thumb_permit);
     drop(_thumb_permit);
@@ -5365,14 +5332,14 @@ async fn process_thumbnail_task(
         .embedding
         .acquire()
         .await
-        .map_err(|e| format!("Failed to acquire embedding permit: {}", e))?;
+        .map_err(|e| format!("Failed to acquire embedding permit: {e}"))?;
 
     let app_handle_for_embedding = app_handle.clone();
     let file_id = task.file_id;
     let file_path = task.file_path.clone();
     let embedding_ok = tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = crate::t_startup::ensure_ai(&app_handle_for_embedding, None) {
-            eprintln!("Failed to initialize AI for embedding: {}", error);
+            eprintln!("Failed to initialize AI for embedding: {error}");
             return false;
         }
         let ai_state: State<crate::t_ai::AiState> = app_handle_for_embedding.state();
@@ -5383,13 +5350,13 @@ async fn process_thumbnail_task(
         ) {
             Ok(_) => true,
             Err(e) => {
-                eprintln!("Failed to generate embedding for {}: {}", file_path, e);
+                eprintln!("Failed to generate embedding for {file_path}: {e}");
                 false
             }
         }
     })
     .await
-    .map_err(|e| format!("Embedding task failed: {}", e))?;
+    .map_err(|e| format!("Embedding task failed: {e}"))?;
 
     if embedding_ok {
         with_progress_tracker(&tracker, |tracker| {
@@ -5468,7 +5435,7 @@ pub async fn index_album_worker(
 
     // Never persist a partial pre-count when cancellation interrupts traversal.
     let counts = count_folder_files_cancellable(&album.path, album.file_types, &album.excluded_folders, album.small_image_filter,
-        || cancellation_token.lock().map(|flags| flags.get(&album_id) == Some(&true)).unwrap_or(true));
+        || cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)));
     let Some((_folders, image_count, _image_size, video_count, _video_size, scan_total, scan_total_size)) = counts else {
         app_handle.emit("index_finished", FinishedPayload {
             library_id: scan_library_id.clone(),
@@ -5502,7 +5469,7 @@ pub async fn index_album_worker(
         scan_total,
         scan_total_size,
     )));
-    with_progress_tracker(&tracker, |tracker| tracker.emit_now());
+    with_progress_tracker(&tracker, ProgressTracker::emit_now);
 
     // 4. Traverse and index
     let mut is_cancelled = false;
@@ -5520,7 +5487,7 @@ pub async fn index_album_worker(
     {
         // Check cancellation
         if let Some(&true) = cancellation_token.lock().unwrap().get(&album_id) {
-            println!("Indexing cancelled for album {}", album_id);
+            println!("Indexing cancelled for album {album_id}");
             is_cancelled = true;
             thumbnail_join_set.abort_all();
             break;
@@ -5582,14 +5549,13 @@ pub async fn index_album_worker(
                 if !album.allows_file_type(ftype) || skip_excluded_image(&album, &path_str, ftype)?.is_some() { continue; }
                 if skip_file_path.as_deref() == Some(path_str.as_str()) {
                     eprintln!(
-                        "Skipping suspected problematic file during recovered indexing: {}",
-                        path_str
+                        "Skipping suspected problematic file during recovered indexing: {path_str}"
                     );
                     if let Err(error) = AFile::retain_skipped_scan_file(album_id, entry.path(), current_scan_time) {
                         eprintln!("Failed to retain skipped file in index: {error}");
                         traversal_failed = true;
                     }
-                    let file_size = std::fs::metadata(&path_str).map(|m| m.len()).unwrap_or(0);
+                    let file_size = std::fs::metadata(&path_str).map_or(0, |m| m.len());
                     let counts = directory_counts.entry(parent_path.clone()).or_default();
                     counts.failed_count += 1;
                     counts.failed_size += file_size;
@@ -5620,11 +5586,9 @@ pub async fn index_album_worker(
                 ) {
                     let file_size = outcome
                         .task
-                        .as_ref()
-                        .map(|task| task.file_size)
-                        .unwrap_or_else(|| {
-                            std::fs::metadata(&path_str).map(|m| m.len()).unwrap_or(0)
-                        });
+                        .as_ref().map_or_else(|| {
+                            std::fs::metadata(&path_str).map_or(0, |m| m.len())
+                        }, |task| task.file_size);
                     if outcome.excluded {
                         // Some formats reveal dimensions only during metadata reading.
                         // Remove those candidates from all progress totals consistently.
@@ -5661,7 +5625,7 @@ pub async fn index_album_worker(
                         tracker.maybe_emit();
                     });
                 } else {
-                    let file_size = std::fs::metadata(&path_str).map(|m| m.len()).unwrap_or(0);
+                    let file_size = std::fs::metadata(&path_str).map_or(0, |m| m.len());
                     let counts = directory_counts.entry(parent_path.clone()).or_default();
                     counts.failed_count += 1;
                     counts.failed_size += file_size;
@@ -5677,7 +5641,7 @@ pub async fn index_album_worker(
                 }
 
             } else if !is_ignored_scan_sidecar(entry.path()) {
-                let file_size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+                let file_size = entry.metadata().map_or(0, |metadata| metadata.len());
                 let counts = directory_counts.entry(parent_path).or_default();
                 counts.skipped_count += 1;
                 counts.skipped_size += file_size;
@@ -5697,24 +5661,23 @@ pub async fn index_album_worker(
         match result {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
-                eprintln!("Processing task failed: {}", e);
+                eprintln!("Processing task failed: {e}");
             }
             Err(e) => {
                 if !e.is_cancelled() {
-                    eprintln!("Processing task join failed: {}", e);
+                    eprintln!("Processing task join failed: {e}");
                 }
             }
         }
     }
 
-    with_progress_tracker(&tracker, |tracker| tracker.emit_now());
+    with_progress_tracker(&tracker, ProgressTracker::emit_now);
     let mut final_snapshot = with_progress_tracker(&tracker, |tracker| tracker.snapshot());
     let scan_failed = traversal_failed || !directory_accessible(&album.path);
     // Cancellation can arrive after traversal while the last tasks are draining.
     is_cancelled |= cancellation_token
         .lock()
-        .map(|flags| flags.get(&album_id) == Some(&true))
-        .unwrap_or(true);
+        .map_or(true, |flags| flags.get(&album_id) == Some(&true));
     let scan_complete = !is_cancelled && !scan_failed;
     if scan_complete {
         let _ = Album::update_progress(album_id, final_snapshot.processed, final_snapshot.total);
@@ -5727,15 +5690,14 @@ pub async fn index_album_worker(
     if scan_complete {
         if let Err(error) = AFolder::ensure_subfolder_states(album_id, &folder_subfolder_states) {
             eprintln!(
-                "Failed to persist folder subfolder states for album {}: {}",
-                album_id, error
+                "Failed to persist folder subfolder states for album {album_id}: {error}"
             );
         }
         if let Err(error) = AFolder::delete_unseen_in_album(
             album_id,
             &folder_subfolder_states,
         ) {
-            eprintln!("Failed to remove stale folders from album {}: {}", album_id, error);
+            eprintln!("Failed to remove stale folders from album {album_id}: {error}");
         }
 
         let folders = AFolder::get_in_album(album_id)?;
@@ -5744,16 +5706,15 @@ pub async fn index_album_worker(
             eprintln!("Failed to save directory scan counts for album {album_id}: {error}");
         }
 
-        println!("Cleaning up removed files from DB for album {}", album_id);
+        println!("Cleaning up removed files from DB for album {album_id}");
         let deleted_count = AFile::delete_unseen_in_album(album_id, current_scan_time).unwrap_or(0);
         if deleted_count > 0 {
-            println!("Deleted {} stale records from DB.", deleted_count);
+            println!("Deleted {deleted_count} stale records from DB.");
         }
 
         if let Err(error) = pair_live_photos_after_album_index(album_id) {
             eprintln!(
-                "Failed to pair Live Photos after indexing album {}: {}",
-                album_id, error
+                "Failed to pair Live Photos after indexing album {album_id}: {error}"
             );
         }
         if let Err(error) = reconcile_raw_jpeg_pairs_after_album_index(
@@ -5761,8 +5722,7 @@ pub async fn index_album_worker(
             group_raw_jpeg_pairs,
         ) {
             eprintln!(
-                "Failed to pair RAW+JPEG files after indexing album {}: {}",
-                album_id, error
+                "Failed to pair RAW+JPEG files after indexing album {album_id}: {error}"
             );
         }
     }

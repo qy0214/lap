@@ -99,12 +99,12 @@ fn file_extension(file_path: &str) -> Option<String> {
     Path::new(file_path)
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
 }
 
 fn encode_as_jpeg(img: &DynamicImage) -> Result<Vec<u8>, String> {
     crate::t_jpeg::encode_rgb8(&img.to_rgb8(), 85)
-        .map_err(|e| format!("Failed to encode image as JPEG: {}", e))
+        .map_err(|e| format!("Failed to encode image as JPEG: {e}"))
 }
 
 fn orient_image(img: DynamicImage, orientation: i32) -> DynamicImage {
@@ -171,8 +171,7 @@ fn decode_bitmap_image(
             Ok(DynamicImage::ImageRgba8(image))
         }
         _ => Err(format!(
-            "Unsupported bitmap payload: colors={}, bits={}",
-            colors, bits
+            "Unsupported bitmap payload: colors={colors}, bits={bits}"
         )),
     }
 }
@@ -180,7 +179,7 @@ fn decode_bitmap_image(
 fn decode_processed_image(image: &RawImageBlob) -> Result<DynamicImage, String> {
     match image.format {
         LIBRAW_IMAGE_JPEG => image::load_from_memory(&image.data)
-            .map_err(|e| format!("Failed to decode processed RAW JPEG preview: {}", e)),
+            .map_err(|e| format!("Failed to decode processed RAW JPEG preview: {e}")),
         LIBRAW_IMAGE_BITMAP => decode_bitmap_image(
             image.width,
             image.height,
@@ -204,14 +203,14 @@ fn libraw_error(code: i32, context: &str) -> String {
             CStr::from_ptr(ptr).to_str().ok().map(str::to_string)
         }
     }
-    .unwrap_or_else(|| format!("LibRaw error {}", code));
+    .unwrap_or_else(|| format!("LibRaw error {code}"));
 
-    format!("{}: {}", context, message)
+    format!("{context}: {message}")
 }
 
 impl RawHandle {
     fn open(file_path: &str) -> Result<Self, String> {
-        let bytes = fs::read(file_path).map_err(|e| format!("Failed to read RAW file: {}", e))?;
+        let bytes = fs::read(file_path).map_err(|e| format!("Failed to read RAW file: {e}"))?;
         let mut err = 0;
         let raw = unsafe { lap_libraw_open_buffer(bytes.as_ptr(), bytes.len(), &mut err) };
         if raw.is_null() {
@@ -431,7 +430,7 @@ fn c_char_array_to_string(bytes: &[c_char]) -> Option<String> {
 
 fn format_shutter_speed(shutter: f32) -> String {
     if shutter >= 1.0 {
-        format!("{} s", shutter)
+        format!("{shutter} s")
     } else {
         format!("1/{} s", 1.0 / shutter)
     }
@@ -616,13 +615,13 @@ fn get_processed_raw_thumbnail(file_path: &str, thumbnail_size: u32, options: Ra
             let thumbnail = image.thumbnail(u32::MAX, thumbnail_size);
             return encode_as_jpeg(&thumbnail).map(Some);
         } else {
-            eprintln!("LibRaw decode_processed_image failed for {}", file_path);
+            eprintln!("LibRaw decode_processed_image failed for {file_path}");
         }
     } else {
         if !out.data.is_null() {
             unsafe { lap_libraw_free_buffer(out.data) };
         }
-        eprintln!("LibRaw dcraw_process failed for {} (likely HE/HE* NEF)", file_path);
+        eprintln!("LibRaw dcraw_process failed for {file_path} (likely HE/HE* NEF)");
     }
 
     Ok(None)

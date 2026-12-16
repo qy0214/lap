@@ -60,7 +60,7 @@ pub fn decode_rgb8_scaled(
         return Err(if err.is_empty() {
             "libjpeg-turbo decode failed".to_string()
         } else {
-            format!("libjpeg-turbo decode failed: {}", err)
+            format!("libjpeg-turbo decode failed: {err}")
         });
     }
 
@@ -105,7 +105,7 @@ pub fn encode_rgb8(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
         return Err(if err.is_empty() {
             "libjpeg-turbo encode failed".to_string()
         } else {
-            format!("libjpeg-turbo encode failed: {}", err)
+            format!("libjpeg-turbo encode failed: {err}")
         });
     }
 

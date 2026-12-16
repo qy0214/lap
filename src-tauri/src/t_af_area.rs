@@ -75,14 +75,14 @@ fn read(path: &str) -> Vec<AfArea> {
         size: info.len(),
     };
     let cache = CACHE.get_or_init(|| Mutex::new(AreaCache::default()));
-    let cell = cache.lock().unwrap_or_else(|e| e.into_inner()).entry(key);
+    let cell = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key);
     // Only callers for the same version of the same file wait for one another.
     // No global cache lock is held while accessing a local disk or NAS.
     let result = cell.get_or_init(|| read_uncached(path));
     if result.is_err() {
         cache
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .0
             .retain(|(_, entry)| !Arc::ptr_eq(entry, &cell));
     }

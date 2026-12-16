@@ -17,15 +17,12 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn log_path() -> PathBuf {
-    std::env::var("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("com.julyx10.lap").join(FILE_NAME))
-        .unwrap_or_else(|_| PathBuf::from(FILE_NAME))
+    std::env::var("LOCALAPPDATA").map_or_else(|_| PathBuf::from(FILE_NAME), |base| PathBuf::from(base).join("com.julyx10.lap").join(FILE_NAME))
 }
 
 fn rotate_if_needed(path: &Path) {
     let too_large = std::fs::metadata(path)
-        .map(|meta| meta.len() > MAX_BYTES)
-        .unwrap_or(false);
+        .is_ok_and(|meta| meta.len() > MAX_BYTES);
     if too_large {
         let _ = std::fs::rename(path, path.with_extension("log.1"));
     }
