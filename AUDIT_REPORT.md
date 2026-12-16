@@ -1,9 +1,9 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7376d9e6`、文档提交见 §13.7，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.7；§13.6 为计划，§13.7 为选中项执行记录）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7376d9e6`、文档提交见 §13.7/§13.8，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §13.8；§13.6 为计划，§13.7 为第十六轮执行记录，§13.8 为第十七轮复核与下一步计划）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
-说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.7 为第九至十六轮执行记录与下一步计划。
+说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.8 为第九至十七轮执行记录与下一步计划。
 
 ---
 
@@ -1307,4 +1307,60 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 - **U14（跟踪）**：无依赖变更，`cargo audit` 仍沿用 0 vulnerabilities / 4 warnings（chrono/paste/proc-macro-error/glib）；Q17 迁移 32 孤儿 shard 继续沿用 `clean_unused_cache` 路径，未立项。
 - **U15（跟踪）**：Q22 签名方案见 §13.7.4；当前仍无证书，发布产物为 `NotSigned`。
 - **遗留边界（不冒充完成）**：① `C:\Program Files\LAP Performance Experiment` 安装仍为修复前旧包，需管理员 UAC 执行新 MSI 升级（或使用新便携包）；② 远端 CI `release.yml` 同路径验证仍阻塞于 U13/U5（未 push）；③ U11 未单独做写锁命令/完整扫描命令端到端计时，未测 100k 碎片（计划允许资源不足仅做 10k）；④ U2-rem 未选。
+
+---
+
+## 13.8 第十七轮审计更新与下一步修复计划（2026-12-16）
+
+### 13.8.1 当前状态摘要
+
+- **代码/文档基线**：`7376d9e6 fix(build): resolve beforeBuildCommand cwd via Tauri object form (Q18)`、`6d8a5746 docs(readme): clarify MSI per-machine admin requirement and portable alternative (Q19)`、`786b4cde docs(audit): record round-16 execution for U7-U11 and tracking items`；仅本地提交，未 push。
+- **本轮已运行验证**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**（30.74 s）；`cargo clippy --all-targets -- -D warnings` exit 0；仅配置/文档改动，unwrap 166、危险 cast 98（21/33/44）、audit 0 vulnerabilities / 4 warnings、tree 329 沿用上轮基线。
+- **最新交付物（§13.7.2，基于单命令 `cargo tauri build --bundles msi`）**：
+  - `src-tauri/target/release/Lap.exe`：78,039,040 B，SHA-256 `F81CC7325D81856B7334E9C0BBBD2B0BFC12905CC5D5D886998603BFFD778A04`；
+  - MSI：250,331,136 B，SHA-256 `6768D1713745B355379066AA2BAAD33D9097F6001352E9C0E8EB2FF7A5125EF0`；
+  - 便携 ZIP：250,144,532 B，SHA-256 `2B7F712F113F35C30BFB43DF8A5CF5CA9381D5667274ACEE395846E0CC4B9A23`；
+  - EXE/MSI 均 `NotSigned`（Q22 未关闭）。
+- **已关闭/决策项**：Q18（`7376d9e6`，并补充从仓库根执行 `cargo tauri build --debug --no-bundle` 已看到 `beforeBuildCommand` 成功执行 `pnpm build`/Vite 输出；该次因管道截断未完成编译，完整 release 构建仍以 §13.7.4 的 src-tauri 运行结果为准）；Q19（README 明确 per-machine 需管理员权限 + 便携包替代，`6d8a5746`）；Q20（误报关闭，设置是独立 WebView）；Q21（`7f3ed7c4` CSP 修复）。
+- **仍开放的验证/工程项**：U7 安装态升级与 RAW 格式真机覆盖、U11 缓存迁移异常路径与更直接持锁/扫描计时、U2-rem 最终构建性能与强弱杀一致性、Q22 代码签名、Q23 本地 dev 命令入口不一致（本轮新发现）、U12 可选结构拆分、U13 远端 CI（阻塞）、U14/U15 跟踪。
+- **真实环境状态**：真实 profile 已恢复为原始备份（`libraries\default.db` 77,131,776 B / 2026-12-16 21:23:33，`afiles=24,776`、`athumbs=24,775`、`user_version=32`）；无残留 Lap 进程；真实 `%LOCALAPPDATA%\com.julyx10.lap` 未处于测试修改状态。
+
+### 13.8.2 本轮复核新增/升级的风险
+
+| 编号 | 级别 | 发现与影响 | 证据/现状 | 处置 |
+| --- | --- | --- | --- | --- |
+| Q23 | 🟡 | `beforeDevCommand` 仍是字符串 `pnpm --dir ../src-vite dev`，与 Q18 修复前的路径假设相同；从 `src-tauri` 目录调用 `cargo tauri dev` 时 Tauri CLI 解析 `dirs.frontend` 回退到仓库根，再执行 `pnpm --dir ../src-vite` 会解析到不存在的 `Desktop\src-vite` | 代码证据：`tauri-cli-2.12.0/src/dev.rs:148` 先切到 `dirs.tauri`，`158` 用 `dirs.frontend` 作为 hook cwd；从仓库根执行 `pnpm --dir ../src-vite exec node -v` 复现 `canonicalizing the --dir argument: ../src-vite`（`os error 2`）。未实跑 `cargo tauri dev`（避免启动开发实例触碰 `.debug` profile）；README 的仓库根 `cargo tauri dev` 路径仍可能正常 | 下一轮改为与 Q18 一致的对象形式 `{ "script": "pnpm dev", "cwd": "../src-vite" }`，并在隔离/备份 `.debug` profile 下做启动冒烟；仅影响本地开发，不影响已发布产物 |
+| Q24 | 🟡（验证缺口） | U7 未在真实安装态（`Program Files`）升级验证，且 Quick View 实测仅覆盖 `001.JPG` 等 JPG，未覆盖 RAW 原始格式 | §13.7.3：非提权不能覆盖 `Program Files`，旧 exe 仍为 `3F0D4AE8…`；本轮真实图库验证为便携包 + JPG | U16 补安装态管理员升级/隔离安装验证与 RAW 格式双键检查；用户现场升级前不得改动旧安装 |
+| Q25 | 🟡（验证缺口） | U11 缓存位置切换只完成正常路径（100 张），未覆盖取消迁移、目标不可用提示、恢复默认位置与旧根清理；10k 碎片未做持锁窗口内写锁命令/完整扫描命令端到端计时；测试夹具因相册路径指向真实库，锁释放后后台文件夹 mtime 同步新增 44 缩略图造成基线波动 | §13.7.7 实测与夹具说明；`beforeDevCommand` 不涉及此处 | U19 用不指向真实图库的隔离夹具补齐异常路径与直接计时；100k 仅在资源允许时做，不用小样本外推 |
+| Q26 | 🟡（验证缺口） | U2-rem 仍未在最终构建（新 exe `F81CC732…`）上重跑 `3×1000` CLI 性能/二次扫描基线，也未完成正式构建下强杀 vs 优雅关闭的 `athumbs.thumb_key`/shard 行一致性对比 | §13.5.3 与 §11.5 仍为修复前/上一构建数据；本轮未选 U2-rem | U17 在隔离 profile/库副本补齐并记录最终构建 hash 与原始数据；不触碰真实 profile |
+| Q22 | 🟡 | 发布产物仍未做 Authenticode 代码签名 | §13.7.2：新 EXE/MSI `Get-AuthenticodeSignature` 均为 `NotSigned`；签名方案已在 §13.7.4 写明但未落地 | U20 在取得证书/CI 凭据后按方案实施；无凭据前阻断上传公开分发，不伪造签名结果 |
+| Q17 | 🟢（记录） | 迁移 32 后旧碰撞 key 的孤儿子 shard 行仍依赖 `clean_unused_cache` 清理 | 未变化；无新增空间反馈 | 继续跟踪，不预改逻辑 |
+| U13/U5 | ⛔（阻塞） | 远端 CI/发布与 `release.yml` 同路径实测需要维护者 push/runner | 本轮仅本地提交未 push | 保持阻塞；push 后按 U13 执行 |
+
+### 13.8.3 下一步修复计划（按优先级）
+
+| 编号 | 优先级 | 对应问题 | 工作内容 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| U16 | **P1** | Q24 / U7 安装态与 RAW 覆盖 | 退出旧版后以管理员权限运行新 MSI 升级本机 `Program Files\LAP Performance Experiment`（或先备份 profile 后用隔离安装目录/新 MSI per-user 覆盖验收）；核对安装态 `Lap.exe` 为 `F81CC732…` 对应新包；在真实图库 `D:\hegre-archives` 至少覆盖 1 张 JPG 与 1 张 RAW 原始格式，双击打开 Quick View、放大、下一张、关闭返回 | 安装态 `Program Files\...\Lap.exe` 大小/hash 更新；JPG 与 RAW 均能显示原图且无“加载照片失败”；无新增控制台/崩溃错误；旧 profile/图库数据不变；未能提权时记录为待用户执行并保持不冒充 |
+| U17 | **P1** | Q26 / U2-rem 最终构建性能与一致性 | 在隔离 profile 下用当前 release 构建（`F81CC732…`）按 `D:\hegre-archives` 固定 seed 重跑 `3×1000`（walk/catalog/thumbnail/embedding/二次扫描与峰值内存）；用 4 文件小样本补做正式构建下优雅关闭 vs 强杀的 `athumbs.thumb_key`/shard missing/extra 一致性对比；先备份 profile 与库副本 | 记录构建 SHA-256、seed、4 项耗时、峰值内存、二次扫描 `tasks_scheduled=0`、强弱杀一致性；与 §11.5 旧基线如实对比；不触碰真实 profile，不补 15 万张；不把旧数据冒充最终构建结论 |
+| U18 | **P2** | Q23 / 本地 dev 入口 | 将 `src-tauri/tauri.conf.json` 的 `beforeDevCommand` 改为对象形式 `{ "script": "pnpm dev", "cwd": "../src-vite" }`（与 Q18 一致）；确认从仓库根与 `src-tauri` 目录调用的 hook cwd；在备份 `.debug` profile 后做有限时间 `cargo tauri dev` 启动冒烟并优雅关闭（或在不启动行情下验证 CLI 解析并记录） | 两种入口下 `beforeDevCommand` 均能启动 Vite dev server，无 `canonicalizing --dir` 错误；dev 实例退出后 `.debug` profile 已恢复备份；`cargo test`/clippy 门禁不退化；不改变生产构建/业务行为 |
+| U19 | **P2** | Q25 / U11 剩余边界 | 隔离 debug profile：补做缓存迁移取消（中途取消无残留/流可用）、目标不可用错误提示、恢复默认缓存位置、旧根清理与新根 shard 可读；重做 10k 旧碎片测试夹具（相册路径改为隔离临时目录，避免后台 mtime 同步污染），在迁移持锁窗口优先发起写锁命令与完整扫描/导入命令并记录端到端延迟；条件允许时补 100k | 记录取消/不可用/恢复默认的 UI 与磁盘/shard 结果；10k 迁移耗时、持锁期间读写命令延迟、日志条数、0 failed、旧碎片 0 剩余、全部 key 在 shard；真实 profile 备份/恢复校验一致；不伪造未测数字 |
+| U20 | **P2（公开分发前）** | Q22 / U15 代码签名 | 取得 OV/EV 或 Azure Trusted Signing 凭据并配置 CI secrets；按 §13.7.4 在 Tauri `bundle.windows` 配置证书指纹/时间戳或 `signCommand`；确保 MSI 与便携目录 `Lap.exe` 均签名；构建后对三者执行 `Get-AuthenticodeSignature`/`signtool verify /pa /v` | 发布 EXE/MSI/便携 EXE 签名有效、证书指纹与时间戳记录在报告；无凭据前不伪报已签名；本地试验版可继续未签名但公开分发前阻断 |
+| U21 | **P3 可选** | U12 结构债 | 独立重构批次机械拆分 `t_sqlite/file.rs` 等大文件，逐模块跑全量门禁；不与功能修复混提交 | 测试数只增不减（≥525）、clippy 0、unwrap 166、cast 98、行为不变；无收益则维持不拆分 |
+| U13 | **阻塞** | U5/Q11/M5 远端 CI/发布 | 维护者 push 后触发 `dependency-watch.yml`、`pr-build.yml`、`fuzz-nightly.yml`、`release.yml` draft 预演；核对 Linux `cargo tree -d` 与 329 基线；验证 Q18 的 `beforeBuildCommand` 在 CI 同路径可用；执行 Linux/macOS `scripts/tests` | workflow 绿色或问题记录并修复；远端结果回填报告；无结果前不宣称通过 |
+| U14 | **跟踪** | U6/Q12/M6 与 Q17 | 持续跟踪 `chrono`/`paste`/`proc-macro-error`/`glib` 4 条审计 warning；Q17 孤儿 shard 继续走 `clean_unused_cache`，有真实空间反馈再立项 | audit 保持 0 vulnerabilities / 4 warnings；任何替换有决策与门禁证据 |
+| U15 | **跟踪** | Q22 | 与 U20 配合推进签名证书与 CI 落地方案 | 同 U20 验收；未取得证书前保持 `NotSigned` 事实记录 |
+
+### 13.8.4 执行顺序、验收命令与边界
+
+- **建议顺序**：U16（先闭环真机安装态与 RAW）→ U17（最终构建性能/强杀一致性）→ U18（修 Q23 本地 dev 入口）→ U19（U11 异常路径与干净持锁计时）→ U20（证书就绪后签名落地）→ U21（可选）→ U13（维护者 push 后 CI）；U14/U15 持续跟踪。
+- **当前门禁基线**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 98（21/33/44）；audit 0 vulnerabilities / 4 warnings；tree 329=基线；Rust 67 文件 / 73,202 行；发布产物 SHA-256 见 §13.7.2。
+- **每次代码改动后必跑**：
+  - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（≥525，只增不减）；
+  - `cargo clippy --all-targets -- -D warnings`（0）；
+  - `python ..\scripts\count_unwraps.py --check`（166 ≤ 166）；
+  - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
+  - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
+  - 如触及前端：补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`；如触及 `tauri.conf.json` CSP：确认 `t_http::tests::csp_allows_original_media_loopback_images` 通过；如改 `beforeDevCommand`：按 U18 验证 dev hook。
+- **执行边界**：只改 `C:\Users\Admin\Desktop\lap-dev`，只本地 commit 不 push；真实 profile `%LOCALAPPDATA%\com.julyx10.lap` 与 `.debug` profile 在任何测试前同盘备份/隔离、测试后恢复并校验大小/mtime/行数；不新增 AB 开关/双写/回退兼容层；不以单测小样本或未实测数据冒充真机/最终构建结论；未获管理员权限不伪装完成 `Program Files` 安装态升级。
 
