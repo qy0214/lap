@@ -431,3 +431,48 @@ print(cur.execute("SELECT COUNT(*) FROM afiles").fetchone(), cur.execute("SELECT
 # page_count=476191, page_size=4096, freelist_count=474702, auto_vacuum=0,
 # afiles=0, athumbs=0；文件大小 1,950,478,336 B
 ```
+
+---
+
+## 8. 本轮修复执行记录（2026-12-16，P0 + P1 已落地；P2 待确认）
+
+代码提交仅本地、未 push：
+
+### 8.1 P0 `53a69725`
+
+| 步骤 | 对应发现 | 落点 | 结果 |
+|---|---|---|---|
+| S1 | F1 | `t_thumb_store::{contains,get,put,remove}`、`t_sqlite::AThumb::cache_file_present` | shard 命中不再被判定为缺失；`insert` 的 shard 失败不再静默回写目录库 BLOB（同批完成 S6 主路径） |
+| S2 | F2 | `lib.rs` 启动维护、`t_sqlite::{VACUUM_MIN_FREE_BYTES,catalog_freelist_bytes}` | 迁移后独立按 `freelist_count * page_size >= 128 MiB` 触发 VACUUM，失败进 `lap_warn/lap_info`，不再只依赖 `moved > 0` |
+| S3 | F3 | `t_thumb_store::{close_pool_under_root,clear_library_under,safe_library_name}`、`t_cache_storage::{thumbstore_trees,library_trees,is_safe_migration_tree,change,remove_library_cache_from_roots}` | cache location 迁移/恢复/计数、remove_library_cache 全部覆盖 `thumbstore/<library>`；shard 读写统一走 `t_cache_storage::access()` 读锁，迁移前释放池连接 |
+| S4 | F5 | `t_thumb_store::{open_shard,shard_disk_bytes,trim_shard}` | PRAGMA 顺序改为 `page_size → auto_vacuum → journal_mode → ...`；旧 shard 首次打开 VACUUM 转为 INCREMENTAL；容量判定计入 page_count+WAL/SHM |
+| S5 | F4 | `t_sqlite::{AFile::batch_delete, AFile::delete_unseen_in_album, AFile::prune_missing_files, AFolder::{replace_moved_folder,replace_copied_folder,delete_folder}, AThumb::delete, update_moved_file_group_on}`、`t_thumb_store::remove_many` | 批量删除/清理未见/文件夹替换/RAW 配对删除均先收集 `(thumb_key, thumb_size)`，事务提交后按 shard 分组事务删除 |
+
+新增 Rust 单测 9 个（`t_thumb_store` 5 个：pragma、旧 shard 转换、trim LRU、remove_many、used_bytes 含 WAL；`t_sqlite` 集成 3 个：shard 命中 + batch_delete 清理、内联 BLOB 迁移、freelist/VACUUM；`t_cache_storage` 1 个：thumbstore 迁移计数/复制/清理）。
+
+### 8.2 P1 `aa5c6e80`
+
+| 步骤 | 对应发现 | 落点 | 结果 |
+|---|---|---|---|
+| S6 | F6 | `t_thumb_store::{store_root,used_bytes}` | 自定义缓存根不可用不再静默回落（返回错误）；`used_bytes` 计入 `-wal/-shm`；新增 `used_bytes` 用例 |
+| S7 | F7 | `t_image::{little_exif_write_destination_supported,copy_metadata_to_output}` + 新增单元测试 | little_exif 写元数据仅允许 JPEG/WebP 目标扩展名，PNG 等目标不会进入其 quick-xml 0.37 XMP 路径；`cargo audit` 仍会报告 quick-xml 公告（little_exif 依赖仍在 lock 中），后续需上游升级或替换 |
+| S8 | F8 | `.github/workflows/{pr-build,release,fuzz-nightly}.yml`、`scripts/download_ffmpeg_sidecar.ps1` | pr-build/release 改 corepack（与 pnpm 12.29.0 对齐）；fuzz corpus 改 restore + 内容哈希 save；ffmpeg 下载/复用均校验 SHA-256（x64 两条哈希来自现有已发布资源实测），arm64 未固定哈希时明确拒绝安装；YAML 本地解析通过、现有 x64 文件校验通过 |
+| S9 | F9/F11 测试部分 | `lib.rs` 启动维护、`t_thumb_store` PRAGMA/put/remove 路径、`t_config.rs` 库缓存清理告警改入 `t_log` | 关键后台无界面失败路径进入 `lap.log` |
+
+### 8.3 本轮门禁复跑（P0+P1 后）
+
+```text
+cargo test --lib -- --test-threads=1 → 505 passed / 0 failed / 11 ignored（30.01 s）；较上轮 +10
+cargo clippy --all-targets -- -D warnings → 0
+python scripts/count_unwraps.py --check → ok: 166 <= 166
+python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44（98，与基线一致）
+GitHub Actions workflows YAML 解析 → 7 个文件全部通过
+scripts/download_ffmpeg_sidecar.ps1 -Arch x64 → 现有两文件 SHA-256 校验通过（跳过下载）
+前端未改 src-vite，上一轮全部门禁结果保持有效
+```
+
+### 8.4 尚未执行（P2）
+
+- **S10 旧碎片缓存迁移/清理策略**：需要先在产品上二选一（A 启动后台自动迁入 shard 后删除旧文件；B 保留只读并在设置里提供占用展示 + 显式清理按钮），本报告 §5 S10 已给出推荐 A。
+- **S11 拆分 `impl AFile`**（约 5,000 行）：建议单独提交、只做移动不改行为，逐块跑全量 Rust 门禁。
+- 另外本机 `scripts/tests` 需要 bash（Windows 本机无 bash，未在本地运行；CI 的 ubuntu/macos job 会跑）。
