@@ -2275,13 +2275,15 @@ impl AThumb {
         raw_thumbnail_source: Option<RawDisplayOptions>,
     ) -> String {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"lap-thumb-v2");
+        hasher.update(b"lap-thumb-v3");
         hasher.update(library_id.as_bytes());
-        // Content fingerprint instead of the catalog row id. `file_id` is assigned
-        // by the inserter, so it changes whenever a library is rebuilt (delete +
-        // re-add) even though the bytes on disk are identical. Hashing (size,
-        // mtime) keeps the cached thumbnails valid across a rebuild and across a
-        // whole-library move, while any real edit of the source still misses.
+        // `file_id` keeps distinct files apart. The former content fingerprint
+        // alone hashed (size, mtime seconds, tier, orientation), so two different
+        // photos copied in the same second with equal byte sizes shared one
+        // shard key (athumbs had 1000 keys but the shard only 999 rows, and one
+        // file could display the other's thumbnail). `file_id` is stable across
+        // renames/moves inside a library while the source is re-read on edits.
+        hasher.update(&file_id.to_le_bytes());
         let source_size = open_conn()
             .ok()
             .and_then(|conn| {
@@ -4834,7 +4836,9 @@ mod album_filter_tests {
             ("unmatched", vec![]),
         ] {
             params.search_file_name = term.into();
-            let (joins, conditions, values) = AFile::build_search_query_parts(&params);
+            let (joins, conditions, values) =
+                AFile::build_search_query_parts_with_index(&params, false);
+            assert!(!conditions.contains("afiles_fts"), "LIKE branch expected for {term}");
             let mut stmt = conn.prepare(&format!(
                 "SELECT a.id FROM afiles a JOIN afolders b ON b.id=a.folder_id {joins}{conditions} ORDER BY a.id"
             )).unwrap();
@@ -4842,6 +4846,17 @@ mod album_filter_tests {
                 .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
             assert_eq!(ids, expected, "search term {term}");
         }
+
+        params.search_file_name = "night studio".into();
+        let (_, with_index, indexed_values) =
+            AFile::build_search_query_parts_with_index(&params, true);
+        assert!(with_index.contains("afiles_fts WHERE afiles_fts MATCH ?"));
+        assert_eq!(indexed_values.len(), 1);
+        let (_, like_only, like_values) =
+            AFile::build_search_query_parts_with_index(&params, false);
+        assert!(!like_only.contains("afiles_fts"));
+        assert!(like_only.contains("a.e_copyright LIKE ? COLLATE NOCASE"));
+        assert!(like_values.len() > indexed_values.len());
     }
 
     #[test]
@@ -5361,6 +5376,17 @@ mod raw_display_cache_tests {
         assert_eq!(retained.thumb_data, Some(vec![1, 2, 3]));
         assert_eq!(retained.thumb_key.as_deref(), Some("offline-cache-key"));
         std::fs::remove_file(original).unwrap();
+    }
+
+    #[test]
+    fn thumb_keys_are_unique_for_distinct_files_with_same_size_and_mtime() {
+        let first = AThumb::build_thumb_key("collision-test", 1, 512, Some(123), 1, None);
+        let second = AThumb::build_thumb_key("collision-test", 2, 512, Some(123), 1, None);
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            AThumb::build_thumb_key("collision-test", 1, 512, Some(123), 1, None)
+        );
     }
 
     #[test]
@@ -6834,7 +6860,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));

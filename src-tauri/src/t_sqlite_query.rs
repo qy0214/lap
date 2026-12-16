@@ -221,6 +221,15 @@ impl AFile {
     }
 
     pub(crate) fn build_search_query_parts(params: &QueryParams) -> (String, String, Vec<Box<dyn ToSql>>) {
+        Self::build_search_query_parts_with_index(params, Self::search_index_available())
+    }
+
+    /// Build the search clause with an explicit FTS availability flag so callers
+    /// (and tests) do not depend on the ambient catalog profile's schema state.
+    pub(crate) fn build_search_query_parts_with_index(
+        params: &QueryParams,
+        search_index: bool,
+    ) -> (String, String, Vec<Box<dyn ToSql>>) {
         let mut joins = Vec::new();
         let mut conditions: Vec<String> =
             vec![Self::live_photo_companion_exclusion_condition().to_string()];
@@ -245,7 +254,7 @@ impl AFile {
             // LIKE predicates stay as the fallback for catalogs that have not
             // been migrated yet and for 1-2 character queries, which a trigram
             // index cannot match.
-            if params.search_file_name.chars().count() >= 3 && Self::search_index_available() {
+            if params.search_file_name.chars().count() >= 3 && search_index {
                 conditions.push(
                     "a.id IN (SELECT rowid FROM afiles_fts WHERE afiles_fts MATCH ?)".to_string(),
                 );

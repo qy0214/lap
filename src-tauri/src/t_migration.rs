@@ -224,6 +224,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Stored IPTC Core location metadata",
             sql: "",
         },
+        Migration {
+            version: 32,
+            description: "Invalidate colliding legacy thumbnail keys",
+            sql: "",
+        },
     ]
 }
 
@@ -860,6 +865,37 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 }
                 tx.pragma_update(None, "user_version", migration.version).map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())?;
+            } else if migration.version == 32 {
+                // Legacy v2 keys hashed (size, mtime seconds, tier, orientation)
+                // without the file id, so two different photos could share one
+                // key and one file could display the other's thumbnail. v3 keys
+                // are always unique; rows sharing a key are ambiguous, so drop
+                // them and let the next scan/read regenerate them.
+                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                let has_athumbs: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='athumbs')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if has_athumbs && table_has_column(&tx, "athumbs", "thumb_key")? {
+                    tx.execute(
+                        "DELETE FROM athumbs
+                         WHERE thumb_key IS NOT NULL
+                           AND thumb_key IN (
+                               SELECT thumb_key FROM athumbs
+                               WHERE thumb_key IS NOT NULL
+                               GROUP BY thumb_key
+                               HAVING COUNT(*) > 1
+                           )",
+                        [],
+                    )
+                    .map_err(|e| format!("Migration 32 failed: {e}"))?;
+                }
+                tx.pragma_update(None, "user_version", migration.version)
+                    .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -1002,11 +1038,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 32);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 32);
     }
 
     #[test]
@@ -1071,7 +1107,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
     }
 
     #[test]
@@ -1088,7 +1124,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
     }
 
     #[test]
@@ -1105,7 +1141,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 32);
     }
 
     #[test]
@@ -1124,7 +1160,7 @@ mod album_filter_migration_tests {
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_city, e_country_code FROM afiles", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("Kyoto".into(), "JP".into()));
         assert_eq!(conn.query_row("SELECT metadata_pending FROM afiles", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 31);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 32);
     }
 
     fn simulate_existing_iptc_columns(conn: &Connection) {
@@ -1132,6 +1168,35 @@ mod album_filter_migration_tests {
         for column in crate::metadata::schema::IPTC_LOCATION_COLUMNS {
             conn.execute(&format!("ALTER TABLE afiles ADD COLUMN {column} TEXT"), []).unwrap();
         }
+    }
+
+    #[test]
+    fn duplicate_legacy_thumb_keys_are_dropped_and_unique_rows_kept() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE afiles(id INTEGER PRIMARY KEY, metadata_pending INTEGER DEFAULT 0);
+             CREATE TABLE athumbs(id INTEGER PRIMARY KEY, file_id INTEGER, thumb_key TEXT, thumb_data BLOB);
+             INSERT INTO athumbs VALUES
+                 (1, 1, 'colliding-key', NULL), (2, 2, 'colliding-key', NULL),
+                 (3, 3, 'unique-key', NULL), (4, 4, NULL, NULL);
+             PRAGMA user_version=31;",
+        )
+        .unwrap();
+        check_and_migrate(&conn).unwrap();
+        let rows: Vec<i64> = conn
+            .prepare("SELECT id FROM athumbs ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, vec![3, 4]);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
+        // A catalog without athumbs (old/minimal fixture) migrates without error.
+        let minimal = Connection::open_in_memory().unwrap();
+        minimal.execute_batch("CREATE TABLE afiles(id INTEGER PRIMARY KEY); PRAGMA user_version=31;").unwrap();
+        check_and_migrate(&minimal).unwrap();
+        assert_eq!(minimal.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
     }
 }
 

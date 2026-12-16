@@ -3916,15 +3916,18 @@ pub fn sync_single_folder(
         if refresh_tree && failed_file_count > 0 {
             return Err(format!("Failed to synchronize {failed_file_count} file(s)"));
         }
-        let state_update = FolderSubfolderState::update_after_scan(album_id, &[FolderSubfolderState {
-            path: folder_path.to_string(),
-            created_at: None,
-            modified_at: info.modified,
-            inode: None,
-            has_subfolders: child_scan.has_subfolders,
-        }]);
-        if refresh_tree {
-            state_update?;
+        if failed_file_count == 0 {
+            // Persist the scanned mtime after a clean sync. Otherwise a
+            // single-folder foreground refresh leaves modified_at stale, and the
+            // startup background mtime sync treats the folder as dirty and
+            // scans it again right away, duplicating thumbnail tasks.
+            FolderSubfolderState::update_after_scan(album_id, &[FolderSubfolderState {
+                path: folder_path.to_string(),
+                created_at: None,
+                modified_at: info.modified,
+                inode: None,
+                has_subfolders: child_scan.has_subfolders,
+            }])?;
         }
         result.dirty_folder_count = u32::from(
             raw_pairing_changed || needs_live_photo_reindex || needs_cloud_indexing || cloud_flags_changed
