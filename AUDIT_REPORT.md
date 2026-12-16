@@ -1,7 +1,7 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `607d89e0`、上一文档提交 `4284c703`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.5.3，当前状态与执行记录以 §13.5.3 为准）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7f3ed7c4`、上一文档提交 `fe643e92`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §13.5.4，当前状态与执行记录以 §13.5.4 为准）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
 说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13 为第九至十四轮执行记录与下一步计划。
 
@@ -1013,6 +1013,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | Q18 | 🟡 | 本地 `cargo tauri build --bundles msi` 在 `beforeBuildCommand` 阶段失败 | 执行 `pnpm --dir ../src-vite build` 时报 `canonicalizing the --dir argument: ../src-vite`（找不到路径），未能通过单命令完成打包；本轮改为在 `src-vite` 手动 `pnpm build`（1.71 s 成功）后执行 `cargo build --release` 与 `cargo tauri bundle --bundles msi` 完成正式构建 | 不阻塞本轮产物；远端 `release.yml` 是否复现需在 U5 验证；后续修复 beforeBuildCommand 路径或调用目录约定 |
 | Q19 | 🟡 | MSI 默认按 per-machine 安装，普通未提权会话需要管理员权限 | 未提权 `msiexec /i ... /qn` 返回 1603（日志 Error 1925 insufficient privileges to install for all users）；用 `ALLUSERS=2 MSIINSTALLPERUSER=1 INSTALLDIR=%LOCALAPPDATA%\Programs\Lap004` 成功完成真实安装/卸载验证 | 本轮已用受控 per-user 覆盖验收；后续决定是否提供 per-user 安装模式或在安装说明明确管理员要求 |
 | Q20 | 🟡 | 设置页切换出现延迟异常，待复核 | 100 张图库期间实测：资料库/相册/智能相册/标签/日历/地点/相机切换均 112–177 ms；设置页首次点击后 >3.3 s 才显示，后续一次轮询 >10.9 s 才完成，期间无 JS 异常；其余页面正常 | 纳入 U3/后续 UI 响应复核（隔离环境、记录后台任务状态与 IPC 等待），未确认根因前不改代码 |
+| Q21 | ✅ 已修复（`7f3ed7c4`） | 真机安装版双击缩略图无法打开原图，Quick View 显示“加载照片失败。文件不存在或已损坏。” | 隔离调试构建复现：Quick View 弹层可打开，但原图 `<img>` 加载失败；直接 `fetch` 原图 loopback URL 返回 200（image/jpeg，1,055,207 B），证明媒体服务器/路径/授权均正常。根因：`tauri.conf.json` 的 `csp`/`devCsp` 中 `img-src` 缺少 `http://127.0.0.1:*`，而原图由 loopback 媒体服务提供，被 WebView CSP 拦截；缩略图使用 `data:` URL 不受影响，因此网格正常而双击原图失败。修复：为 `img-src` 补 `http://127.0.0.1:*` 并新增 CSP 回归测试；详细验证见 §13.5.4 | 已修复并重建 MSI/便携包；用户需用新 MSI/便携包更新本机安装
 
 ### 13.3 下一步修复计划（按优先级）
 
@@ -1075,6 +1076,8 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 **一、最终正式构建产物（正式 identifier `com.julyx10.lap`，`tauri.conf.json` 已恢复且工作区干净）**
 
+> **更新提示（§13.5.4）**：本小节产物在真机发现“双击缩略图无法打开原图”后已因 CSP 修复重新构建并覆盖，最新大小、时间与 SHA-256 见 §13.5.4；本表保留原验收时记录以说明历史过程。
+
 | 产物 | 路径 | 大小 | 构建/生成时间 | SHA-256 |
 | --- | --- | --- | --- | --- |
 | Release 可执行文件 | `src-tauri/target/release/Lap.exe` | 78,039,040 B | 2026-12-16 19:42:28（bundle 补丁后） | `907959C5C368066B2B56A65766053015E96AFD90D888DD9D246FD0188C960400` |
@@ -1132,4 +1135,41 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 - 证据留存（临时目录）：`%LOCALAPPDATA%\Temp\lap-u2\timing_1000.json`、`db_after_first_run.json`、`db_after_1000.json`、`after-scan.png`、`after-1000.png`、`pages-sheet3.png`、`settings-page.png`、`msi-install-1000.log`、`msi-uninstall-final.log` 及 CDP/Win32 验收脚本。
 - **仍未完成（不冒充）**：U2 正式构建的 `3×1000` CLI 复测与强杀/优雅关闭 shard 一致性对比未补跑（本轮仅真机 UI 1×1000 + 优雅关闭）；U3 旧碎片迁移耗时/真实设置页缓存切换仍未做；U4 可选结构拆分未做；U5 远端 CI/发布因未 push 仍阻塞；U6 保持 0 vulnerabilities / 4 warnings；Q18/Q19/Q20 为待处理记录项。
+
+#### 13.5.4 真机缺陷修复：双击缩略图无法打开原图（Q21，代码提交 `7f3ed7c4`）
+
+**一、现象与根因定位**
+
+- 用户在已安装 0.0.4（`C:\Program Files\LAP Performance Experiment`）并添加 `D:\hegre-archives` 图库（现场读取 `default.db`：`afiles=22,839`、`athumbs=22,835`）后反馈：**双击缩略图不能打开照片**。本轮未修改用户真实 profile，只做只读检查；通过隔离调试 profile 复现。
+- 隔离复现（8 张照片）：真实鼠标双键双击（CDP `Input.dispatchMouseEvent`）后 Quick View 弹层确实打开，但显示“加载照片失败。文件不存在或已损坏。”；控制台捕获 `Error loading image`。
+- 排查：直接从渲染页 `fetch` 原图 loopback URL 返回 **HTTP 200 / `image/jpeg` / 1,055,207 B**，证明文件存在、scope 授权、原图媒体服务器与 URL 编码都正常；问题只在 `<img>` 加载。
+- **根因**：`src-tauri/tauri.conf.json` 的 `csp` 与 `devCsp` 中 `media-src`/`connect-src` 都允许 `http://127.0.0.1:*`，但 **`img-src` 漏了 `http://127.0.0.1:*`**。原图由 loopback 媒体服务器提供，`<img>` 请求被 WebView CSP 拦截，因此 Quick View 无法显示原图；缩略图走 `data:` URL 不在该限制内，所以缩略图网格和扫描显示正常。
+
+**二、修复与回归测试（`7f3ed7c4`）**
+
+- `src-tauri/tauri.conf.json`：`app.security.csp` 与 `app.security.devCsp` 的 `img-src` 均补充 `http://127.0.0.1:*`，其余指令不变。
+- `src-tauri/src/t_http.rs`：新增回归测试 `t_http::tests::csp_allows_original_media_loopback_images`，直接解析真实 `tauri.conf.json`，断言 `csp` 与 `devCsp` 的 `img-src` 均包含 `http://127.0.0.1:*`（使用 `Result` 返回，不增加 unwrap 预算）。
+
+**三、修复验证**
+
+- 重建隔离调试构建后重新验证：通过 CDP 真实双击缩略图，Quick View 成功显示原图，图片 `naturalWidth=4000`、`naturalHeight=3002`，无 `error`/`unhandledrejection`/控制台错误；修复后截图 `%LOCALAPPDATA%\Temp\lap-u2\repro-fixed.png`。
+- 隔离性：调试 profile 测试前已备份、测试后已恢复备份并删除测试 profile；用户真实 profile 未被本轮测试触碰（只读探测；调试测试期间 `default.db` 大小 77,131,776 B、mtime 2026-12-16 21:23:33 保持不变）；临时 8 张测试目录已清理。
+- 全量门禁（`7f3ed7c4` 后实跑）：
+  - `cargo test --lib -- --test-threads=1`：**525 passed / 0 failed / 11 ignored**；
+  - `cargo clippy --all-targets -- -D warnings`：**0 warnings**；
+  - unwrap：**166 ≤ 166**；pedantic 危险 cast：**21 / 33 / 44（98）** 与基线一致；
+  - `cargo audit --no-fetch`：**0 vulnerabilities / 4 warnings**（仍为 chrono/paste/proc-macro-error/glib）；
+  - `cargo tree -d` 去重：**329 = 329**；Rust 67 文件 / 73,202 行。
+
+**四、修复后重新构建的交付产物（覆盖旧包，正式 identifier `com.julyx10.lap`）**
+
+| 产物 | 路径 | 大小 | 时间 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| Release 可执行文件 | `src-tauri/target/release/Lap.exe` | 78,039,040 B | 2026-12-16 21:43:31 | `F78F4E1454E122A5D16C6B88CD7A8375BB59419F5EF7946DEB48F8DAF5A19327` |
+| Windows MSI 安装包 | `src-tauri/target/release/bundle/msi/LAP Performance Experiment_0.0.4_x64_en-US.msi` | 250,331,136 B | 2026-12-16 21:43:29 | `BC4ADB1B0006683E96E5C94846A181636EA7BA8849B22F106093BABCAE33C8EC` |
+| 便携 ZIP 包 | `dist/LAP-Performance-Experiment-0.0.4-win-x64-portable.zip` | 250,144,529 B | 2026-12-16 21:44:19 | `FABD2639A39A35F2D8EC43CB686B8A97BC1098ADCBDC9345CB4E0036DE559319` |
+| 便携目录 | `dist/LAP Performance Experiment 0.0.4 (portable)/` | 含 `Lap.exe`、`models/`、`ffmpeg/`、`ort/`、`licenses/`、`README-PORTABLE.txt` | 2026-12-16 21:43:56 | — |
+
+- 构建：`cargo build --release` 9m40s 完成；`cargo tauri bundle --bundles msi` 成功覆盖 MSI；`scripts/test_windows_msi_runtime.ps1` 校验通过（MSI VC++ runtime check verified: 14.40.33810.0）；`scripts/make_portable_windows.ps1` 成功覆盖便携目录与 ZIP。包仍未签名（沿用 §13.5.3 签名说明）。
+- **更新安装提醒**：用户本机 `C:\Program Files\LAP Performance Experiment` 里仍是修复前安装（本轮未以低权限会话覆盖 Program Files 安装，也不应直接改用户现场）；请退出正在运行的旧版，使用新 MSI 以管理员权限升级安装，或使用新便携包。升级后双击缩略图可正常打开 Quick View 原图。
 
