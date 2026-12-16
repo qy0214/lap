@@ -1340,6 +1340,40 @@ mod tests {
     }
 
     #[test]
+    fn legacy_fragment_migration_waits_for_cache_io_lock() {
+        let library = format!("test-lock-mig-{}", std::process::id());
+        let root = TestDir::new();
+        let prefix = root.0.join(&library).join("7").join("ab");
+        fs::create_dir_all(&prefix).unwrap();
+        fs::write(prefix.join("locked-key.jpg"), b"legacy").unwrap();
+
+        let guard = CACHE_IO.write().unwrap();
+        let root_path = root.0.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut lookup = |key: &str| (key == "locked-key").then_some(512u32);
+            let report = crate::t_thumb_store::migrate_legacy_fragments(
+                std::slice::from_ref(&root_path),
+                &mut lookup,
+            );
+            done_tx.send(report).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        assert!(prefix.join("locked-key.jpg").exists());
+        drop(guard);
+
+        let report = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(report.files_migrated, 1);
+        assert_eq!(report.failed, 0);
+        assert_eq!(
+            crate::t_thumb_store::get(&library, "locked-key", 512).as_deref(),
+            Some(&b"legacy"[..])
+        );
+        worker.join().unwrap();
+        crate::t_thumb_store::clear(&library).unwrap();
+    }
+
+    #[test]
     fn old_configs_default_to_system_cache() {
         let config: t_config::AppConfig =
             serde_json::from_str(r#"{"current_library_id":"default","libraries":[]}"#).unwrap();

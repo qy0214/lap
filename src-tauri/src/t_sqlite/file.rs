@@ -2154,7 +2154,7 @@ impl AFile {
                 Self::mark_metadata_import_failed(&conn, file_id, embedded_text.cloned().unwrap_or_default())?;
                 remember_refresh_failure(refresh_failure_key("metadata", file_id), metadata_failure_version(file_path),
                     format!("XMP import failed: {error}"), true);
-                eprintln!("XMP import failed for {file_path}: {error}");
+                crate::t_log::lap_warn!("XMP import failed for {file_path}: {error}");
                 // The file is valid and must continue through scanning/import.
                 // Return the updated row so callers also see its retry marker.
                 Ok(true)
@@ -2340,7 +2340,7 @@ impl AFile {
         last_scan_time: i64,
     ) -> Result<Option<Self>, String> {
         let (file, error) = Self::update_file_info_with_xmp_error(file_id, file_path, last_scan_time)?;
-        if let Some(error) = error { eprintln!("File metadata updated with warning: {error}"); }
+        if let Some(error) = error { crate::t_log::lap_warn!("File metadata updated with warning: {error}"); }
         Ok(file)
     }
 

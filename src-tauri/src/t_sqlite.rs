@@ -2534,7 +2534,7 @@ impl AThumb {
             if let Err(error) =
                 Self::relocate_thumb_cache_for_key(&library_id, thumb_key, old_album_id, new_album_id)
             {
-                eprintln!("Error while relocating folder thumbnail cache: {error}");
+                crate::t_log::lap_warn!("Error while relocating folder thumbnail cache: {error}");
             }
         }
     }
@@ -3860,7 +3860,7 @@ pub fn is_database_corrupted() -> bool {
         Err(e) => {
             // This bool is the sole signal behind the startup guards and the UI banner; a transient
             // config-read failure must be diagnosable rather than silently reported as healthy.
-            eprintln!("is_database_corrupted: failed to resolve current db path: {e}");
+            crate::t_log::lap_warn!("is_database_corrupted: failed to resolve current db path: {e}");
             false
         }
     }
@@ -4041,13 +4041,13 @@ pub fn create_db() -> Result<(), String> {
         // is_corruption_error fallback below still catches genuine corruption.
         match database_is_corrupt(&path) {
             Ok(true) => {
-                eprintln!("create_db: corruption detected for '{path}'");
+                crate::t_log::lap_warn!("create_db: corruption detected for '{path}'");
                 mark_db_corrupted(&path);
                 return Err(DB_CORRUPTED_MSG.to_string());
             }
             Ok(false) => {}
             Err(e) => {
-                eprintln!("create_db: integrity pre-check skipped ({e}); falling back to migration open")
+                crate::t_log::lap_warn!("create_db: integrity pre-check skipped ({e}); falling back to migration open")
             }
         }
     }
@@ -4059,7 +4059,7 @@ pub fn create_db() -> Result<(), String> {
             Ok(())
         }
         Err(err) if is_corruption_error(&err) => {
-            eprintln!("create_db: database corruption detected for '{path}': {err}");
+            crate::t_log::lap_warn!("create_db: database corruption detected for '{path}': {err}");
             mark_db_corrupted(&path);
             Err(DB_CORRUPTED_MSG.to_string())
         }

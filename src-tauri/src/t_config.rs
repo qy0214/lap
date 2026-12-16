@@ -510,14 +510,14 @@ fn load_app_config_locked() -> Result<AppConfig, String> {
 
         match recover_app_config_from_library_dbs() {
             Ok(recovered) => {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "{parse_msg}{backup_msg} Recovered app config from existing library database files."
                 );
                 save_app_config_locked(&recovered)?;
                 Ok(recovered)
             }
             Err(recover_err) => {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "{parse_msg}{backup_msg} Failed to recover from library DB files: {recover_err}. Falling back to default config."
                 );
                 let config = AppConfig::default();

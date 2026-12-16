@@ -212,6 +212,97 @@ fn run_ep_probe_if_requested() -> Option<i32> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaintenanceLogLevel {
+    Info,
+    Warn,
+}
+
+type MaintenanceLogEntry = (MaintenanceLogLevel, String);
+
+/// Runs the startup catalog maintenance sequence. Kept free of Tauri state so
+/// the ordering rules (cache-root gate, migration failure early return, VACUUM
+/// check still running when the cache root is unavailable) can be unit tested.
+fn run_catalog_maintenance<M, L, F, V>(
+    cache_root: Result<(), String>,
+    migrate_thumbs: M,
+    migrate_legacy: L,
+    inspect_freelist: F,
+    vacuum: V,
+    log: &mut dyn FnMut(MaintenanceLogLevel, String),
+) where
+    M: FnOnce() -> Result<Vec<MaintenanceLogEntry>, String>,
+    L: FnOnce() -> Result<Vec<MaintenanceLogEntry>, String>,
+    F: FnOnce() -> Result<u64, String>,
+    V: FnOnce() -> Result<(), String>,
+{
+    match cache_root {
+        Ok(()) => {
+            match migrate_thumbs() {
+                Ok(entries) => {
+                    for (level, message) in entries {
+                        log(level, message);
+                    }
+                }
+                Err(error) => {
+                    log(
+                        MaintenanceLogLevel::Warn,
+                        format!("Thumbnail store migration failed: {error}"),
+                    );
+                    return;
+                }
+            }
+            match migrate_legacy() {
+                Ok(entries) => {
+                    for (level, message) in entries {
+                        log(level, message);
+                    }
+                }
+                Err(error) => {
+                    log(
+                        MaintenanceLogLevel::Warn,
+                        format!("Legacy thumbnail migration skipped: {error}"),
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            log(
+                MaintenanceLogLevel::Warn,
+                format!("Skipping thumbnail migration: {error}"),
+            );
+        }
+    }
+    match inspect_freelist() {
+        Ok(free) if free >= t_sqlite::VACUUM_MIN_FREE_BYTES => {
+            log(
+                MaintenanceLogLevel::Info,
+                format!(
+                    "Catalog holds {:.1} MB of free pages; running VACUUM",
+                    free as f64 / (1024.0 * 1024.0)
+                ),
+            );
+            match vacuum() {
+                Ok(()) => log(
+                    MaintenanceLogLevel::Info,
+                    "Catalog VACUUM finished".to_string(),
+                ),
+                Err(error) => log(
+                    MaintenanceLogLevel::Warn,
+                    format!("Catalog VACUUM failed: {error}"),
+                ),
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            log(
+                MaintenanceLogLevel::Warn,
+                format!("Failed to inspect catalog free pages: {error}"),
+            );
+        }
+    }
+}
+
 /// Starts the Tauri application.
 #[tokio::main]
 pub async fn run() {
@@ -416,7 +507,7 @@ pub async fn run() {
             #[cfg(not(target_os = "macos"))]
             if let Some(window) = _app.get_webview_window("main") {
                 if let Err(e) = window.set_decorations(false) {
-                    eprintln!("Failed to disable main window decorations: {e}");
+                    crate::t_log::lap_warn!("Failed to disable main window decorations: {e}");
                 }
             }
 
@@ -432,7 +523,7 @@ pub async fn run() {
                 Ok(()) => t_startup::mark(_app.handle(), "database-ready"),
                 Err(error) => {
                     t_startup::mark(_app.handle(), "database-failed");
-                    eprintln!("Failed to initialize database: {error}");
+                    crate::t_log::lap_warn!("Failed to initialize database: {error}");
                 }
             }
 
@@ -466,66 +557,56 @@ pub async fn run() {
                         return;
                     }
                 };
-                let cache_root_available = match crate::t_cache_storage::root() {
-                    Ok(_) => true,
-                    Err(error) => {
-                        crate::t_log::lap_warn!("Skipping thumbnail migration: {error}");
-                        false
-                    }
-                };
-                if cache_root_available {
-                    match t_sqlite::AFile::migrate_thumbs_to_store() {
-                        Ok(report) => {
-                            if report.moved > 0 {
-                                crate::t_log::lap_info!(
+                let cache_root = crate::t_cache_storage::root().map(|_| ());
+                run_catalog_maintenance(
+                    cache_root,
+                    || {
+                        let report = t_sqlite::AFile::migrate_thumbs_to_store()?;
+                        let mut entries = Vec::new();
+                        if report.moved > 0 {
+                            entries.push((
+                                MaintenanceLogLevel::Info,
+                                format!(
                                     "Moved {} thumbnails ({:.1} MB) out of the catalog",
                                     report.moved,
                                     report.bytes_moved as f64 / (1024.0 * 1024.0)
-                                );
-                            }
-                            if report.failed > 0 {
-                                crate::t_log::lap_warn!(
+                                ),
+                            ));
+                        }
+                        if report.failed > 0 {
+                            entries.push((
+                                MaintenanceLogLevel::Warn,
+                                format!(
                                     "{} thumbnails could not be moved out of the catalog",
                                     report.failed
-                                );
-                            }
+                                ),
+                            ));
                         }
-                        Err(error) => {
-                            crate::t_log::lap_warn!("Thumbnail store migration failed: {error}");
-                            return;
+                        Ok(entries)
+                    },
+                    || {
+                        let report = t_sqlite::AFile::migrate_legacy_thumbnail_fragments()?;
+                        if report.files_migrated > 0 || report.failed > 0 {
+                            Ok(vec![(
+                                MaintenanceLogLevel::Info,
+                                format!(
+                                    "Migrated {} legacy thumbnail fragments ({:.1} MB) into sharded store; {} failed",
+                                    report.files_migrated,
+                                    report.bytes_migrated as f64 / (1024.0 * 1024.0),
+                                    report.failed
+                                ),
+                            )])
+                        } else {
+                            Ok(Vec::new())
                         }
-                    }
-                    match t_sqlite::AFile::migrate_legacy_thumbnail_fragments() {
-                        Ok(report) if report.files_migrated > 0 || report.failed > 0 => {
-                            crate::t_log::lap_info!(
-                                "Migrated {} legacy thumbnail fragments ({:.1} MB) into sharded store; {} failed",
-                                report.files_migrated,
-                                report.bytes_migrated as f64 / (1024.0 * 1024.0),
-                                report.failed
-                            );
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            crate::t_log::lap_warn!("Legacy thumbnail migration skipped: {error}");
-                        }
-                    }
-                }
-                match t_sqlite::AFile::catalog_freelist_bytes() {
-                    Ok(free) if free >= t_sqlite::VACUUM_MIN_FREE_BYTES => {
-                        crate::t_log::lap_info!(
-                            "Catalog holds {:.1} MB of free pages; running VACUUM",
-                            free as f64 / (1024.0 * 1024.0)
-                        );
-                        match t_sqlite::AFile::vacuum_catalog() {
-                            Ok(()) => crate::t_log::lap_info!("Catalog VACUUM finished"),
-                            Err(error) => crate::t_log::lap_warn!("Catalog VACUUM failed: {error}"),
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        crate::t_log::lap_warn!("Failed to inspect catalog free pages: {error}");
-                    }
-                }
+                    },
+                    t_sqlite::AFile::catalog_freelist_bytes,
+                    t_sqlite::AFile::vacuum_catalog,
+                    &mut |level, message| match level {
+                        MaintenanceLogLevel::Info => crate::t_log::lap_info!("{}", message),
+                        MaintenanceLogLevel::Warn => crate::t_log::lap_warn!("{}", message),
+                    },
+                );
             });
 
             // Cleanup video cache
@@ -533,11 +614,11 @@ pub async fn run() {
 
             if !t_sqlite::is_database_corrupted() {
                 if let Err(e) = t_utils::restore_album_scopes(_app.handle()) {
-                    eprintln!("Failed to restore asset scopes: {e}");
+                    crate::t_log::lap_warn!("Failed to restore asset scopes: {e}");
                 }
             }
             if let Err(error) = t_http::init_original_media_server(_app.handle()) {
-                eprintln!("Failed to initialize original media server: {error}");
+                crate::t_log::lap_warn!("Failed to initialize original media server: {error}");
             }
 
             t_startup::mark(_app.handle(), "setup-ready");
@@ -578,7 +659,7 @@ pub async fn run() {
                     for (_, other_window) in windows {
                         if other_window.label() != "main" {
                             if let Err(err) = other_window.close() {
-                                eprintln!("Failed to close window: {err}");
+                                crate::t_log::lap_warn!("Failed to close window: {err}");
                             }
                         }
                     }
@@ -893,7 +974,7 @@ pub async fn run() {
             });
         }
         Err(err) => {
-            eprintln!("Error while running application: {err}");
+            crate::t_log::lap_warn!("Error while running application: {err}");
         }
     }
 }
@@ -915,5 +996,99 @@ pub mod fuzz {
 
     pub fn jpeg(path: &str) {
         let _ = crate::t_jpeg::decode_rgb8_scaled(path, 64, 64);
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn unavailable_cache_root_skips_both_migrations_but_checks_freelist() {
+        let thumbs_calls = Cell::new(0usize);
+        let legacy_calls = Cell::new(0usize);
+        let freelist_calls = Cell::new(0usize);
+        let vacuum_calls = Cell::new(0usize);
+        let mut logs: Vec<MaintenanceLogEntry> = Vec::new();
+
+        run_catalog_maintenance(
+            Err("cache root unavailable".to_string()),
+            || {
+                thumbs_calls.set(thumbs_calls.get() + 1);
+                Ok(Vec::new())
+            },
+            || {
+                legacy_calls.set(legacy_calls.get() + 1);
+                Ok(Vec::new())
+            },
+            || {
+                freelist_calls.set(freelist_calls.get() + 1);
+                Ok(0)
+            },
+            || {
+                vacuum_calls.set(vacuum_calls.get() + 1);
+                Ok(())
+            },
+            &mut |level, message| logs.push((level, message)),
+        );
+
+        assert_eq!(thumbs_calls.get(), 0);
+        assert_eq!(legacy_calls.get(), 0);
+        assert_eq!(freelist_calls.get(), 1);
+        assert_eq!(vacuum_calls.get(), 0);
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].0, MaintenanceLogLevel::Warn);
+        assert!(logs[0].1.contains("Skipping thumbnail migration"));
+    }
+
+    #[test]
+    fn maintenance_vacuum_threshold_and_migration_failure_ordering() {
+        let mut logs: Vec<MaintenanceLogEntry> = Vec::new();
+        let vacuum_calls = Cell::new(0usize);
+        run_catalog_maintenance(
+            Ok(()),
+            || Ok(vec![(MaintenanceLogLevel::Info, "moved".to_string())]),
+            || Ok(Vec::new()),
+            || Ok(t_sqlite::VACUUM_MIN_FREE_BYTES),
+            || {
+                vacuum_calls.set(vacuum_calls.get() + 1);
+                Ok(())
+            },
+            &mut |level, message| logs.push((level, message)),
+        );
+        assert_eq!(vacuum_calls.get(), 1);
+        assert_eq!(logs[0], (MaintenanceLogLevel::Info, "moved".to_string()));
+        assert!(logs
+            .iter()
+            .any(|(level, message)| *level == MaintenanceLogLevel::Info
+                && message.contains("running VACUUM")));
+        assert!(logs
+            .iter()
+            .any(|(level, message)| *level == MaintenanceLogLevel::Info
+                && message == "Catalog VACUUM finished"));
+
+        let legacy_calls = Cell::new(0usize);
+        let freelist_calls = Cell::new(0usize);
+        let mut error_logs: Vec<MaintenanceLogEntry> = Vec::new();
+        run_catalog_maintenance(
+            Ok(()),
+            || Err("migration failed".to_string()),
+            || {
+                legacy_calls.set(legacy_calls.get() + 1);
+                Ok(Vec::new())
+            },
+            || {
+                freelist_calls.set(freelist_calls.get() + 1);
+                Ok(0)
+            },
+            || Ok(()),
+            &mut |level, message| error_logs.push((level, message)),
+        );
+        assert_eq!(legacy_calls.get(), 0);
+        assert_eq!(freelist_calls.get(), 0);
+        assert_eq!(error_logs.len(), 1);
+        assert_eq!(error_logs[0].0, MaintenanceLogLevel::Warn);
+        assert!(error_logs[0].1.contains("Thumbnail store migration failed"));
     }
 }

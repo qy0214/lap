@@ -121,10 +121,23 @@ fn read_jpeg_exif_tiff(file_path: &str) -> Option<Vec<u8>> {
     let mut file = File::open(file_path).ok()?;
     let mut buffer = vec![0u8; 128 * 1024];
     let n = file.read(&mut buffer).unwrap_or(0);
-    let data = &buffer[..n];
-    let pos = data.windows(6).position(|window| window == b"Exif\0\0")? + 6;
-    let tiff = data.get(pos..)?;
-    is_tiff_header(tiff).then(|| tiff.to_vec())
+    find_tiff_after_exif(&buffer[..n]).map(<[u8]>::to_vec)
+}
+
+/// Finds the first `Exif\0\0` marker followed by a valid TIFF header. A
+/// malformed earlier segment must not hide a later valid one.
+fn find_tiff_after_exif(data: &[u8]) -> Option<&[u8]> {
+    let mut search_from = 0usize;
+    while let Some(slice) = data.get(search_from..) {
+        let relative = slice.windows(6).position(|window| window == b"Exif\0\0")?;
+        let tiff_start = search_from.checked_add(relative)?.checked_add(6)?;
+        let tiff = data.get(tiff_start..)?;
+        if is_tiff_header(tiff) {
+            return Some(tiff);
+        }
+        search_from = tiff_start;
+    }
+    None
 }
 
 fn is_tiff_header(tiff: &[u8]) -> bool {
@@ -375,7 +388,7 @@ pub fn get_image_dimensions(file_path: &str) -> Result<(u32, u32), String> {
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => {
-            eprintln!("Panic caught while getting dimensions for: {file_path}");
+            crate::t_log::lap_warn!("Panic caught while getting dimensions for: {file_path}");
             Err(
                 "Failed to parse image dimensions due to panic (corrupt or invalid file)"
                     .to_string(),
@@ -728,7 +741,7 @@ fn decode_scaled_jpeg_image(
             Ok(Some(DynamicImage::ImageRgb8(img)))
         }
         Err(e) => {
-            eprintln!(
+            crate::t_log::lap_warn!(
                 "libjpeg-turbo scaled decode failed for {file_path}: {e}"
             );
             Ok(None) // Fallback to standard decode
@@ -932,7 +945,7 @@ pub(crate) fn get_image_thumbnail_with_encoding(
     match result {
         Ok(v) => v,
         Err(_) => {
-            eprintln!(
+            crate::t_log::lap_warn!(
                 "Panic caught while creating image thumbnail for: {file_path}"
             );
             Ok(None)
@@ -1274,24 +1287,50 @@ fn should_copy_exif_field(field: &exif::Field) -> bool {
     )
 }
 
-/// Extracts EXIF from a (potentially RAW) source and encodes it as a TIFF block.
-/// Includes a three-pass reduction logic to ensure metadata fits within the 64KB JPEG segment limit.
-fn encode_editable_exif(source_path: &Path) -> Result<Option<Vec<u8>>, String> {
+/// Reads EXIF from an edit source, including JPEGs whose container structure
+/// kamadak-exif rejects but that still carry a usable EXIF APP1 block.
+fn read_exif_for_edit(source_path: &Path) -> Result<Option<exif::Exif>, String> {
     let file = File::open(source_path)
         .map_err(|e| format!("Failed to open source metadata file: {e}"))?;
     let mut reader = BufReader::new(file);
 
     // Try read_from_container first (handles JPEG/TIFF/RAW-TIFF/PNG/WebP/HEIF)
-    let exif = match Reader::new().read_from_container(&mut reader) {
-        Ok(exif) => exif,
-        Err(_) => {
-            // Fallback: try raw TIFF read (some RAWs are just TIFF structures)
-            let data = fs::read(source_path).map_err(|e| e.to_string())?;
-            match Reader::new().read_raw(data) {
-                Ok(exif) => exif,
-                Err(_) => return Ok(None), // Truly no metadata found or unreadable, skip
-            }
+    let container_error = match Reader::new().read_from_container(&mut reader) {
+        Ok(exif) => return Ok(Some(exif)),
+        Err(error) => error,
+    };
+
+    // Fallback: try raw TIFF read (some RAWs are just TIFF structures)
+    let data = fs::read(source_path).map_err(|e| e.to_string())?;
+    let has_exif_marker = data.windows(6).any(|window| window == b"Exif\0\0");
+    let raw_error = match Reader::new().read_raw(data) {
+        Ok(exif) => return Ok(Some(exif)),
+        Err(error) => error,
+    };
+
+    // Some legacy JPEGs have broken container markers but a readable APP1
+    // EXIF block; use the same permissive scanner as the indexer.
+    let path_str = source_path.to_str().unwrap_or_default();
+    if is_jpeg_path(path_str) {
+        if let Some(exif) = read_exif_permissive(path_str) {
+            return Ok(Some(exif));
         }
+    }
+
+    if has_exif_marker {
+        crate::t_log::lap_warn!(
+            "Failed to parse EXIF metadata from {}: container={container_error}; raw={raw_error}",
+            source_path.display()
+        );
+    }
+    Ok(None)
+}
+
+/// Extracts EXIF from a (potentially RAW) source and encodes it as a TIFF block.
+/// Includes a three-pass reduction logic to ensure metadata fits within the 64KB JPEG segment limit.
+fn encode_editable_exif(source_path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let Some(exif) = read_exif_for_edit(source_path)? else {
+        return Ok(None);
     };
 
     // Helper to attempt encoding a set of fields and check if it fits in 64KB
@@ -1366,7 +1405,10 @@ fn encode_editable_exif(source_path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 
     if exif_data.is_none() {
-        eprintln!("EXIF metadata still too large even after stripping, skipping");
+        crate::t_log::lap_warn!(
+            "EXIF metadata still too large even after stripping for {}; skipping",
+            source_path.display()
+        );
     }
     Ok(exif_data)
 }
@@ -2680,6 +2722,10 @@ mod edit_metadata_tests {
     use super::*;
 
     fn encode_test_exif_tiff() -> Vec<u8> {
+        encode_test_exif_tiff_with_endian(true)
+    }
+
+    fn encode_test_exif_tiff_with_endian(little_endian: bool) -> Vec<u8> {
         let make = exif::Field {
             tag: Tag::Make,
             ifd_num: In::PRIMARY,
@@ -2720,8 +2766,55 @@ mod edit_metadata_tests {
             writer.push_field(field);
         }
         let mut cursor = Cursor::new(Vec::new());
-        writer.write(&mut cursor, true).unwrap();
+        writer.write(&mut cursor, little_endian).unwrap();
         cursor.into_inner()
+    }
+
+    fn encode_fields_tiff(fields: &[exif::Field], little_endian: bool) -> Vec<u8> {
+        let mut writer = exif::experimental::Writer::new();
+        for field in fields {
+            writer.push_field(field);
+        }
+        let mut cursor = Cursor::new(Vec::new());
+        writer.write(&mut cursor, little_endian).unwrap();
+        cursor.into_inner()
+    }
+
+    fn app1_exif_segment(tiff: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(2 + 6 + tiff.len()).unwrap();
+        let mut segment = Vec::with_capacity(2 + 2 + 6 + tiff.len());
+        segment.extend_from_slice(&[0xFF, 0xE1]);
+        segment.extend_from_slice(&length.to_be_bytes());
+        segment.extend_from_slice(b"Exif\0\0");
+        segment.extend_from_slice(tiff);
+        segment
+    }
+
+    fn insert_after_soi(jpeg: &[u8], segments: &[u8]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(jpeg.len() + segments.len());
+        output.extend_from_slice(&jpeg[..2]);
+        output.extend_from_slice(segments);
+        output.extend_from_slice(&jpeg[2..]);
+        output
+    }
+
+    fn count_jpeg_exif_segments(data: &[u8]) -> usize {
+        data.windows(10)
+            .filter(|window| window[0] == 0xFF && window[1] == 0xE1 && &window[4..10] == b"Exif\0\0")
+            .count()
+    }
+
+    fn build_webp(chunks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut output = Vec::new();
+        output.extend_from_slice(b"RIFF");
+        output.extend_from_slice(&[0u8; 4]);
+        output.extend_from_slice(b"WEBP");
+        for (fourcc, payload) in chunks {
+            write_riff_chunk(&mut output, fourcc, payload).unwrap();
+        }
+        let size = u32::try_from(output.len() - 8).unwrap();
+        output[4..8].copy_from_slice(&size.to_le_bytes());
+        output
     }
 
     fn exif_text(exif: &exif::Exif, tag: Tag) -> Option<String> {
@@ -2788,6 +2881,7 @@ mod edit_metadata_tests {
         copy_metadata_to_output(&source_jpg, &dest_jpg).unwrap();
         let jpeg_exif = read_exif_file(&dest_jpg);
         assert_eq!(exif_text(&jpeg_exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(count_jpeg_exif_segments(&fs::read(&dest_jpg).unwrap()), 1);
 
         let dest_webp = dir.join("out.webp");
         save_base(&dest_webp, ImageFormat::WebP);
@@ -2805,6 +2899,301 @@ mod edit_metadata_tests {
         copy_metadata_to_output(&dest_webp, &from_webp_jpg).unwrap();
         let from_webp_exif = read_exif_file(&from_webp_jpg);
         assert_eq!(exif_text(&from_webp_exif, Tag::Make).as_deref(), Some("LapCam"));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn capture_settings_fallback_handles_endianness_and_multiple_exif_segments() {
+        let dir = std::env::temp_dir().join(format!("lap-capture-more-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // Big-endian TIFF header.
+        let big_endian = dir.join("big-endian.jpg");
+        save_base(&big_endian, ImageFormat::Jpeg);
+        let base = fs::read(&big_endian).unwrap();
+        let with_big = insert_after_soi(
+            &base,
+            &app1_exif_segment(&encode_test_exif_tiff_with_endian(false)),
+        );
+        fs::write(&big_endian, with_big).unwrap();
+        let settings = read_capture_settings_fallback(big_endian.to_str().unwrap());
+        assert_eq!(settings.exposure_time.as_deref(), Some("1/250 s"));
+        assert_eq!(settings.iso_speed.as_deref(), Some("400"));
+
+        // First APP1 Exif segment is corrupt, second one is valid.
+        let multi = dir.join("multi-segment.jpg");
+        save_base(&multi, ImageFormat::Jpeg);
+        let base = fs::read(&multi).unwrap();
+        let mut segments = app1_exif_segment(b"BAD!");
+        segments.extend_from_slice(&app1_exif_segment(&encode_test_exif_tiff()));
+        fs::write(&multi, insert_after_soi(&base, &segments)).unwrap();
+        assert_eq!(
+            read_capture_settings_fallback(multi.to_str().unwrap())
+                .f_number
+                .as_deref(),
+            Some("f/2.8")
+        );
+
+        // Broken marker chain: the 128 KB byte scan must skip a bad Exif
+        // candidate and still find the following valid TIFF block.
+        let raw_fallback = dir.join("raw-fallback.jpg");
+        let mut raw_bytes = vec![0xFF, 0xD8, 0x00];
+        raw_bytes.extend_from_slice(b"Exif\0\0BAD!");
+        raw_bytes.extend_from_slice(b"Exif\0\0");
+        raw_bytes.extend_from_slice(&encode_test_exif_tiff());
+        fs::write(&raw_fallback, raw_bytes).unwrap();
+        let settings = read_capture_settings_fallback(raw_fallback.to_str().unwrap());
+        assert_eq!(settings.focal_length.as_deref(), Some("50 mm"));
+
+        // A self-referencing ExifIFD pointer must terminate.
+        let loop_tiff = [
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x69, 0x87, 0x04, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let looped = parse_capture_settings_from_tiff(&loop_tiff);
+        assert!(looped.exposure_time.is_none());
+        assert!(looped.iso_speed.is_none());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_copy_uses_permissive_reader_for_malformed_jpeg_container() {
+        let dir = std::env::temp_dir().join(format!("lap-malformed-meta-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.jpg");
+        save_base(&source, ImageFormat::Jpeg);
+        write_jpeg_exif_block(&source, &encode_test_exif_tiff()).unwrap();
+
+        let malformed_path = dir.join("malformed.jpg");
+        // Strict JPEG parsing stops at EOI before it sees the EXIF payload;
+        // the permissive byte scanner must still recover it.
+        let mut malformed = vec![0xFF, 0xD8, 0xFF, 0xD9];
+        malformed.extend_from_slice(b"Exif\0\0");
+        malformed.extend_from_slice(&encode_test_exif_tiff());
+        fs::write(&malformed_path, malformed).unwrap();
+
+        let strict = Reader::new().read_from_container(&mut BufReader::new(
+            File::open(&malformed_path).unwrap(),
+        ));
+        assert!(strict.is_err(), "malformed JPEG must exercise fallback");
+
+        let dest = dir.join("out.jpg");
+        save_base(&dest, ImageFormat::Jpeg);
+        copy_metadata_to_output(&malformed_path, &dest).unwrap();
+        let exif = read_exif_file(&dest);
+        assert_eq!(exif_text(&exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(exif_text(&exif, Tag::Model).as_deref(), Some("Test1"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_copy_preserves_jpeg_app_segments() {
+        let dir = std::env::temp_dir().join(format!("lap-jpeg-segments-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.jpg");
+        save_base(&source, ImageFormat::Jpeg);
+        write_jpeg_exif_block(&source, &encode_test_exif_tiff()).unwrap();
+
+        let dest = dir.join("out.jpg");
+        save_base(&dest, ImageFormat::Jpeg);
+        let payload = b"LapKeepMe";
+        let mut app2 = Vec::new();
+        app2.extend_from_slice(&[0xFF, 0xE2]);
+        let app2_len = u16::try_from(2 + payload.len()).unwrap();
+        app2.extend_from_slice(&app2_len.to_be_bytes());
+        app2.extend_from_slice(payload);
+        let base = fs::read(&dest).unwrap();
+        fs::write(&dest, insert_after_soi(&base, &app2)).unwrap();
+
+        copy_metadata_to_output(&source, &dest).unwrap();
+        copy_metadata_to_output(&source, &dest).unwrap();
+        let result = fs::read(&dest).unwrap();
+        assert!(result
+            .windows(payload.len())
+            .any(|window| window == payload));
+        assert_eq!(count_jpeg_exif_segments(&result), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_copy_handles_webp_extended_chunks_and_alpha() {
+        let dir = std::env::temp_dir().join(format!("lap-webp-chunks-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.jpg");
+        save_base(&source, ImageFormat::Jpeg);
+        write_jpeg_exif_block(&source, &encode_test_exif_tiff()).unwrap();
+
+        // Extended WebP that already has VP8X flags, XMP, ICCP and an old EXIF.
+        let extended = dir.join("extended.webp");
+        save_base(&extended, ImageFormat::WebP);
+        let base_chunks_data = fs::read(&extended).unwrap();
+        let base_chunks = parse_webp_chunks(&base_chunks_data).unwrap();
+        let mut chunks: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+        let mut vp8x = vec![0u8; 10];
+        vp8x[0] = 0x24; // ICCP + XMP flags already set
+        vp8x[4..7].copy_from_slice(&7u32.to_le_bytes()[..3]);
+        vp8x[7..10].copy_from_slice(&5u32.to_le_bytes()[..3]);
+        chunks.push((*b"VP8X", vp8x));
+        for (fourcc, payload) in base_chunks {
+            if fourcc == *b"VP8X" {
+                continue;
+            }
+            chunks.push((fourcc, payload.to_vec()));
+        }
+        chunks.push((*b"XMP ", b"<xmp>keep</xmp>".to_vec()));
+        chunks.push((*b"ICCP", b"icc-keep".to_vec()));
+        chunks.push((*b"EXIF", b"old-exif".to_vec()));
+        fs::write(&extended, build_webp(&chunks)).unwrap();
+
+        copy_metadata_to_output(&source, &extended).unwrap();
+        let after_data = fs::read(&extended).unwrap();
+        let after = parse_webp_chunks(&after_data).unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .filter(|(fourcc, _)| *fourcc == *b"VP8X")
+                .count(),
+            1
+        );
+        let vp8x_payload = after
+            .iter()
+            .find(|(fourcc, _)| *fourcc == *b"VP8X")
+            .map(|(_, payload)| *payload)
+            .unwrap();
+        assert_eq!(vp8x_payload[0] & 0x08, 0x08);
+        assert_eq!(vp8x_payload[0] & 0x24, 0x24);
+        let xmp = after
+            .iter()
+            .find(|(fourcc, _)| *fourcc == *b"XMP ")
+            .map(|(_, payload)| *payload)
+            .unwrap();
+        assert_eq!(xmp, b"<xmp>keep</xmp>");
+        let iccp = after
+            .iter()
+            .find(|(fourcc, _)| *fourcc == *b"ICCP")
+            .map(|(_, payload)| *payload)
+            .unwrap();
+        assert_eq!(iccp, b"icc-keep");
+        let exif_chunks: Vec<&[u8]> = after
+            .iter()
+            .filter(|(fourcc, _)| *fourcc == *b"EXIF")
+            .map(|(_, payload)| *payload)
+            .collect();
+        assert_eq!(exif_chunks.len(), 1);
+        assert_ne!(exif_chunks[0], b"old-exif");
+        let exif = read_exif_file(&extended);
+        assert_eq!(exif_text(&exif, Tag::Make).as_deref(), Some("LapCam"));
+
+        // RGBA simple WebP: converting to extended must keep alpha and its flag.
+        let alpha_webp = dir.join("alpha.webp");
+        let rgba = image::RgbaImage::from_pixel(8, 6, image::Rgba([60, 120, 180, 128]));
+        rgba.save_with_format(&alpha_webp, ImageFormat::WebP).unwrap();
+        let base_had_alpha = {
+            let base_data = fs::read(&alpha_webp).unwrap();
+            let base = parse_webp_chunks(&base_data).unwrap();
+            base.iter().any(|(fourcc, payload)| {
+                if *fourcc == *b"VP8L" && payload.len() >= 5 {
+                    let info = u32::from_le_bytes([
+                        payload[1], payload[2], payload[3], payload[4],
+                    ]);
+                    (info >> 28) & 1 != 0
+                } else if *fourcc == *b"VP8X" && payload.len() >= 10 {
+                    payload[0] & 0x10 != 0
+                } else {
+                    false
+                }
+            })
+        };
+        assert!(base_had_alpha, "RGBA WebP must advertise alpha");
+        copy_metadata_to_output(&source, &alpha_webp).unwrap();
+        let decoded = image::open(&alpha_webp).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (8, 6));
+        assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0[3], 128);
+        let after_alpha_data = fs::read(&alpha_webp).unwrap();
+        let after_alpha = parse_webp_chunks(&after_alpha_data).unwrap();
+        let vp8x_payload = after_alpha
+            .iter()
+            .find(|(fourcc, _)| *fourcc == *b"VP8X")
+            .map(|(_, payload)| *payload)
+            .unwrap();
+        assert_eq!(vp8x_payload[0] & 0x08, 0x08);
+        assert_eq!(vp8x_payload[0] & 0x10, 0x10);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_copy_reduces_large_exif_in_multiple_passes() {
+        let dir = std::env::temp_dir().join(format!("lap-large-exif-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let make = exif::Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"LapCam\0".to_vec()]),
+        };
+        let model = exif::Field {
+            tag: Tag::Model,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"Test1\0".to_vec()]),
+        };
+        let date_time = exif::Field {
+            tag: Tag::DateTimeOriginal,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"2026:12:16 10:00:00\0".to_vec()]),
+        };
+
+        // Pass 2: huge MakerNote is dropped, other tags remain.
+        let huge_maker_note = exif::Field {
+            tag: Tag::MakerNote,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Undefined(vec![b'M'; 70_000], 0),
+        };
+        let maker_tiff = encode_fields_tiff(&[make, model, huge_maker_note], true);
+        assert!(maker_tiff.len() > 65_527);
+        let source_webp = dir.join("maker-source.webp");
+        save_base(&source_webp, ImageFormat::WebP);
+        write_webp_exif_block(&source_webp, &maker_tiff).unwrap();
+        let dest_jpg = dir.join("maker-out.jpg");
+        save_base(&dest_jpg, ImageFormat::Jpeg);
+        copy_metadata_to_output(&source_webp, &dest_jpg).unwrap();
+        let exif = read_exif_file(&dest_jpg);
+        assert_eq!(exif_text(&exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(exif_text(&exif, Tag::Model).as_deref(), Some("Test1"));
+        assert!(exif.get_field(Tag::MakerNote, In::PRIMARY).is_none());
+
+        // Pass 3: huge ImageDescription forces the redundant pass, keeping only
+        // the essential photography tags.
+        let make = exif::Field {
+            tag: Tag::Make,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"LapCam\0".to_vec()]),
+        };
+        let model = exif::Field {
+            tag: Tag::Model,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![b"Test1\0".to_vec()]),
+        };
+        let huge_description = exif::Field {
+            tag: Tag::ImageDescription,
+            ifd_num: In::PRIMARY,
+            value: exif::Value::Ascii(vec![vec![b'D'; 70_000]]),
+        };
+        let desc_tiff =
+            encode_fields_tiff(&[make, model, date_time, huge_description], true);
+        assert!(desc_tiff.len() > 65_527);
+        let desc_source = dir.join("desc-source.webp");
+        save_base(&desc_source, ImageFormat::WebP);
+        write_webp_exif_block(&desc_source, &desc_tiff).unwrap();
+        let desc_out = dir.join("desc-out.jpg");
+        save_base(&desc_out, ImageFormat::Jpeg);
+        copy_metadata_to_output(&desc_source, &desc_out).unwrap();
+        let exif = read_exif_file(&desc_out);
+        assert_eq!(exif_text(&exif, Tag::Make).as_deref(), Some("LapCam"));
+        assert_eq!(exif_text(&exif, Tag::Model).as_deref(), Some("Test1"));
+        assert!(exif.get_field(Tag::ImageDescription, In::PRIMARY).is_none());
+        assert!(fs::read(&desc_out).unwrap().len() < 200_000);
 
         fs::remove_dir_all(dir).unwrap();
     }

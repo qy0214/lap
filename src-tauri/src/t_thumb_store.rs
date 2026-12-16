@@ -903,6 +903,72 @@ mod tests {
     }
 
     #[test]
+    fn legacy_fragment_migration_without_legacy_directories_is_noop() {
+        let temp_root =
+            std::env::temp_dir().join(format!("lap-empty-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_root).unwrap();
+        let mut lookup_called = false;
+        let mut lookup = |_candidate: &str| {
+            lookup_called = true;
+            None
+        };
+        let report = migrate_legacy_fragments(std::slice::from_ref(&temp_root), &mut lookup);
+        assert_eq!(report.files_migrated, 0);
+        assert_eq!(report.bytes_migrated, 0);
+        assert_eq!(report.failed, 0);
+        assert!(!lookup_called);
+        assert!(!temp_root.join("thumbstore").exists());
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn legacy_fragment_migration_handles_multiple_tiers_and_skips_non_legacy_files() {
+        let library = format!("test-legacy-tiers-{}", std::process::id());
+        let temp_root =
+            std::env::temp_dir().join(format!("lap-legacy-tiers-{}", uuid::Uuid::new_v4()));
+        let album = temp_root.join(&library).join("42");
+        let samples: [(&str, &str, &str, u32, &[u8]); 3] = [
+            ("aa", "key-a", "jpg", 512, b"payload-a"),
+            ("bb", "key-b", "webp", 320, b"payload-bb"),
+            ("cc", "key-c", "PNG", 256, b"payload-ccc"),
+        ];
+        for (prefix, key, extension, _, payload) in samples {
+            let dir = album.join(prefix);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{key}.{extension}")), payload).unwrap();
+        }
+        let orphan_dir = album.join("dd");
+        std::fs::create_dir_all(&orphan_dir).unwrap();
+        std::fs::write(orphan_dir.join("orphan.png"), b"orphan").unwrap();
+        let note_dir = album.join("ee");
+        std::fs::create_dir_all(&note_dir).unwrap();
+        std::fs::write(note_dir.join("note.txt"), b"keep").unwrap();
+
+        let mut lookup = |candidate: &str| match candidate {
+            "key-a" => Some(512),
+            "key-b" => Some(320),
+            "key-c" => Some(256),
+            _ => None,
+        };
+        let report = migrate_legacy_fragments(std::slice::from_ref(&temp_root), &mut lookup);
+        assert_eq!(report.files_migrated, 3);
+        assert_eq!(report.bytes_migrated, 30);
+        assert_eq!(report.failed, 0);
+        assert_eq!(get(&library, "key-a", 512).as_deref(), Some(b"payload-a".as_slice()));
+        assert_eq!(get(&library, "key-b", 320).as_deref(), Some(b"payload-bb".as_slice()));
+        assert_eq!(get(&library, "key-c", 256).as_deref(), Some(b"payload-ccc".as_slice()));
+        assert_eq!(get(&library, "key-a", 320), None);
+        assert!(!album.join("aa").join("key-a.jpg").exists());
+        assert!(!album.join("bb").join("key-b.webp").exists());
+        assert!(!album.join("cc").join("key-c.PNG").exists());
+        assert!(orphan_dir.join("orphan.png").exists());
+        assert!(note_dir.join("note.txt").exists());
+
+        clear(&library).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
     fn used_bytes_includes_wal_and_shm_sidecars() {
         let library = format!("test-used-bytes-{}", std::process::id());
         put(&library, "walsize", 512, b"payload").unwrap();

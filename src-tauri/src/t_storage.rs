@@ -167,7 +167,7 @@ fn checkpoint_db(path: &Path) -> Result<(), String> {
     };
 
     if let Err(truncate_err) = run_checkpoint("TRUNCATE") {
-        eprintln!("{truncate_err}");
+        crate::t_log::lap_warn!("{truncate_err}");
         run_checkpoint("RESTART")?;
     }
 
@@ -292,7 +292,7 @@ fn cleanup_old_databases(directory: &Path, libraries: &[Library]) -> Vec<String>
             if let Err(e) = fs::remove_file(&source) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     let warning = format!("{}: {}", source.display(), e);
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "Database migrated, but old file cleanup failed: {warning}"
                     );
                     warnings.push(warning);
