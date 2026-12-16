@@ -1,8 +1,8 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-16（上游同步后的 HEAD，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
-> **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §8。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
+> 最近更新：2026-12-16（第六轮阶段 D 完成后 HEAD `c55d0d64`，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
+> **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，下一轮计划见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
 
@@ -14,7 +14,7 @@
 
 ## 2. 当前状态（一句话）
 
-性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页与只读查询三块，组件测试与 60 个前端测试文件全部进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五轮运行时审计已完成**：0 阻断、新增 3 项低危静默失败，修复路线见 `AUDIT_REPORT.md` §1c / §9。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
+性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页、只读查询、人物/人脸三块（还剩 12,748 行），组件测试与全部 69 个前端测试文件/用例已进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五、六轮审计与修复已完成**（0 阻断；第六轮阶段 A–D 的 T2/T3/T6/T7/T8/T10–T13/T15/T17 全部落地，仅 T9 cargo-fuzz 阻塞，第六轮复审见 `AUDIT_REPORT.md` §1d，第七轮计划见 §11）。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
 
 ## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
 
@@ -110,15 +110,16 @@
 
 ## 5. 已知待办（按优先级）
 
-> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）** 与 **§10 第六轮计划（执行状态）**。
+> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）**、**§10 第六轮计划（执行状态）** 与 **§11 第七轮修复与优化计划**。
+> 第六轮复审（`c55d0d64`）：全部门禁复跑通过，0 阻断；发现 T12 的 `dependency-watch.yml` 首跑会因已跟踪的 2 条 quick-xml 公告开 issue，列入 §11 T18。
 > 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
-> 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（829 行，`t_sqlite.rs` 13,507→**12,766**）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
+> 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（现 825 行；`t_sqlite.rs` 13,507→**12,766**，T11 后 12,748）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
 > 第六轮阶段 D：✅ T11 pedantic 机械修（4,843→**3,052** 原始口径 / 2,428→**1,508** 去重；`uninlined_format_args` 1,345→0）、✅ T10 `pnpm run test:browser`（playwright-core 1.66.0 + 系统 Edge，1 passed）+ CI 独立 job `browser-tests`、✅ T12 每周依赖漂移 workflow（`dependency-watch.yml`）+ `scripts/cargo_tree_duplicates.baseline.txt`（333 条）、✅ T13 `opt-level="s"` 体积实验（只测量，见 §10）；⛔ **T9（cargo-fuzz）阻塞**：cargo-fuzz 未安装/无 nightly、官方不支持 Windows、且 `Lap` 只有二进制目标无法被 fuzz crate 依赖（需先拆 lib 目标 + 有 Linux 环境）。
-> T6 的下一档要落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个**生产**热点上（本轮 43 处里只有 8 处是生产代码）。
+> 第七轮（§11）待办：T18 修 `dependency-watch` 首跑分栏（已知公告 vs 新公告）；T19→T20 拆 lib target 解锁 cargo-fuzz；T21/T22 cast 下一档落在 `t_utils.rs`(17)、`t_sqlite.rs`+`person.rs`(26)、`t_video.rs`(8)、`t_ai.rs`(6) 等**生产**热点（第六轮 43 处里只有 8 处是生产代码）；T23 `impl Album` 第三刀；T24 组件用例 6→9 文件。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
-3. **M6 继续拆 `t_sqlite.rs`**（当前 12,766 行，占 Rust 70,725 行的 18.1%；第一个测试模块起于 9,620 行、共 3,146 行测试插在生产代码之间；单块最大 `impl AFile` 5,030 行）：`Person`/`Face` 已在第六轮搬到 `t_sqlite/person.rs`（829 行），下一刀候选是 `search_similar_images`/dedup 扫描 → `impl Album` → `impl AFile`。
+3. **M6 继续拆 `t_sqlite.rs`**（当前 12,748 行，占 Rust 70,556 行的 18.1%；第一个测试模块起于 9,606 行、约 3,142 行测试插在生产代码之间；单块最大 `impl AFile` L2,857–L7,882 约 5,026 行）：`Person`/`Face` 已在第六轮搬到 `t_sqlite/person.rs`（825 行），下一刀见 §11 T23：`impl Album`（L288–L1,040，753 行）→ `search_similar_images`/`cosine_similarity_blob`（L7,745–L7,825）→ `impl AThumb` → `impl AFile`。
 4. **N6 清理**：门禁口径 166 处生产 `unwrap/expect`（`count_unwraps.py --check`，只降不升），按 §10 逐步清理。
 5. **M3 更真实语料**：heif / libraw 需要真实 HEIC / RAW 样本（本机暂无）。
 6. **CUDA 真机验收**：需装 1.1 GB 加速包；已知 GPU 探测在本机从未超过 20% 提速门槛。
@@ -129,7 +130,7 @@
 # 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
 . C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
 cargo check --all-targets
-cargo test --bin Lap -- --test-threads=1   # 495 通过 / 0 失败 / 11 ignored（30.33 s）
+cargo test --bin Lap -- --test-threads=1   # 495 通过 / 0 失败 / 11 ignored（30.05 s）
 cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
 python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
 python ..\scripts\count_casts.py <pedantic.json> # 78 / 58 / 72（只降不升）
@@ -144,7 +145,7 @@ cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:browser   # 1 passed（playwright-core + 系统 Edge；CI 独立 job）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run build          # Home chunk 42.42 KB，Content 懒加载 433 KB
-# cargo audit 本机不可用（advisory-db 拉取失败）；由 .github/workflows/dependency-watch.yml 每周一跑
+# cargo audit 不带 --no-fetch 时本机拉不到 advisory-db；cargo audit --no-fetch 用本地缓存可复现 2 vulnerabilities（quick-xml，R5）；周任务见 .github/workflows/dependency-watch.yml（首跑分栏修复见 §11 T18）
 ```
 
 ```powershell
