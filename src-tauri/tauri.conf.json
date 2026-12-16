@@ -4,7 +4,10 @@
   "mainBinaryName": "Lap",
   "identifier": "com.julyx10.lap",
   "build": {
-    "beforeBuildCommand": "pnpm --dir ../src-vite build",
+    "beforeBuildCommand": {
+      "script": "pnpm build",
+      "cwd": "../src-vite"
+    },
     "beforeDevCommand": "pnpm --dir ../src-vite dev",
     "devUrl": "http://localhost:3580",
     "frontendDist": "../src-vite/dist"
