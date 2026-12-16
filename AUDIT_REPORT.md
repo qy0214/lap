@@ -1,7 +1,7 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `607d89e0`、上一文档提交 `82471eca`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.5，当前状态与执行记录以 §13.5 为准）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `607d89e0`、上一文档提交 `4284c703`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §13.5.3，当前状态与执行记录以 §13.5.3 为准）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
 说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13 为第九至十四轮执行记录与下一步计划。
 
@@ -881,6 +881,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
   - 峰值工作集 2.71–4.96 GiB 波动较大（三组均含图片解码/缩略图/embedding，样本分辨率未控制），仅记录实测范围/中位数 4.36 GiB，不把单次数值当作稳定常量。
   - 本次只完成 N8 的吞吐/内存项；旧碎片迁移耗时/持锁、真实 UI 缓存位置切换仍未执行；未写提升百分比结论。
 - **证据留存**：`%LOCALAPPDATA%\Temp\lap-m24\results_run{1,2,3}.json`、`samples.json`、`progress_run*.txt`、`logs\run*_scan{1,2}\com.julyx10.lap\{lap.log,scan-timing.log}` 与临时脚本 `run_trial.py`；隔离 profile 与临时扫描目录已删除，真实 profile 未改动。
+- **补充（第十四轮最终构建真机更新）**：本小节三组 `3×1000` 数据仍为修复前 release 基线，未被替换或外推；最终正式 release 的安装后真机 UI `1×1000` 实测（扫描+缩略图约 17.93 s、扫描状态结束约 43.64 s）见 §13.5.3。
 
 ---
 
@@ -998,7 +999,8 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 - **门禁基线**：`cargo test --lib -- --test-threads=1` **524 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 21/33/44（98）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复依赖去重 329 = 基线；Rust 67 文件 / 73,177 行；前端未改源码，沿用上轮门禁。
 - **第十三轮已关闭**：N7/Q8 搜索索引判定去全局化与测试隔离（`1e74a4cb`）；N9/Q13 前台同步未持久化 `modified_at` 导致的启动双扫描/重复缩略图调度；Q14 缩略图 key 同 size+同秒 mtime 碰撞（v3 + `file_id`）与迁移 32 旧库重复 key 清理。
 - **第十四轮 U1 已完成**（`607d89e0`）：`t_config`/`t_log`/`t_scan_timing` 在测试构建下改用进程级临时 runtime 根，单测不再写入真实 `%LOCALAPPDATA%\com.julyx10.lap` 日志或 `.debug` profile；真实 profile 与调试 profile 测试前后 SHA-256 快照零变化（见 §13.5）。
-- **剩余项**：U2 release 3×1000 复测（Q15）、U3 旧碎片迁移耗时/真实 UI 缓存切换（Q9）、U4 结构重构（可选）、U5 远端 CI（阻塞）、U6 审计 warning（跟踪）、Q17 迁移 32 孤儿 shard 记录项。
+- **正式构建与真机验收已完成**（§13.5.3）：最终代码正式 identifier release 构建、MSI 安装包与便携 ZIP 生成并校验；真机完成安装/卸载、添加 100 张与 1000 张图库、8 个页面切换、缩略图与扫描速度、重启持久化、便携包运行；原始真实 profile 已完整恢复。
+- **剩余项**：U2 的 `3×1000` CLI 复测与强杀/优雅关闭对比仍待补（本轮仅真机 UI `1×1000` + 优雅关闭一致性，见 §13.5.3）、U3 旧碎片迁移耗时/真实 UI 缓存切换（Q9）、U4 结构重构（可选）、U5 远端 CI（阻塞）、U6 审计 warning（跟踪）、Q17 迁移 32 孤儿 shard 记录项、Q18 本地 `cargo tauri build` beforeBuildCommand 路径问题、Q19 MSI 默认 perMachine 提权要求、Q20 设置页切换延迟待复核。
 - **当前代码提交只在本地、未 push**；未完成项不冒充已执行，下一步见 §13.3/§13.5。
 
 ### 13.2 本轮复核新增/升级的风险
@@ -1008,6 +1010,9 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | Q15 | 🟡 | 修复后 release 吞吐/内存未复测 | §11.5 的 `3×1000` 数据来自修复前 release（`17:29` 构建）；当前代码包含前台 `modified_at` 持久化、`lap-thumb-v3` + `file_id`、迁移 32，尚未重建 release 复测；旧数字不能冒充最终代码性能结论 | 纳入 U2；先完成 U1 测试隔离，再在隔离 profile 下复测并更新数据 |
 | Q16 | ✅ 已修复（`607d89e0`） | 全量单测曾触碰共享真实日志/调试 profile，测试隔离不彻底 | 第十二/十三轮已修复 `text_search_matches_creator_copyright_and_software` 对 FTS 状态的依赖；复核观察到全量 `cargo test` 期间真实 `%LOCALAPPDATA%\com.julyx10.lap\scan-timing.log`、`lap.log` 追加了测试内容（如 `folder=photos files=5`），`.debug` profile 的 `thumbstore\default\thumb-*.db-wal` 大小变化；随后调试 profile 已按备份恢复（59 文件 / 13,799,404 B），真实 `libraries\default.db` 与 `app-config.json` 未改动。U1 已在测试构建下将 app data/cache/log 根重定向到进程级临时目录，测试前后真实 profile 与 `.debug` profile 文件哈希零变化（§13.5） | U1 已关闭；不影响生产缩略图/搜索结果 |
 | Q17 | 🟢 | 迁移 32 删除重复 `thumb_key` 行后，旧碰撞 key 在 shard 中的行成为未引用孤儿 | 按代码路径推断：迁移 32 只 `DELETE FROM athumbs`，不直接删 `thumbstore` 中旧 key 行；v3 key 不会与之碰撞，不影响显示正确性，孤儿需等 `clean_unused_cache` 或后续维护清理；未单独实测其空间占用 | 记录项，暂不立项；仅当后续空间反馈需要时再评估自动清理 |
+| Q18 | 🟡 | 本地 `cargo tauri build --bundles msi` 在 `beforeBuildCommand` 阶段失败 | 执行 `pnpm --dir ../src-vite build` 时报 `canonicalizing the --dir argument: ../src-vite`（找不到路径），未能通过单命令完成打包；本轮改为在 `src-vite` 手动 `pnpm build`（1.71 s 成功）后执行 `cargo build --release` 与 `cargo tauri bundle --bundles msi` 完成正式构建 | 不阻塞本轮产物；远端 `release.yml` 是否复现需在 U5 验证；后续修复 beforeBuildCommand 路径或调用目录约定 |
+| Q19 | 🟡 | MSI 默认按 per-machine 安装，普通未提权会话需要管理员权限 | 未提权 `msiexec /i ... /qn` 返回 1603（日志 Error 1925 insufficient privileges to install for all users）；用 `ALLUSERS=2 MSIINSTALLPERUSER=1 INSTALLDIR=%LOCALAPPDATA%\Programs\Lap004` 成功完成真实安装/卸载验证 | 本轮已用受控 per-user 覆盖验收；后续决定是否提供 per-user 安装模式或在安装说明明确管理员要求 |
+| Q20 | 🟡 | 设置页切换出现延迟异常，待复核 | 100 张图库期间实测：资料库/相册/智能相册/标签/日历/地点/相机切换均 112–177 ms；设置页首次点击后 >3.3 s 才显示，后续一次轮询 >10.9 s 才完成，期间无 JS 异常；其余页面正常 | 纳入 U3/后续 UI 响应复核（隔离环境、记录后台任务状态与 IPC 等待），未确认根因前不改代码 |
 
 ### 13.3 下一步修复计划（按优先级）
 
@@ -1059,10 +1064,72 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 | 编号 | 状态 | 说明 |
 | --- | --- | --- |
-| U2（Q15 release 3×1000 复测 + 强弱杀一致性） | ⏳ 未执行 | 需临时切换 identifier 重建 release 并在隔离 profile 运行，随后恢复原 identifier 再构建；本轮仅完成 U1 代码隔离与门禁，未伪造 release 复测数字；§11.5 仍为修复前基线 |
+| U2（Q15 release 3×1000 复测 + 强弱杀一致性） | 🟡 部分完成 | 最终正式 release 已重建并完成真机 UI `1×1000` 实测（扫描+缩略图 17.93 s、状态结束 43.64 s、1000/1000 shard 一致）与优雅关闭（WM_CLOSE exit 0）；尚未重跑 `3×1000` CLI 套件及正式构建下的强杀/优雅关闭对比；§11.5 三组仍为修复前基线（见 §13.5.3） |
 | U3（Q9 旧碎片迁移/真实 UI 缓存切换） | ⏳ 未执行 | 需手工/隔离 profile 与资源样本，未改 UI，不用单测外推 |
 | U4（Q10/M4 结构拆分） | ⏸ 可选延后 | 未做机械拆分，留待独立重构批次 |
 | U5（Q11/M5 远端 CI） | ⛔ 阻塞 | 需 push 权限与远端 runner，未 push |
 | U6（Q12/M6 audit warning） | 📋 跟踪 | 仍为 `chrono`/`paste`/`proc-macro-error`/`glib` 四条的 0 vulnerabilities / 4 warnings，无新增大版本替换 |
 | Q17（迁移 32 孤儿 shard） | 📋 记录 | 继续沿用 `clean_unused_cache` 路径，未预先改动 |
+
+#### 13.5.3 正式 release、安装包/便携包与真机端到端验收（2026-12-16）
+
+**一、最终正式构建产物（正式 identifier `com.julyx10.lap`，`tauri.conf.json` 已恢复且工作区干净）**
+
+| 产物 | 路径 | 大小 | 构建/生成时间 | SHA-256 |
+| --- | --- | --- | --- | --- |
+| Release 可执行文件 | `src-tauri/target/release/Lap.exe` | 78,039,040 B | 2026-12-16 19:42:28（bundle 补丁后） | `907959C5C368066B2B56A65766053015E96AFD90D888DD9D246FD0188C960400` |
+| Windows MSI 安装包 | `src-tauri/target/release/bundle/msi/LAP Performance Experiment_0.0.4_x64_en-US.msi` | 250,335,232 B（238.74 MiB） | 2026-12-16 19:42:26 | `DADA16B1C3A2E011795C8C330B431D86B1BBFE259B34F3CD8F22681206A97F46` |
+| 便携目录 | `dist/LAP Performance Experiment 0.0.4 (portable)/` | 含 `Lap.exe`、`models/`、`ffmpeg/`、`ort/`、`licenses/`、`README-PORTABLE.txt` | 2026-12-16 19:42:48 | — |
+| 便携 ZIP 包 | `dist/LAP-Performance-Experiment-0.0.4-win-x64-portable.zip` | 250,144,092 B | 2026-12-16 19:43:08 | `F4C750CE676D8120DF6B4442A8C30A3C7E65D82930F04568D1CBFE22E26366D9` |
+
+- **构建过程**：前端 `pnpm build`（vite 8.4.3）852 模块构建成功 1.71 s；`cargo build --release` 19:38:35 完成（7m20s）；`cargo tauri bundle --bundles msi` 生成 MSI；`scripts/test_windows_msi_runtime.ps1` 校验通过（MSI VC++ runtime check verified: 14.40.33810.0）；`scripts/make_portable_windows.ps1` 生成便携目录与 ZIP。ZIP `testzip()` 通过（12 个条目），解压后包含 `Lap.exe`（78,039,040 B）、models 6 个文件、ffmpeg 2 个文件、ort 1 个文件及许可证/README。
+- **Q18（本地打包入口问题）**：直接执行 `cargo tauri build --bundles msi` 时在 `beforeBuildCommand` 阶段报 `canonicalizing the --dir argument: ../src-vite`（系统找不到路径）；本轮按“先在 `src-vite` 手动 `pnpm build` → `cargo build --release` → `cargo tauri bundle --bundles msi`”成功构建，未修改配置；远端 `release.yml` 是否复现留待 U5 验证。
+- **签名状态**：`Lap.exe` Authenticode 为 `NotSigned`（本机无签名证书）；公开分发前需配置代码签名，否则 SmartScreen 可能拦截。
+- **环境准备**：`cargo tauri` 使用 `cargo-tauri 2.12.0`；`pnpm` 使用项目 `.tools\pnpm.CMD` corepack 包装器；前端源码未改。
+
+**二、真机安全边界与操作方式**
+
+- 真实用户 profile `%LOCALAPPDATA%\com.julyx10.lap` 在每次全新 profile 测试前通过同盘重命名备份为 `%LOCALAPPDATA%\com.julyx10.lap.u2-backup`，测试结束后删除测试 profile 并恢复备份；两次恢复均验证 `libraries\default.db` 为 **1,950,478,336 B、mtime 2026-12-15 01:27:21**，备份目录已清除、无残留 Lap 进程。
+- 真机桌面处于锁屏状态，无法用桌面坐标点击；本轮通过 WebView2 远程调试（对实际安装/解压的 `Lap.exe` 运行真实窗口）操作真实 UI DOM、用 Win32 消息操作系统原生“Select a folder”文件夹选择器，并用页面截图与 DOM 文本核验；不是 mock，也不是单测替身。
+- 测试使用的临时照片目录 `%LOCALAPPDATA%\Temp\lap-real-test\photos`（100 张，110,297,925 B）与 `...\lap-real-test-1000\photos`（1000 张，1,049,837,663 B）来自 `samples.json` 的 `run1` 样本；测试结束已删除。
+
+**三、安装、卸载与首次使用（真实 MSI + 全新 profile）**
+
+- **安装**：未提权执行默认 per-machine MSI 失败（`msiexec` 包装返回 1603，日志 `Error 1925: You do not have sufficient privileges to complete this installation for all users`，见 Q19）；改用 `ALLUSERS=2 MSIINSTALLPERUSER=1 INSTALLDIR=%LOCALAPPDATA%\Programs\Lap004` 静默安装成功（exit 0），安装目录包含 `Lap.exe`、`models/`、`ffmpeg/`、`ort/`、`licenses/` 与卸载快捷方式。
+- **首次启动**：全新 profile 下正常显示中文欢迎页（`Lap / 所有文件 / 从新建相册开始 / 新建相册`），无预置图库。
+- **新增 100 张图库**：点击“新建相册” → 常规/排除项/文件夹对话框 → 原生选择器选中临时 `photos` 目录（显示 `100 个文件 (105.19 MB)`）→ 保持“添加后立即扫描”勾选 → 确定。相册创建并自动扫描，最终 `afiles=100`、`athumbs=100`、`thumb_key` 非空 100 且 distinct 100、`thumb_data` 非空 0、shard 合计 100 行/100 个不同 key、`missing_in_shards=[]`、`extra_in_shards=[]`；UI 显示 `100` 项并加载可见缩略图 65/65 张。
+- **重启持久化**：首次运行用 `WM_CLOSE` 优雅关闭（exit code 0，约 0.2 s 退出）；再次启动同一安装版，原相册 `photos` 与 100 条文件/缩略图保留，`last_scan_time=1797421916768` 未变化（未重复扫描），默认恢复上次页面为“相机”，点击“资料库”后正常显示 100 项。
+- **卸载**：`msiexec /x {8E8F009B-8135-418E-A6CD-1F22DA4CD1DE} /qn` 返回 exit 0，`%LOCALAPPDATA%\Programs\Lap004` 已删除、卸载注册项消失。
+
+**四、页面 UI 切换核验**
+
+- 依次点击并等待页面内容出现，全部 8 个页面均正常切换、无捕获到的 JS `error`/`unhandledrejection`：
+  - 资料库 162 ms、相册 177 ms、智能相册 133 ms、标签 119 ms、日历 117 ms、地点 112 ms、相机 118 ms；
+  - 页面内容核验：资料库显示 100 项/主题分类；相册显示 1 个相册 100 项；智能相册/标签/地点显示对应空状态；日历显示 2015 年 1 张、2026 年 99 张；相机显示 1 个镜头 `PHASE ONE`；设置页显示语言/主题/显示/行为等完整设置项。
+  - **Q20**：设置页切换出现延迟异常——首次轮询 >3.3 s 后才打开，后续一次打开轮询 >10.9 s 才完成；未捕获 JS 异常，其他页面均在 112–177 ms；已登记待复核，不在本轮无依据修改。
+- 页面截图已逐项检查（欢迎页、100 张网格、8 页切换联络表、设置页）。
+
+**五、最终正式 release 的 1000 张真机吞吐（UI 计时，隔离全新 profile）**
+
+为量化“扫库和缩略图速度”，用重新安装的同一 MSI 构建和全新 profile，再次通过“新建相册 → 原生选目录 → 添加后立即扫描 → 确定”加入 `run1` 样本 1000 张（1,049,837,663 B，UI 显示 1001.20 MB），从点击“确定”起每 100 ms 查询 `libraries/default.db`：
+
+| 里程碑 | 实测 |
+| --- | --- |
+| 点击“确定”时刻 | 2026-12-16 20:01:19.293（本地时间，UTC 12:01:19.293） |
+| `afiles=1000` 且 `athumbs.thumb_key` 非空=1000 | **17.93 s**（约 55.8 文件/s；17.58 s 时为 984 文件/979 缩略图） |
+| UI“扫描中/正在扫描相册”提示消失、后台收尾 | **43.64 s** |
+| 最终目录库状态 | `afiles=1000`、`athumbs=1000`、key 非空 1000 / distinct 1000、`thumb_data` 非空 0、shard 合计 1000 行/1000 个不同 key、missing/extra 均空 |
+| UI 网格 | 相册显示 `1,000` 项，可见缩略图 65/65 均加载成功 |
+
+- 口径说明：17.93 s 为 UI 点击确认到目录库 1000 条文件与 1000 个缩略图全部落库的墙钟时间（包含目录遍历、目录库写入与缩略图生成）；43.64 s 为 UI 扫描状态结束（含后续后台收尾任务）。该结果来自最终构建的**单组 1000 张真机 UI 实测**，与 §11.5 旧构建三组“启动计时/CLI harness”口径不同，不替换、不外推 §11.5，也不据此给出 15 万张性能保证。
+- 关闭安装版使用 `WM_CLOSE` 优雅退出（exit code 0）；测试后卸载 MSI 并恢复真实 profile。
+
+**六、便携包验证**
+
+- 将 `dist/LAP-Performance-Experiment-0.0.4-win-x64-portable.zip` 解压到临时目录，`testzip()` 通过且 12 个条目完整；直接运行解压后的 `Lap.exe`，成功加载同一测试 profile 的 100 张图库并显示 100 项与缩略图网格；`WM_CLOSE` 优雅关闭 exit code 0。便携目录与 ZIP 保留为交付产物，临时解压运行目录在验收后清理。
+
+**七、本轮新增证据与未完成边界**
+
+- 证据留存（临时目录）：`%LOCALAPPDATA%\Temp\lap-u2\timing_1000.json`、`db_after_first_run.json`、`db_after_1000.json`、`after-scan.png`、`after-1000.png`、`pages-sheet3.png`、`settings-page.png`、`msi-install-1000.log`、`msi-uninstall-final.log` 及 CDP/Win32 验收脚本。
+- **仍未完成（不冒充）**：U2 正式构建的 `3×1000` CLI 复测与强杀/优雅关闭 shard 一致性对比未补跑（本轮仅真机 UI 1×1000 + 优雅关闭）；U3 旧碎片迁移耗时/真实设置页缓存切换仍未做；U4 可选结构拆分未做；U5 远端 CI/发布因未 push 仍阻塞；U6 保持 0 vulnerabilities / 4 warnings；Q18/Q19/Q20 为待处理记录项。
 
