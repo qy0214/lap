@@ -426,4 +426,29 @@ mod tests {
         std::fs::remove_file(image_path).unwrap();
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn csp_allows_original_media_loopback_images() -> Result<(), String> {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .map_err(|error| error.to_string())?;
+        for key in ["csp", "devCsp"] {
+            let csp = config["app"]["security"][key]
+                .as_str()
+                .ok_or_else(|| format!("missing {key}"))?;
+            let img_src = csp
+                .split(';')
+                .map(str::trim)
+                .find(|part| part.starts_with("img-src "))
+                .ok_or_else(|| format!("missing img-src in {key}"))?;
+            if !img_src
+                .split_whitespace()
+                .any(|source| source == "http://127.0.0.1:*")
+            {
+                return Err(format!(
+                    "{key} img-src must allow the original media loopback server"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
