@@ -769,4 +769,4 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 - `cargo test --lib -- --test-threads=1`：**522 passed / 0 failed / 11 ignored**（30.67 s）；`cargo clippy --all-targets -- -D warnings` 0；`count_unwraps.py --check` 166 ≤ 166；`count_casts.py` 21/33/44（危险 cast 98）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；`cargo tree -d` 去重后 329 与基线集合一致（去除根包 `Lap v0.0.4` 自身）。前端未改源码。
 - 复测期间观察到测试隔离依赖：若调试 profile 库升级到含 `afiles_fts` 的 v31，`text_search_matches_creator_copyright_and_software` 的内存 fixture 会因全局 `search_index_available()` 命中外部库而报 `no such table: afiles_fts`；恢复原始 profile（v28，无 FTS 表）后全量通过。该现象非本次改动引入，建议后续让该测试夹具与全局搜索索引缓存解耦（记为 R6 跟踪项）。
-- 环境清理：debug profile 已从备份完整恢复；`E:\lap-m23\real-copy`（1.95 GB）临时副本已删除；`debug-profile-backup` 已清掉库与 shard 等关键文件，剩余空目录与 `app-config.json`（2 KB）因 E 盘 I/O 极慢保留；`photos`、日志与证据文本保留供复核。
+- 环境清理：debug profile 已从备份完整恢复（关键库文件与 shard 原样；随后全量单测按既有行为将 debug profile 的 `app-config.json` 重写为默认配置，不影响真实 profile）；`E:\lap-m23\real-copy`（1.95 GB）临时副本已删除；`debug-profile-backup` 已清掉库与 shard 等关键文件，剩余空测试目录因 E 盘 I/O 极慢保留；`photos`、日志与证据文本保留供复核。
