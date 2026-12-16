@@ -487,6 +487,20 @@ pub async fn run() {
                         return;
                     }
                 }
+                match t_sqlite::AFile::migrate_legacy_thumbnail_fragments() {
+                    Ok(report) if report.files_migrated > 0 || report.failed > 0 => {
+                        crate::t_log::lap_info!(
+                            "Migrated {} legacy thumbnail fragments ({:.1} MB) into sharded store; {} failed",
+                            report.files_migrated,
+                            report.bytes_migrated as f64 / (1024.0 * 1024.0),
+                            report.failed
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        crate::t_log::lap_warn!("Legacy thumbnail migration skipped: {error}");
+                    }
+                }
                 match t_sqlite::AFile::catalog_freelist_bytes() {
                     Ok(free) if free >= t_sqlite::VACUUM_MIN_FREE_BYTES => {
                         crate::t_log::lap_info!(

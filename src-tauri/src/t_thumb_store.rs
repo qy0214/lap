@@ -471,6 +471,145 @@ pub(crate) fn clear_library_under(root: &Path, library_id: &str) -> Result<u64, 
     Ok(before)
 }
 
+/// Result of moving legacy per-file thumbnail fragments into shards.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyFragmentMigration {
+    pub files_migrated: u64,
+    pub bytes_migrated: u64,
+    pub failed: u64,
+}
+
+const LEGACY_EXTENSIONS: [&str; 6] = ["jpg", "png", "gif", "webp", "bmp", "avif"];
+
+/// One-time migration for libraries created before the sharded store: walk
+/// `<root>/<library>/<album>/<prefix>/<key>.<ext>`, copy referenced thumbnails
+/// into shards and delete the old fragment. Files whose key is no longer in the
+/// catalog are left for `clean_unused_cache` instead of being deleted here.
+pub(crate) fn migrate_legacy_fragments(
+    roots: &[PathBuf],
+    tier_for_key: &mut dyn FnMut(&str) -> Option<u32>,
+) -> LegacyFragmentMigration {
+    let mut report = LegacyFragmentMigration::default();
+    for root in roots {
+        let Ok(library_entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for library_entry in library_entries.flatten() {
+            let Ok(kind) = library_entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let library_name = library_entry.file_name();
+            let Some(library_id) = library_name.to_str() else {
+                continue;
+            };
+            if library_id == "thumbstore" {
+                continue;
+            }
+            let library_path = library_entry.path();
+            let Ok(album_entries) = std::fs::read_dir(&library_path) else {
+                continue;
+            };
+            for album_entry in album_entries.flatten() {
+                let Ok(kind) = album_entry.file_type() else {
+                    continue;
+                };
+                if !kind.is_dir()
+                    || album_entry
+                        .file_name()
+                        .to_str()
+                        .is_none_or(|name| name.parse::<i64>().is_err())
+                {
+                    continue;
+                }
+                let album_path = album_entry.path();
+                let Ok(prefix_entries) = std::fs::read_dir(&album_path) else {
+                    continue;
+                };
+                for prefix_entry in prefix_entries.flatten() {
+                    let Ok(kind) = prefix_entry.file_type() else {
+                        continue;
+                    };
+                    if !kind.is_dir() {
+                        continue;
+                    }
+                    let prefix_path = prefix_entry.path();
+                    let Ok(file_entries) = std::fs::read_dir(&prefix_path) else {
+                        continue;
+                    };
+                    for file_entry in file_entries.flatten() {
+                        let Ok(kind) = file_entry.file_type() else {
+                            continue;
+                        };
+                        if !kind.is_file() {
+                            continue;
+                        }
+                        let file_path = file_entry.path();
+                        let extension = file_path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(str::to_ascii_lowercase);
+                        if !extension
+                            .as_deref()
+                            .is_some_and(|ext| LEGACY_EXTENSIONS.contains(&ext))
+                        {
+                            continue;
+                        }
+                        let Some(key) = file_path
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .map(ToOwned::to_owned)
+                        else {
+                            continue;
+                        };
+                        let Some(tier) = tier_for_key(&key) else {
+                            continue;
+                        };
+                        let bytes = match std::fs::read(&file_path) {
+                            Ok(bytes) => bytes,
+                            Err(_) => {
+                                report.failed += 1;
+                                continue;
+                            }
+                        };
+                        match put(library_id, &key, tier, &bytes) {
+                            Ok(()) => {
+                                let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                                match std::fs::remove_file(&file_path) {
+                                    Ok(()) => {
+                                        report.files_migrated += 1;
+                                        report.bytes_migrated += len;
+                                    }
+                                    Err(error) => {
+                                        report.failed += 1;
+                                        crate::t_log::lap_warn!(
+                                            "migrated legacy thumbnail {} but could not remove it: {error}",
+                                            file_path.display()
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                report.failed += 1;
+                                crate::t_log::lap_warn!(
+                                    "failed to migrate legacy thumbnail {}: {error}",
+                                    file_path.display()
+                                );
+                            }
+                        }
+                    }
+                    let _ = std::fs::remove_dir(&prefix_path);
+                }
+                let _ = std::fs::remove_dir(&album_path);
+            }
+            let _ = std::fs::remove_dir(&library_path);
+        }
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +757,29 @@ mod tests {
         assert!(!contains(&library, "multi-a", 512));
         assert!(!contains(&library, "multi-b", 320));
         clear(&library).unwrap();
+    }
+
+    #[test]
+    fn legacy_fragment_migration_moves_referenced_files_and_keeps_orphans() {
+        let library = format!("test-legacy-mig-{}", std::process::id());
+        let temp_root =
+            std::env::temp_dir().join(format!("lap-legacy-cache-{}", uuid::Uuid::new_v4()));
+        let prefix = temp_root.join(&library).join("42").join("ab");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let key = "ab-migrated-key";
+        let orphan = "ab-orphan-key";
+        std::fs::write(prefix.join(format!("{key}.jpg")), b"legacy-bytes").unwrap();
+        std::fs::write(prefix.join(format!("{orphan}.png")), b"orphan-bytes").unwrap();
+        let mut lookup = |candidate: &str| if candidate == key { Some(512) } else { None };
+        let report = migrate_legacy_fragments(std::slice::from_ref(&temp_root), &mut lookup);
+        assert_eq!(report.files_migrated, 1);
+        assert_eq!(report.bytes_migrated, 12);
+        assert_eq!(report.failed, 0);
+        assert_eq!(get(&library, key, 512).as_deref(), Some(&b"legacy-bytes"[..]));
+        assert!(!prefix.join(format!("{key}.jpg")).exists());
+        assert!(prefix.join(format!("{orphan}.png")).exists());
+        clear(&library).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 
     #[test]

@@ -434,7 +434,7 @@ print(cur.execute("SELECT COUNT(*) FROM afiles").fetchone(), cur.execute("SELECT
 
 ---
 
-## 8. 本轮修复执行记录（2026-12-16，P0 + P1 已落地；P2 待确认）
+## 8. 本轮修复执行记录（2026-12-16，P0 + P1 + P2 已落地）
 
 代码提交仅本地、未 push：
 
@@ -471,8 +471,23 @@ scripts/download_ffmpeg_sidecar.ps1 -Arch x64 → 现有两文件 SHA-256 校验
 前端未改 src-vite，上一轮全部门禁结果保持有效
 ```
 
-### 8.4 尚未执行（P2）
+### 8.4 P2（S10 策略 A + S11，与 P1 后同批提交）
 
-- **S10 旧碎片缓存迁移/清理策略**：需要先在产品上二选一（A 启动后台自动迁入 shard 后删除旧文件；B 保留只读并在设置里提供占用展示 + 显式清理按钮），本报告 §5 S10 已给出推荐 A。
-- **S11 拆分 `impl AFile`**（约 5,000 行）：建议单独提交、只做移动不改行为，逐块跑全量 Rust 门禁。
-- 另外本机 `scripts/tests` 需要 bash（Windows 本机无 bash，未在本地运行；CI 的 ubuntu/macos job 会跑）。
+| 步骤 | 对应发现 | 落点 | 结果 |
+|---|---|---|---|
+| S10 | F10 | `t_thumb_store::{migrate_legacy_fragments,LegacyFragmentMigration}`、`t_cache_storage::legacy_cache_roots`、`AFile::migrate_legacy_thumbnail_fragments`、`lib.rs` 启动维护 | 启动后台按当前配置根 + 默认 app cache 根扫描旧布局 `<root>/<library>/<i64 album>/<2字符>/<key>.<ext>`；存在的 `athumbs.thumb_key` 查得 tier 后写入 shard、删除旧碎片，并清理空目录；未引用碎片保留给 `clean_unused_cache`；迁移统计写入 `lap_info`，失败逐文件 `lap_warn`。新增旧碎片迁移用例（引用文件迁入并删除，孤儿文件保留）。 |
+| S11 | F11 结构部分 | `src-tauri/src/t_sqlite/file.rs`（新）+ `t_sqlite.rs` 加 `mod file;` | 将 `impl AFile`（原 `t_sqlite.rs:2121-7241`，5,121 行）整体搬出到 `t_sqlite/file.rs`，只移动不改逻辑；23 个被同模块/兄弟模块调用的辅助方法改为 `pub(super)`。`t_sqlite.rs` 12,302 → 7,184 物理行（-41.6%），Rust 文件 66 → 67、物理总行 70,641 → 71,581（含本轮全部新增/测试）。 |
+
+### 8.5 P2 后门禁复跑
+
+```text
+cargo test --lib -- --test-threads=1 → 506 passed / 0 failed / 11 ignored（29.54 s）
+cargo clippy --all-targets -- -D warnings → 0
+python scripts/count_unwraps.py --check → ok: 166 <= 166
+python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44（98，与基线一致）
+```
+
+### 8.6 备注
+
+- 本机 `scripts/tests` 需要 bash（Windows 本机无 bash，未在本地运行；CI 的 ubuntu/macos job 会跑）。
+- 本轮未改 `src-vite`，前端门禁沿用上轮结果；`cargo audit` 的 quick-xml 0.37.5 两条公告仍待 `little_exif` 上游升级/替换（S7 已阻断 Lap 当前写路径进入 PNG XMP 分支）。

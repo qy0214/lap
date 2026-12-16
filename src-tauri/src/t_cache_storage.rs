@@ -143,6 +143,22 @@ pub(crate) fn root() -> Result<PathBuf, String> {
     }
 }
 
+/// Cache roots that may still contain legacy per-file thumbnail fragments:
+/// the current configured root plus the default app cache root (in case the
+/// user moved the cache location before the sharded store existed).
+pub(crate) fn legacy_cache_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(current) = root() {
+        roots.push(current);
+    }
+    if let Ok(default) = t_config::get_app_cache_dir()
+        && !roots.contains(&default)
+    {
+        roots.push(default);
+    }
+    roots
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheLocation {
