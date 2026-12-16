@@ -8,7 +8,10 @@
       "script": "pnpm build",
       "cwd": "../src-vite"
     },
-    "beforeDevCommand": "pnpm --dir ../src-vite dev",
+    "beforeDevCommand": {
+      "script": "pnpm dev",
+      "cwd": "../src-vite"
+    },
     "devUrl": "http://localhost:3580",
     "frontendDist": "../src-vite/dist"
   },
