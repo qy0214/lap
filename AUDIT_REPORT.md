@@ -1,9 +1,9 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，HEAD `5c9eb89b`，版本号 `0.0.4`）
-审计日期：2026-12-16
-审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在本次审计中重新取证、重新实跑。
-说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。`src-tauri` 本轮未改代码，只改本报告。
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，当前 HEAD `07e3be63`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §10，当前状态以 §10 为准）
+审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
+说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§10 为第九/十轮执行记录与下一步计划。
 
 ---
 
@@ -14,14 +14,14 @@
 **在 `lap-dev`（含本轮所有开发改动的分支）中：新生成的缩略图已经是数据库文件（分片 SQLite），不再是“一图一文件”的碎片图片。** 但有三个必须明确的边界：
 
 1. **新写入路径已切换**：`AThumb::insert` 先写 `t_thumb_store`（32 个分片 SQLite 文件 `thumb-00.db … thumb-1f.db`），写成功后 `athumbs.thumb_data` 存 `NULL`，目录库里只留元数据与 `thumb_key`。原 `write_thumb_cache_bytes`（写 `lap-thumbnail-cache/<lib>/<album>/<xx>/<hash>.jpg|webp|png`）在 `lap-dev` 已不存在。
-2. **旧碎片文件没有被删除/自动迁移**：`lap-dev` 仍保留对旧目录文件的**只读兼容**（`read_thumb_cache_bytes` / `hydrate_output_bytes_for_library`）；启动迁移 `migrate_thumbs_to_store` 只搬 `athumbs.thumb_data` 里的内联 BLOB，不处理旧磁盘碎片文件。也就是说：**新图不再产生碎片，历史碎片仍会留在旧缓存目录里**，需要单独清理/迁移策略。
+2. **旧碎片文件已纳入启动迁移，但仅限被 `athumbs.thumb_key` 引用的文件**：`lap-dev` 仍保留对旧目录文件的**只读兼容**（`read_thumb_cache_bytes` / `hydrate_output_bytes_for_library`）；S10/N1 后启动维护先搬 `athumbs.thumb_data` 的内联 BLOB，再由 `migrate_legacy_thumbnail_fragments` 把被引用的旧碎片写入 shard 后删除（批量加载 `thumb_key→tier`、每 2,000 个进度日志、单文件持 `access()` 读锁），未被引用的孤儿仍留在旧目录，交给 `clean_unused_cache`。
 3. **当前机器上的工作目录 `lap-main` 不是这套实现**：`lap-main`（v0.4.1 快照，无 `.git`、无 `t_thumb_store.rs`）仍在 `t_sqlite.rs:8420-8457` 通过 `write_thumb_cache_bytes` 写每张一个 `.jpg/.webp/.png` 文件。因此“软件”若指 `lap-dev` 构建物，结论为**是**；若指 `lap-main` 快照，结论为**否**。本报告的审计与后续修复对象是 `lap-dev`。
 
-### 0.2 审计总评
+### 0.2 审计总评（更新至 HEAD `07e3be63`）
 
-门禁全绿：clippy 0、Rust 单测 495 通过 / 0 失败 / 11 ignored（36.10 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、前端三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、前端 build 通过、`pnpm audit --prod` 0、重复 crate 333 = 基线。
+当前门禁：clippy 0、Rust 单测 **511 passed / 0 failed / 11 ignored**（31.58 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**、重复 crate **329** = 基线；前端本轮未改源码，沿用上轮门禁（三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 
-但本次独立走查发现 **缩略图切库收尾不完整**，有 3 个高优先级问题（其中 2 个会直接造成重扫时全量重生成缩略图/目录库 2 GB 级空间无法回收），加上缓存位置迁移/库清理遗漏、并发保护缺失、测试缺口、依赖与 CI 一致性问题。**建议先做第 5 节 P0（S1–S5）再谈下一轮功能或发布。**
+第八轮发现的缩略图切库问题（F1–F5、F10）已由 P0/P1/P2 修复关闭；第十轮 N3 移除了 `little_exif`，消除了 `quick-xml 0.37.5` 的 2 条高危公告（F7/R1）。当前仍未关闭的主要是：CI/发布远端未实跑（F8/R3/N4）、运行期日志迁移未收尾（F9）、结构与测试债（F11/N5 延后）、`t_image` 新 EXIF 写入路径的边界测试补强（Q1/Q2）、以及真实 UI/大库性能复测（R5/N0 剩余项）。**下一步计划见 §10.3（第十一轮 M0–M5）。**
 
 ---
 
@@ -29,9 +29,9 @@
 
 | 项目 | `lap-dev`（审计对象） | `lap-main`（当前工作目录快照） |
 |---|---|---|
-| git | 有（`5c9eb89b`，main） | 无 `.git` |
+| git | 有（第八轮基线 `5c9eb89b`；当前 HEAD `07e3be63`，main） | 无 `.git` |
 | 版本 | `0.0.4` | `0.4.1` |
-| Rust 文件 / 行数 | 66 / 70,641 | 50 / 59,617（本次仅抽查缩略图相关） |
+| Rust 文件 / 行数 | 67 / 72,290（当前 HEAD，N3 后） | 50 / 59,617（本次仅抽查缩略图相关） |
 | 缩略图实现 | `t_thumb_store.rs` 分片 SQLite；旧碎片只读兼容 | 每张一个图片文件（`write_thumb_cache_bytes`） |
 | memory/进度/审计 | `PROJECT_STATUS.md`、旧 `AUDIT_REPORT.md`（本轮不作为证据） | `AUDIT_REPORT_3.md`、`PERF_IMPROVEMENT_PLAN.md`（同样不作为证据） |
 
@@ -41,7 +41,7 @@
 
 ## 2. 缩略图存储专项确认
 
-### 2.1 写入链（代码证据）
+### 2.1 写入链（代码证据，第八轮快照；后续修复见 §8–§10）
 
 - `src-tauri/src/t_thumb_store.rs`
   - 路径：`store_root()`（L41-50）= `t_cache_storage::root()/thumbstore`，自定义缓存目录不可用时回落 `t_config::get_app_cache_dir()/thumbstore`；`library_dir()`（L57-65）= `<root>/<library_id>`；
@@ -516,7 +516,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | F8 CI/发布一致性 | 🟡 本地已改 | pnpm 统一 corepack、ffmpeg SHA-256、fuzz 缓存；远端首跑待验证，见 R3/N4 |
 | F9 可观测性 | 🟡 关键路径已接入 | 启动维护/thumbstore/库缓存清理进 `t_log`；全仓其余 `eprintln` 未批量迁移 |
 | F10 旧碎片缓存无迁移 | ✅ 关闭 | S10 策略 A（启动后台迁入 shard 后删除，孤儿保留），`7af798a8` |
-| F11 结构与测试债 | 🟡 部分关闭 | `impl AFile` 搬出到 `t_sqlite/file.rs`（5,124 行），`t_sqlite.rs` 7,184 行；测试 506；进一步拆分/覆盖见 N5 |
+| F11 结构与测试债 | 🟡 部分关闭 | `impl AFile` 搬出到 `t_sqlite/file.rs`（5,130 行），`t_sqlite.rs` 7,223 行；测试 511；进一步拆分/覆盖见 §10.3 M4 |
 | F12 其它低优先级 | 🟡 跟踪 | `glib 0.18.5`（Linux 目标）、`chrono/paste/proc-macro-error` unmaintained，仅记录 |
 
 当前基线（N3 后）：Rust 67 文件 / 72,290 物理行；Rust 单测 **511 passed / 0 failed / 11 ignored**；clippy 0；生产 unwrap 166；危险 cast 98（21/33/44）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复 crate 329 与基线一致；前端门禁沿用上轮（三套 typecheck 0、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit` 0）。
@@ -620,3 +620,108 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | 测试 | 新增 `t_image::edit_metadata_tests::{fallback_capture_settings_read_malformed_tolerant_tiff, metadata_copy_round_trips_through_jpeg_and_webp}`：锁定捕获参数解析（含截断 TIFF 不 panic）、JPEG→JPEG 复制、重复复制替换而非叠加 APP1、JPEG→WebP 复制且像素可正常解码、WebP→JPEG 源读取、Orientation 不复制；移除旧的 `little_exif_destination_tests`。 |
 | 同步项 | `.github/workflows/dependency-watch.yml`：`KNOWN_ADVISORIES` 由两条 quick-xml 公告改为 `[]`，注释与 issue 文案同步；`scripts/cargo_tree_duplicates.baseline.txt`：333 → 329（移除 brotli 8.0.4、little_exif 0.6.23、quick-xml 0.37.5/0.42.0 重复项，与 `cargo tree -d` 实测一致）；`THIRD_PARTY_NOTICES.txt`：移除 little_exif 直接依赖条目并更新 quick-xml 版本。 |
 | 门禁 | `cargo test --lib -- --test-threads=1`：**511 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings`：0；`count_unwraps.py --check`：166 ≤ 166；`count_casts.py`：**21/33/44（危险 cast 98）** 与基线一致；`cargo audit --no-fetch`：0 vulnerabilities；前端未改源码，沿用上轮门禁。 |
+
+---
+
+## 10. 第十轮后状态与下一步修复计划（第十一轮，2026-12-16）
+
+### 10.1 当前状态总表（截至 HEAD `07e3be63`）
+
+| 项 | 状态 | 当前说明 / 残余 |
+|---|---|---|
+| F1 重扫重生成缩略图 | ✅ 关闭 | S1 `contains` + `cache_file_present`；N0 补 `needs_refresh=false`/批量删除回归单测 |
+| F2 目录库空闲页不回收 | ✅ 关闭 | S2 freelist 阈值 + `vacuum_catalog` + `t_log`；N0 备份库实测 1.95 GB → 35.8 MiB、freelist 466,818 → 0（手动验证，自动触发路径仅有单测） |
+| F3 缓存迁移/删库漏 thumbstore + 并发锁 | ✅ 关闭 | S3 迁移/恢复/计数/清理 + `access` 锁 + 关闭池；N6 补目标内容判定与取消回滚用例 |
+| F4 批量删除留 shard 行 | ✅ 关闭 | S5 + `remove_many`；N6 补 `delete_unseen_in_album_removes_shard_rows` |
+| F5 shard `auto_vacuum`/LRU | ✅ 关闭 | S4 pragma 顺序、旧 shard 转换、WAL/SHM 计入 |
+| F6 静默回写/根漂移/WAL 统计 | ✅ 关闭（残余已收口） | `store_root` 不回落、`insert` 失败返回错误、`used_bytes` 含 WAL；N1 处理 root 不可用跳过、过期注释、批量查询、进度日志、单文件读锁 |
+| F7 quick-xml 0.37.5 公告 | ✅ 关闭 | N3（`07e3be63`）移除 `little_exif`；kamadak-exif + 项目内 JPEG/WebP EXIF 写入；audit 0 vulnerabilities |
+| F8 CI/发布一致性 | 🟡 本地已改 | pnpm corepack、ffmpeg SHA-256、fuzz 缓存、`KNOWN_ADVISORIES=[]`；远端 workflow 首跑仍待验证（M5） |
+| F9 可观测性 | 🟡 部分关闭 | 启动维护/thumbstore/库缓存清理已进 `t_log`；`eprintln!/println!` 仍多，见 M3 |
+| F10 旧碎片缓存无迁移 | ✅ 关闭 | S10 策略 A + N1 加固（root 检查、批量 tier、进度日志、读锁、空目录清理）；孤儿保留给 `clean_unused_cache` |
+| F11 结构与测试债 | 🟡 部分关闭 | 测试 511；最大文件 `t_sqlite.rs` 7,223、`t_utils.rs` 6,541、`t_cmds.rs` 6,263、`t_sqlite/file.rs` 5,130；第二段拆分延后（M4） |
+| F12 其它低优先级 | 🟡 跟踪 | 审计剩余 4 条 warning：chrono（直接依赖）、paste（rav1e/tokenizers 传递）、proc-macro-error、glib 0.18.5（Linux 目标）；见 M6 |
+| R2 S10/S6 边界 | ✅ 主要关闭 | N1 已完成；残余：大目录迁移耗时/持锁未实测、启动维护跳过路径缺单测（M2） |
+| R3 CI 远端未实跑 | ⛔ 阻塞 | 需可推送/有权限环境，见 M5 |
+| R4 shard 损坏自愈 | ✅ 关闭 | N2 `with_shard_result`/重建 + 损坏恢复用例 |
+| R5 真实性能/库复测 | 🟡 部分 | 备份库 VACUUM 与单测已做；真实 UI shard 增长、二次扫描日志、15 万张吞吐、真实目录切换缓存位置未测（M2） |
+| R6 结构收敛/测试 | 🟡 部分 | N6 补齐迁移取消/内容判定/删除链测试；拆分与更大覆盖见 M4/M1 |
+| R7 空目录残留 | ✅ 关闭 | N1 `clear` 末尾 `remove_dir` |
+| N4/N5 | ⛔/⏭ | N4 阻塞（M5）；N5 延后（M4，可选） |
+
+当前门禁：Rust **511 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；cast 21/33/44（98）；audit 0 vulnerabilities / 4 warnings；重复依赖 329 与基线一致；前端沿用上轮（typecheck 0×3、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
+
+### 10.2 第十轮后新增/剩余风险
+
+- **Q1 🟠 编辑输出元数据可能静默丢失（N3 替换引入的边界）**：`encode_editable_exif` 只用 `Reader::new().read_from_container`（失败再 `read_raw`）；对 kamadak 容器解析拒绝但字节中仍有 EXIF 的 JPEG（正是 `read_capture_settings_fallback` 要覆盖的旧相机 JPEG），会返回 `Ok(None)`，编辑保存仍成功但输出没有元数据。`little_exif` 之前能读这类文件，需要补 permissive 回退并锁定测试。
+- **Q2 🟠 新 EXIF 读写实现测试覆盖面仍窄**：现有 2 个测试只覆盖小端、简单 JPEG/WebP、少量标签；未覆盖大端 TIFF、多 Exif APP1 段、首个 Exif 段损坏后的次段、>64KB EXIF 三遍裁剪（MakerNote/UserComment 降级）、带 VP8X/XMP/ICCP/alpha/已有 EXIF 的 WebP、JPEG APP0/其它 APP 段保留、RGBA WebP alpha flag。
+- **Q3 🟡 N1/N0 测试与实测缺口**：`root()` 不可用时启动维护“跳过并只记一条日志”、无旧目录快速返回缺单测；十万级旧碎片的迁移耗时与 `FILE_REFRESH_LIBRARY_LOCK` 占用未实测；真实 UI 二次扫描 `tasks_scheduled=0` 与 15 万张库吞吐未记录。
+- **Q4 🟡 F9 日志面**：后台维护入口之外仍有大量 `eprintln!`/`println!`，`t_image` 元数据复制失败也只走 stderr；需要按“后台无界面路径优先”收敛，不做全仓机械替换。
+- **Q5 🟠 F8/R3 CI 远端未验证**：`KNOWN_ADVISORIES=[]`、329 条重复基线在 ubuntu-latest 上是否与 Windows 生成结果一致、`fuzz-nightly`/`pr-build`/`release` 首跑、arm64 ffmpeg 哈希未固定，均需推送后验证。
+- **Q6 🟡 结构/测试债**：`t_sqlite/file.rs` 5,130 行仍是单文件；`t_sqlite.rs` 7,223、`t_utils.rs` 6,541、`t_cmds.rs` 6,263、`t_image.rs` 2,811；后续可随 M1 测试/回退代码增多再评估拆分。
+- **Q7 🟡 审计 warning 跟踪**：`chrono`（直接依赖 unmaintained）、`paste`（`rav1e`/`tokenizers` 传递，替换成本高）、`proc-macro-error`、`glib 0.18.5`（Linux 目标）；没有漏洞公告，但需在依赖巡检中跟踪，不要当作已修。
+
+### 10.3 下一步修复与优化详细步骤（第十一轮）
+
+> 约定同前：只改 `C:\Users\Admin\Desktop\lap-dev`；本地 commit、不 push；保持 clippy 0、unwrap 166、cast 98（21/33/44）；不引入 AB 开关/双写路径；不伪造未实测的性能结论。
+
+#### M1 元数据读写回退与边界测试（先做，Q1/Q2）
+
+1. **`src-tauri/src/t_image.rs` — permissive 源读取**
+   - `encode_editable_exif`：当 JPEG/WEBP/PNG 源 `read_from_container` 失败时，JPEG 再走现有 permissive 链（`read_exif_from_bytes_permissive` / `read_exif_raw_with_recovery`；可复用 `read_exif_permissive` 的 APP1 扫描思路），成功则进入同一三遍编码；仍失败但文件可读时区分“无 EXIF（保持 `Ok(None)`）”与“解析失败（写一次 `lap_warn`/错误通道）”，不要静默吞掉损坏源。
+   - `read_jpeg_exif_tiff`：128 KB 兜底扫描改为遍历所有 `Exif\0\0` 候选（首个 TIFF 头非法时继续找下一个），避免首段损坏导致漏读；保持所有越界/循环保护。
+2. **`edit_metadata_tests` 补强（不依赖真实设备）**
+   - `fallback_capture_settings`：大端 TIFF（`MM\0*`）、多 Exif APP1 段（首段截断/非法、次段有效）、ExifIFD 指针回环、SHORT/LONG 两种 ISO 存储。
+   - JPEG 输出写入：已有 APP0/APP2/XMP 段保留；重复调用不叠加 Exif APP1；源带 Orientation/ImageWidth 不复制；损坏 EXIF 源经 permissive 回退仍保留 Make/Model。
+   - WebP 输出写入：RGBA（alpha flag 保留）简单 WebP 转 VP8X；已有 VP8X + XMP/ICCP chunk 的 WebP 只替换 EXIF 且其它 chunk 原样保留；已有 EXIF chunk 替换；带 `VP8X` 的输入不重复插入 VP8X；解码校验像素尺寸不变。
+   - 大 EXIF：构造超过 64 KB 的 UserComment/MakerNote 字段，验证 Pass 2/Pass 3 裁剪后仍能读回 Make/Model/DateTimeOriginal/曝光/GPS 关键字段且 APP1 长度合法。
+3. **验收**
+   - `cargo test --lib -- --test-threads=1` 全绿且新增用例通过；
+   - `cargo clippy --all-targets -- -D warnings` 0；`count_unwraps.py --check` 166≤166；`count_casts.py` 21/33/44。
+
+#### M2 N1/N0 边界测试与真实环境复测（Q3/R2/R5）
+
+1. **启动维护测试**：把 `lib.rs` 启动维护的“缓存根可用性判断 + 跳过两项缩略图迁移 + VACUUM 检查继续”抽成可单测的小函数/注入参数（不做运行时开关），新增用例：`root()` 返回 Err 时两项缩略图迁移均不调用、只写一条日志、VACUUM 检查仍执行；无旧碎片目录时 `migrate_legacy_fragments` 快速返回且无写入。
+2. **旧碎片迁移**：补多 tier、多文件、重复旧文件/孤儿的批量映射与删除断言（可复用现有 `legacy_fragment_migration_moves_referenced_files_and_keeps_orphans` 测试夹具），确认 `attempted` 计数与文件删除一致；若引入逐文件读锁，补并发读锁测试（迁移与 `clear`/位置迁移不交叉破坏）。
+3. **真实环境（维护者本地，使用副本/临时 profile，不动真实库）**：
+   - 复制 `default.db` + `-wal` 到临时目录/临时库配置，记录启动维护自动判断 freelist 并触发 VACUUM 的日志与前后 `page_count/freelist_count`；
+   - 临时目录放 ≥10 张测试图（jpg/raw/webp），同目录扫描两次，记录第一次/第二次 `tasks_scheduled` 与 shard 文件 mtime/大小，验收第二次 `tasks_scheduled=0`；
+   - 真实缓存位置切换：构造含旧碎片 + `thumbstore` 的源根，切换后新根 shard 存在、旧根清理、旧碎片已迁入 shard 或按策略保留；
+   - 若条件允许，在 15 万张库副本上记录一次导入/二次扫描耗时与内存（无实测数据不写提升结论）。
+4. **验收**：新增测试通过；门禁不退化；第 3 项把实测数字/日志摘要补入本报告 §10.4。
+
+#### M3 可观测性收尾（F9/Q4）
+
+1. 盘点 `lib.rs`、`t_sqlite/file.rs` 维护/删除函数、`t_thumb_store.rs`、`t_cache_storage.rs`、`t_image.rs` 元数据复制路径中的 `eprintln!`；仅将后台无界面失败路径迁入 `t_log::lap_warn!/lap_info!`，批量逐条告警要合并/限流，避免日志风暴。
+2. 保留 CLI/测试/开发调试输出不动；不顺手改 UI 文案。
+3. 验收：目标函数内无 `eprintln!`；全量 Rust 门禁绿；`t_log` 相关行为有至少一个单测/手动日志摘录。
+
+#### M4 结构拆分第二段（N5/F11/Q6，可选、低风险机械移动）
+
+1. 沿用 S11 方式拆分 `t_sqlite/file.rs`（5,130 行）为 `file/{meta,move,search,maintenance}.rs` 等，父模块保留 `pub(super)`/`pub(crate)`；每拆一个文件跑全量 Rust 门禁。
+2. 随后评估 `t_utils.rs`（6,541）/`t_cmds.rs`（6,263）/`t_image.rs`（2,811）是否继续拆；只移动不改逻辑，不与 M1/M3 行为修改混做。
+3. 验收：测试数不下降；clippy 0；unwrap/cast 不升；报告更新最大文件行数。
+
+#### M5 CI/发布远端验证（N4/F8/R3，需推送/权限环境，阻塞）
+
+1. 维护者推送后依次 `workflow_dispatch`：`dependency-watch.yml`（确认 `KNOWN_ADVISORIES=[]` 下 0 漏洞时正常结束、无已知/未知分栏异常）、`pr-build.yml`、`fuzz-nightly.yml`；发布前用 `release.yml` 做 draft/预演（corepack pnpm 12.29.0 + frozen lockfile + ffmpeg SHA-256 校验 + MSI/绿色包）。
+2. 特别核对 ubuntu-latest 上 `cargo tree -d` 输出的重复集合与 `scripts/cargo_tree_duplicates.baseline.txt`（329 条，本机 Windows 生成）是否一致；若有 Linux 目标特有重复项，按 CI 实际输出更新基线并在报告中记录。
+3. 在 CI（ubuntu/macos，有 bash）跑 `scripts/tests`；记录首跑结果，失败项修复后回填本报告。
+4. 验收：各 workflow 绿色或问题有记录并修复；`dependency-watch` 在 audit 0 漏洞时不再报 drift。
+
+#### M6 审计 warning 跟踪（Q7，可选）
+
+1. 评估 `chrono`（直接依赖 unmaintained）是否有维护中的替代/升级路径；`paste`（`rav1e`/`tokenizers` 传递）、`proc-macro-error`、`glib 0.18.5` 记录为上游跟踪项，不为此引入大版本替换或新依赖。
+2. 验收：不改变现有功能；决策记录到本报告；`cargo audit --no-fetch` 仍为 0 vulnerabilities。
+
+### 10.4 本计划验收命令与优先级
+
+- **优先级**：M1（上一轮替换后的正确性回退风险）→ M2（N1/N0 剩余测试与真实复测）→ M3（日志收尾）→ M4（可选结构拆分）→ M5（需推送，阻塞）→ M6（可选跟踪）。
+- **每次改动后必跑**：
+  - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（当前基线 511 passed / 0 failed / 11 ignored，只增不减）；
+  - `cargo clippy --all-targets -- -D warnings`（0）；
+  - `python ..\scripts\count_unwraps.py --check`（166 ≤ 166）；
+  - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
+  - `cargo audit --no-fetch`（vulnerabilities=0）；`cargo tree -d --prefix none --format "{p}" --color never`（与 329 条基线一致）；
+  - 涉及前端时补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`。
+- **明确不做**：不新增功能/改 UI；不做 AB 开关式双路径；不重写 FTS/搜索/向量检索/`athumbs` IPC；不把未实跑的 CI 或未实测的性能写成已完成；不在没有备份/临时 profile 的情况下改动用户真实目录库。
