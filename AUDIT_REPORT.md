@@ -1,7 +1,7 @@
 # LAP Performance Experiment — 审计总报告（四轮合并 + 全项目复核）
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `cf094c47`（第六轮计划执行轮）
-最后更新：2026-12-16（第六轮 `96112d85`→`cf094c47` 做完 §10 阶段 A/B/C；此前第五轮 `6e674be4`→`0aa249b4`；修复轮 `7472030d`→`030efa20`；记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`，分支 `main`，HEAD `98882040`（阶段 D 代码完成后；T13 仅测量）
+最后更新：2026-12-16（第六轮 `96112d85`→`cf094c47` 做完 §10 阶段 A/B/C，随后 `8de64318`→`98882040` 完成阶段 D 的 T10–T13 并记录于本轮文档提交；T9 阻塞；此前第五轮 `6e674be4`→`0aa249b4`；修复轮 `7472030d`→`030efa20`；记录轮 `ff3be38d`；合并轮 `ca5ec8cf`）
 合并来源：`AUDIT_REPORT.md`（第一轮，`de97694d`）、`AUDIT_REPORT_2.md`（第二轮，`9b4fbe40`）、`AUDIT_REPORT_3.md`（第三轮，`eec8c939`）、`AUDIT_REPORT_4.md`（第四轮 + 收尾轮，`fad425b6`→`521dd24b`）
 合并后：分轮报告已删除，原文可从 git 恢复（`git show 521dd24b:AUDIT_REPORT_4.md` 等）。`521dd24b` 之后的修复轮（`ca5ec8cf` 合并报告、`52076c55`+`e5e35288` 让 CI 真阻断并接线 47 个测试文件、`16f8bba2`→`ff3be38d` 和解最后 13 个测试文件、`7472030d`→`030efa20` 做掉 N4–N12）已全部回填进本报告。
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 1. 基线快照（2026-12-16，第五轮计划执行后 HEAD `0aa249b4`）
+## 1. 基线快照（2026-12-16，阶段 A/B/C 完成后 HEAD `cf094c47`；阶段 D 见 §10）
 
 > `521dd24b..ff3be38d` 只改前端、CI 与文档（无 `.rs` 改动），因此 Rust 侧指标沿用 `521dd24b` 的实测；前端四套门禁（typecheck / component / test:all / test:locales）在 `ff3be38d` 上重跑。修复轮（`7472030d`→`030efa20`）动了 `.rs`（`t_utils::authorize_directory_scope`）、`tauri.conf.json`、capabilities、CI 与依赖，因此 Rust 三套门禁与前端五套在该 HEAD 上重跑，结果见下表与下方命令块。
 >
@@ -26,7 +26,9 @@
 
 > 第五轮计划的两阶段随后执行到 `0aa249b4`（阶段 1：运行期日志 + 4 处静默失败上报 + 22 处危险 cast 收敛；阶段 2 的 T5/T16：前端类型门禁三套归零）。这批提交只动前端、CI 与文档，**没有 `.rs` 改动**，所以下表 Rust 行仍沿用 `7ede9a4c` 的实测值；前端门禁则在该 HEAD 重跑，见下面的命令块。
 >
-> 第六轮（§10）随后把阶段 A/B/C 全部做完到 `cf094c47`：T2 启动期 pending 计数 + 告警去重、T3 迁移 31 的 FTS 重建改分块、T17 切片测试助手、T7 组件用例 3→6 文件、T6 truncation 121→78、T8 `impl Person`/`Face` 搬出 `t_sqlite.rs`（新增 `t_sqlite/person.rs` 829 行）、T15 `Home` chunk 480.56→42.42 KB。下表与命令块已在该 HEAD 重跑；Rust 侧测试 493→**495**（T2/T3 各 1 条新用例）。**阶段 D（T9–T13）按计划仍未开始。**
+> 第六轮（§10）随后把阶段 A/B/C 全部做完到 `cf094c47`：T2 启动期 pending 计数 + 告警去重、T3 迁移 31 的 FTS 重建改分块、T17 切片测试助手、T7 组件用例 3→6 文件、T6 truncation 121→78、T8 `impl Person`/`Face` 搬出 `t_sqlite.rs`（新增 `t_sqlite/person.rs` 829 行）、T15 `Home` chunk 480.56→42.42 KB。下表与命令块已在该 HEAD 重跑；Rust 侧测试 493→**495**（T2/T3 各 1 条新用例）。
+>
+> 阶段 D 随后完成 **T10–T13**（`8de64318` T11、`7f7c9dca` T10、`98882040` T12，T13 见 §10 实测）：T11 把 pedantic 从 4,843 降到 **3,052**（原始口径；去重 2,428→1,508）；T10 用 `playwright-core` + 系统 Edge 跑通了 `tagFilter.browser.test.mjs` 并加了独立 CI job；T12 加了每周依赖漂移 workflow 与 `cargo tree -d` 基线（333 条）；T13 做了 `opt-level` 体积对比。**T9（cargo-fuzz）仍阻塞**，原因见 §10。阶段 D 不新增 Rust 单测，`cargo test` 仍是 495。
 
 > 口径说明：下表 LOC 自本轮起按 `src-tauri/src/**/*.rs` 的物理行（含空行）统计，与早前口径不同，该行不做纵向比较。
 
@@ -35,7 +37,7 @@
 | Rust 源文件 / 行数 | 57 / 61,801 | 58 / 62,160 | 61 / 67,412 | 61 / 63,026 | **64 / 70,725**（含新模块 `t_sqlite/person.rs` 829 行；口径见上） |
 | 全量测试 | 458 通过 / 3 失败 | 467 / 0 | 470 / 0 | 472 / 0 | **495 / 0 / 11 ignored**（30.33 s） |
 | clippy（默认 lint） | 324 | 140 | 150 | 0 | **0**（`-D warnings`） |
-| clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **4,843**（`--all-targets` JSON 口径）/ 2,428（按 code+文件+行+消息去重，去掉 bin/test 双份） |
+| clippy pedantic+nursery | 未测 | 未测 | 未测 | 5,047 | **3,052**（`--all-targets` JSON 口径）/ **1,508**（按 code+文件+行+消息去重，去掉 bin/test 双份）——T11 后：`uninlined_format_args` 1,345→0，`map_unwrap_or`/`redundant_closure_for_method_calls` 也清零 |
 | cast 三类（trunc+sign+wrap） | 未测 | 未测 | 未测 | 731 | **208**（78+58+72，CI 数量锁去重口径），truncation 121→**78**、sign/wrap 不动；含 bin/test 双份的全量数本轮未逐条重数 |
 | 生产 `unwrap/expect/panic!` | 未测 | 未测 | 177 | 166 | **166 ≤ 166**（门禁绿） |
 | RustSec | 未测 | 未测 | 44 项 | 2 项 | **2 项**（同一公告源） |
@@ -45,9 +47,9 @@
 | `unsafe` | 81 | 84 | 84 | 66 | **63**（`unsafe {` / `unsafe fn`） |
 | TODO / FIXME / HACK | 0 | 0 | 0 | 0 | **0** |
 | 前端 XSS 面（v-html/innerHTML/eval） | 0 | 0 | 0 | 0 | **0 / 0 / 0** |
-| release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（上轮实测，本轮未重打包） |
+| release 二进制 | 53.4 MB | 74.1 MB | — | 75.68 MiB | **79,356,928 B**（现行 `opt-level="z"`；T13 测得 `"s"` 为 85,061,120 B，+7.2%，不切换，§10） |
 | 前端组件测试 | 无 | 无 | 无 | 3 文件 / 8 用例 | **6 文件 / 19 用例全绿**（新增 `backupDialog`、`restoreDialog`、`fileDeleteDialog`，每个都锁「破坏性操作前必须确认」） |
-| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **62 / 66 文件**（`test:all` 61 文件 / 559 用例 + `test:locales` 1 文件 / 2 用例 + `test:component` 6 文件 / 19 用例，全绿；仅 `tagFilter.browser` 需 Playwright 宿主）。本轮新增 `sliceSource` 助手与用例，已同步接入 `test:all` |
+| 前端 node --test 接线 | 19 / 60 文件 | 19 / 60 | 19 / 60 | 19 / 60 | **69 / 69 文件全覆盖**（`test:all` 61 文件 / 559 用例 + `test:locales` 1 文件 / 2 用例 + `test:browser` 1 文件 / 1 用例（playwright-core + 系统 Edge，T10）+ `test:component` 6 文件 / 19 用例，全绿；顶层 `*.test.*` 63 个 + 组件用例 6 个）。本轮新增 `sliceSource` 助手与用例，已同步接入 `test:all` |
 | CI 是否阻断 | 否 | 否 | 否 | 否（作业级 `continue-on-error`） | **是**（作业级开关已删除） |
 | 前端类型门禁 | 无 | 无 | 无 | 有（覆盖 44 个 .ts） | **三套全绿**：`tsc`（`.ts` 5,921 行）/ `checkJs`（`.js` 3,996 行）/ `vue-tsc`（87 个 SFC 的 `<script>` 31,970 行），合计 41,887 行 = 前端 68%，见 R6 |
 | 前端类型棘轮基线 | — | — | — | — | **`.js` 0**（696→488→12→9→0）、**`.vue` 0**（278→0），两个 `TYPE_ERRORS_*_BASELINE.txt` 只降不升 |
@@ -61,8 +63,10 @@ cargo clippy --all-targets -- -D warnings                    → 0 警告
 cargo test --bin Lap -- --test-threads=1                     → 495 passed / 0 failed / 11 ignored (30.33s)
 python scripts/count_unwraps.py --check                      → ok: 166 <= 166
 python scripts/count_casts.py <pedantic.json>                 → trunc 78 / sign 58 / wrap 72（全部 ≤ 基线）
-cargo audit                                                  → 2 vulnerabilities (quick-xml 0.37.5) + 4 allowed warnings
-cargo tree -d                                                → 136 个顶层 crate-version 条目（56 个重复包名）
+cargo clippy --all-targets -- -W clippy::pedantic -W clippy::nursery → 3,052 条原始 / 1,508 条去重（T11 后；原 4,843 / 2,428）
+cargo audit                                                  → 本机不可用（advisory-db 拉取失败）；改由 .github/workflows/dependency-watch.yml 每周跑
+cargo tree -d --prefix none --format "{p}"                    → 333 条去重基线（scripts/cargo_tree_duplicates.baseline.txt）
+pnpm run test:browser                                         → 1 passed（tagFilter Escape 顺序，playwright-core 1.66.0 + 系统 Edge headless）
 pnpm install --frozen-lockfile                               → 通过（corepack → pnpm 12.29.0）
 pnpm run typecheck                                           → 0 错误
 pnpm run typecheck:js                                        → 0 错误（基线 0，696→0）
@@ -214,6 +218,7 @@ pnpm audit --prod                                            → No known vulner
 | **第五轮** | `8a3d24a1` | 换轴：只看运行时行为 —— 并发写入（4 个连接工厂）、迁移原子性、静默失败、破坏性守卫覆盖面；并主动否证 3 个假设 | 阻断项 0、高危 0；新增 4 项低危 | **V1–V4（见 §1c）** |
 | **第五轮计划执行** | `6e674be4` → `0aa249b4` | 按 §9 落地：阶段 1（轮转日志、4 处静默失败上报、`console.log` 清零）与阶段 2 的 T5/T16（`.js` + `.vue` 类型门禁，696→0 / 278→0） | 阻断项 0；门禁由「五套」扩到「七套」，且全部归零 | 无新增风险；顺带修掉 4 处上游死引用（R6 附注） |
 | **第六轮计划执行** | `96112d85` → `cf094c47` | 按 §10 落地阶段 A/B/C：T2 启动期 pending 计数 + 告警去重、T3 FTS 重建分块、T17 切片测试助手、T7 三个破坏性弹窗用例、T6 truncation 121→78、T8 `Person`/`Face` 搬出（781+35 行）、T15 `Home` chunk 480.56→42.42 KB | 阻断项 0；Rust 测试 493→495，前端 `test:all` 555→559、组件用例 8→19 | 新增 1 个 Rust 模块（`t_sqlite/person.rs`）；`CAST_BASELINE` 与 4 个文档同步下调 |
+| **第六轮阶段 D** | `8de64318` → `98882040`（+T13） | T11 pedantic 机械修（4,843→3,052 原始 / 2,428→1,508 去重）、T10 `test:browser`（playwright-core + Edge）+ 独立 CI job、T12 周依赖漂移 workflow + 333 条 tree 基线、T13 release 体积实验（只测量） | 阻断项 0；`cargo test` 495、clippy 0、cast 208 不变；`test:browser` 1 passed | T9（cargo-fuzz）仍阻塞（无 lib 目标 + Windows 无 libFuzzer + 无 nightly）；`cargo audit` 只可在 CI 运行 |
 
 四轮共记录 **52 个独立问题**，其中 **42 个已闭环**（含本轮回测）、**10 个仍未修**（§4），另本轮新增 **12 个**（§5）：**12 项全部闭环**（N1/N2/N3 在 `ff3be38d` 前完成，N8/N10 随文档与清理完成，N4–N7、N9、N11、N12 在修复轮 `7472030d`→`030efa20` 完成）。第五轮（§1c）**未新增阻断项**，新增 3 项低危静默失败（V1–V3）。
 
@@ -366,12 +371,12 @@ pnpm audit --prod                                            → No known vulner
 - **第六轮的 43 处构成要看清**：只有 **8 处是生产代码**（`t_embedded_jpeg` 的段长/缩略图长度、`t_motion_photo` 的 `u64→usize` 偏移、`t_af_area` 的 orientation、`t_dedup` 的 orientation），其余 **35 处是测试夹具里的长度字段**（`metadata/embedded.rs`、`packets.rs`、`system.rs`、`xmp.rs` 的 `*_tests` 模块与 `t_dedup` 的 test helper）——夹具里用 `as u16` 写长度，越界时会悄悄回绕成一个小长度，被测代码就不再测它声称的东西，所以按同一个 helper（`u16_len`/`u32_len`，`u16::try_from(...).unwrap_or(MAX)`）统一。**因此下一档必须落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个生产热点上，不能靠夹具凑数。**
 - **已加 CI 数量锁**：`scripts/count_casts.py` + `CAST_BASELINE.txt`（78/58/72），默认按 lint+文件+行+消息去重；某类只要比基线多一条就让 `Dangerous cast baseline` 步骤红，只能降不能升。
 
-### R8 ⛔ pedantic/nursery 4,843 条（风格噪声）
+### R8 🟡 pedantic/nursery 3,052 条（T11 已机械修掉格式参数与两族闭包）
 
-- 现状（上游同步后重测，`--all-targets` JSON 口径 4,843 条；按 code+文件+行+消息去重后 2,428 条，差值来自 bin/test 两个 target 各报一遍）。
-- Top（原始条数）：`uninlined_format_args` 1,345、`redundant_pub_crate` 356、`cast_lossless` 280、`cast_precision_loss` 247、`doc_markdown` 229、`cast_possible_truncation` 204。
-- 热点文件（去重后）：`t_sqlite.rs` 374、`t_utils.rs` 338、`t_cmds.rs` 297、`t_face.rs` 179、`t_image.rs` 123。
-- 判定：不是缺陷清单，只作为 R1 拆分工作的输入；合并带入 +41 条，与新增 2,035 行的比例一致（≈2%）。
+- 现状（T11 后重测，`--all-targets` JSON 口径 **3,052** 条；按 code+文件+行+消息去重后 **1,508** 条——从 4,843 / 2,428 降下来）。
+- T11 做掉的：`uninlined_format_args` **681 条（去重）全部清零**；`map_unwrap_or`（104）与 `redundant_closure_for_method_calls`（101）的 machine-applicable 部分由 `cargo clippy --fix` 自动改掉。共 43 个文件、+885/−1,059 行，`cargo test` 495、clippy 0、cast 208 全部不变。
+- 仍然领先的（去重后）：`redundant_pub_crate` 185、`cast_precision_loss` 110、`cast_lossless` 108、`doc_markdown` 105、`needless_pass_by_value` 81（其中 `t_cmds.rs` 55）。
+- 判定：剩余多为语义相关（去掉 `pub(crate)`、改传值等），不批量修；**尚未**把 pedantic 设为 CI 门禁（计划中"再评估"，结论是暂不：会先要求把 3,052 条改到 0，成本与收益不成比例）。
 
 ### R9 ⛔ L3：`t_*` 命名前缀不统一
 
@@ -381,6 +386,7 @@ pnpm audit --prod                                            → No known vulner
 
 - 与第二轮 74.16 MiB 相比 +1.52 MiB / +2.0%（`cargo update` 的 patch 版本所致），非前端变化（前端不进可执行文件）。
 - 判定：为消除静默闪退而接受；若在意体积可改回 abort + `catch_unwind` 边界，工作量大。
+- T13 实测（§10）：现行 `opt-level="z"` + `strip=true`（等价 `symbols`）已是较小的配置；改成 `opt-level="s"` 产物反而 85,061,120 B（+7.2%），不改。
 
 ---
 
@@ -655,9 +661,9 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 
 ---
 
-## 10. 第六轮修复与优化计划（执行状态，`96112d85` → `cf094c47`）
+## 10. 第六轮修复与优化计划（执行状态，`96112d85` → `98882040`）
 
-**执行状态**：**阶段 A / B / C 全部完成**（T2、T3、T17、T7、T6、T8、T15），**阶段 D（T9–T13）未开始**（都是需要外部环境或长期预算的项：fuzz 语料、Playwright 宿主、pedantic 机械修、周快照、体积实验）。
+**执行状态**：**阶段 A / B / C 全部完成**（T2、T3、T17、T7、T6、T8、T15）；**阶段 D 完成 T10–T13**（`8de64318` T11、`7f7c9dca` T10、`98882040` T12，T13 为测量实验），**T9（cargo-fuzz）阻塞**（原因见表内）。
 
 **承接关系**：§9 的阶段 1（T1/T4/T14）与阶段 2 的 T5、T16 已闭环并进 CI；余下 **11 项**（T2、T3、T6、T7、T8、T9、T10、T11、T12、T13、T15）转入本轮，另加 **1 项本轮新识别**（T17：源码切片测试的护栏）。**编号一律沿用 §9**，便于与 §9 的执行状态表逐行对照；新项从 T17 起。
 
@@ -703,15 +709,24 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 | ✅ T8 | R1 第二刀：把 `Person`/`PersonPage`/`PersonPageRequest`/`PersonPageRefreshSummary`/`Face` 的类型与 `impl Person`（含 `get_page`）、`impl Face` 一起搬到 `src/t_sqlite/person.rs`，`t_sqlite.rs` 里只留 `mod person;` + `pub use`，调用点全部不动 | 新 [t_sqlite/person.rs](file:///C:/Users/Admin/Desktop/lap-dev/src-tauri/src/t_sqlite/person.rs)、`t_sqlite.rs` | 已完成：**829 行新模块**，`t_sqlite.rs` **13,507 → 12,766 行**；`cargo test` 495、clippy 0、unwrap 166、cast 78/58/72 全部不变。**落点修正**：计划写的是新文件 `src/t_sqlite_person.rs`，实际做成 `t_sqlite/person.rs` 子模块——这样 `impl` 块能用 `use super::*` 直接拿到父模块的私有类型与助手，不必为 800 行开一长串 `pub(crate)` |
 | ✅ T15 | 前端首包拆分：`Home` chunk **480.56 KB**，把体量最大的 `Content.vue`（12,929 行 / 499 KB 源码）改成 `defineAsyncComponent(() => import(...))` | `src-vite/src/views/Home.vue` | 已完成：`Home` **480.56 → 42.42 KB**（gzip 143.47 → 13.68），`Content` 独立成 433.29 KB 懒加载块，入口 `index` 40.88 KB；`build`、`test:all`（559）、`typecheck:vue`（0）全绿。**先否证过一条路**：只加 `manualChunks` 拆 vendor 时 `Home` 仅从 480.56 → 474.58 KB（vendor 反而多出 447.69 KB 的独立块），说明首包体积就是 `Content` 的代码本身，故改用动态 import |
 
-### 阶段 D：长期项（全部未开始，人力/环境允许再做，不阻塞发布）
+### 阶段 D：长期项（T10–T13 已完成，T9 阻塞）
 
 | 编号 | 动作 | 验收 |
 |---|---|---|
-| T9 | R3 `cargo-fuzz` 三个目标（HEIF / LibRaw / JPEG 截断），夜间跑 15 min，语料入库 | 连续 7 天无新崩溃；语料体积 <20 MB |
-| T10 | Playwright 接 `tagFilter.browser.test.mjs`（独立 CI job，不进主门禁） | 该用例在 CI 稳定通过；主门禁步骤数不变 |
-| T11 | R8 先机械修 `uninlined_format_args`（1,345 条，零语义风险），再评估是否入 pedantic 门禁 | pedantic 4,843 → **≤3,400**；clippy 默认 lint 仍 0 |
-| T12 | R4/R5 周任务：`cargo audit` + `cargo tree -d` 快照，漂移即开 issue（本机网络拉不到 advisory-db，须在有网的机器或 CI 上跑） | 连续 4 周有快照；`quick-xml` 修复版出现即升级 `little_exif` |
-| T13 | R10 体积实验：`strip="symbols"` + `opt-level="s"` 的产物对比（**只测量，不切换**） | 给出 79,356,928 B → ? 的实测数字，再决定是否切换 |
+| ⛔ T9（阻塞） | R3 `cargo-fuzz` 三个目标（HEIF / LibRaw / JPEG 截断），夜间跑 15 min，语料入库 | **本环境做不了**：① `cargo-fuzz` 未安装，且只有 stable 工具链（无 nightly）；② cargo-fuzz 官方只支持 Linux/macOS（Windows 上没有 libFuzzer 支持），若做必须另开 ubuntu runner；③ 更硬的阻塞是 `Lap` 只有二进制目标（`src/main.rs` 是唯一 crate 根，48 个 `mod`），fuzz target 无法把解析函数当库依赖。前置工作是先把 `t_heif`/`t_libraw`/`t_jpeg` 拆出一个 lib 目标（会动 main.rs 的模块路径），在没有 Linux 验证环境的情况下不该硬塞，留待有 Linux CI 时一并做 |
+| ✅ T10 | Playwright 接 `tagFilter.browser.test.mjs`（独立 CI job，不进主门禁） | 已完成：新增 devDependency `playwright-core` 1.66.0（**不下载浏览器**，用系统 Edge `channel: 'msedge'`，`PLAYWRIGHT_MODULE`/`PLAYWRIGHT_CHANNEL` 仍可覆盖）；新增 `pnpm run test:browser`，本地实测 **1 passed**（3.1 s，headless Edge）；`ci-tests.yml` 增加独立 job `browser-tests`（windows-2022），**`test-windows` 主门禁的步骤数未变** |
+| ✅ T11 | R8 先机械修 `uninlined_format_args`，再评估是否入 pedantic 门禁 | 已完成：`cargo clippy --fix -W uninlined_format_args` + 同法修 `map_unwrap_or`/`redundant_closure_for_method_calls` 的 machine-applicable 项；**pedantic 4,843 → 3,052**（JSON 原始口径，≤3,400 达标；去重后 2,428 → 1,508），`uninlined_format_args` 1,345 → 0；43 文件、+885/−1,059 行；clippy 默认 lint 仍 0、495 测试通过、cast 78/58/72 不变。**评估结论**：暂不入 pedantic 门禁（剩 3,052 条多为语义相关项）。踩坑：`t_config.rs`、`t_montage.rs`、`metadata/files.rs` 被 rustfix 写成 CRLF（工作区原本 CRLF/索引 LF），已用脚本转回 LF，diff 从 2,379/2,471 行收敛到 885/1,059 |
+| ✅ T12 | R4/R5 周任务：`cargo audit` + `cargo tree -d` 快照，漂移即开 issue（本机网络拉不到 advisory-db，须在有网的机器或 CI 上跑） | 已完成：新增 `.github/workflows/dependency-watch.yml`（每周一 03:00 UTC + `workflow_dispatch`）：`cargo audit --json` 快照 + `cargo tree -d` 与仓库内 `scripts/cargo_tree_duplicates.baseline.txt`（**333 条**，去 `(*)` 标记/`Lap` 行后排序）比较；有新增重复依赖或 audit 非 0 即开/追加 issue（label `dependencies`），快照上传 artifact。本地 `cargo audit` 仍因 advisory-db 不可达而失败（与 §1 记录一致），因此 **CI 是唯一执行环境**，连续 4 周的观测期从首次运行开始算 |
+| ✅ T13 | R10 体积实验：`strip="symbols"` + `opt-level="s"` 的产物对比（**只测量，不切换**） | 已完成：`opt-level="s"` 产出 **85,061,120 B**，比现行 `opt-level="z"` 的 **79,356,928 B** 大 5,704,192 B（**+7.2%**），**不切换**，`Cargo.toml` profile 保持原样；且 `strip = true` 本已等价 `strip = "symbols"`。详见下方表格 |
+
+**T13 体积实验实测（2026-12-16，`cargo build --release --bin Lap`）**
+
+| 配置（其余项相同：`lto=true`、`codegen-units=1`、`panic="unwind"`、`strip=true`） | 产物 | 大小 | 相对基线 |
+|---|---|---|---|
+| 现行 `opt-level="z"`（基线产物，0:47 构建） | `Lap.exe` | **79,356,928 B**（75.68 MiB） | — |
+| `opt-level="s"`（环境变量 `CARGO_PROFILE_RELEASE_OPT_LEVEL=s` 覆盖，未改文件） | `Lap.exe` | **85,061,120 B**（81.12 MiB） | **+5,704,192 B / +7.2%**（构建 15m09s） |
+
+结论：`"s"` 比 `"z"` 大 7.2%，**不切换**；实验后已把 `target/release/Lap.exe` 还原为基线产物，工作区没有 profile 改动。口径提醒：基线产物是在 T11 之前构建的（T11 只改 format 参数与少量闭包，对代码体积影响可忽略），所以差值基本全部来自 `opt-level`。
 
 ### 明确不做（沿用 §9 四条 + 本轮新增三条）
 
@@ -730,11 +745,11 @@ node -e "const fs=require('fs'),d='src/locales';const flat=(o,p='',r={})=>{for(c
 3. **T6 分档**：truncation 每收敛一档一个提交，基线同步下调。✅（实际一档做完 43 处，因为落点集中在同一批编码器）
 4. **T8**：会移动 `t_sqlite.rs` 的行号，必须排在 T6 的 `t_sqlite.rs` 档**之后**。✅（本轮 T6 没碰 `t_sqlite.rs`，顺序上无冲突）
 5. **T15**：与 Rust 侧完全独立。✅（独立提交 `cf094c47`）
-6. **T9/T10/T11/T12/T13**：按人力，T11 建议夹在两次结构改动之间做（纯机械，适合当恢复期）。**未开始。**
+6. **T9/T10/T11/T12/T13**：T11 先做（纯机械、43 文件、零语义变化）→ T10 用重装依赖的浏览器包验证（本地 1 passed）→ T12 生成 tree 基线 + 周 workflow → T13 后台构建体积实验（15m09s）。**T9 阻塞**，见上。
 
 每阶段结束重跑全部棘轮命令，把数字回填 §1 与 §2 时间线；Rust 侧每刀都用「495 测试 + clippy 0 + unwrap 166 + cast 只降」四项同时卡。
 
-**提交切分（实际）**：`96112d85` 文档（第五轮回填 + §10 计划）→ `528c68ac` T2+T3 → `b12aa000` 前端 T17+T7 → `ae2b8286` T6 → `32d8d291`（`packets.rs` 换行回归 LF，见下）→ `bf3588c1` T8 → `cf094c47` T15。**本轮踩到的坑**：`metadata/packets.rs` 工作区是 CRLF、索引里是 LF，编辑后整文件 448 行显示为"全改"，单独用 `32d8d291` 修回 LF；其余 19 个改动文件经检查均为 LF，未复现。
+**提交切分（实际）**：阶段 A/B/C：`96112d85` 文档（第五轮回填 + §10 计划）→ `528c68ac` T2+T3 → `b12aa000` 前端 T17+T7 → `ae2b8286` T6 → `32d8d291`（`packets.rs` 换行回归 LF，见下）→ `bf3588c1` T8 → `cf094c47` T15。阶段 D：`8de64318` T11 → `7f7c9dca` T10 → `98882040` T12 → 文档提交（本轮；T13 仅实验与记录，无 profile 变更）。**本轮踩到的坑**：`metadata/packets.rs` 工作区是 CRLF、索引里是 LF，编辑后整文件 448 行显示为"全改"，单独用 `32d8d291` 修回 LF；其余 19 个改动文件经检查均为 LF，未复现。
 
 ---
 

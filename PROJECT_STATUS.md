@@ -113,7 +113,8 @@
 > 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）** 与 **§10 第六轮计划（执行状态）**。
 > 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
 > 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（829 行，`t_sqlite.rs` 13,507→**12,766**）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
-> 第六轮阶段 D（T9 fuzz、T10 Playwright、T11 pedantic、T12 周快照、T13 体积实验）**未开始**；其中 T6 的下一档要落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个**生产**热点上（本轮的 43 处里只有 8 处是生产代码）。
+> 第六轮阶段 D：✅ T11 pedantic 机械修（4,843→**3,052** 原始口径 / 2,428→**1,508** 去重；`uninlined_format_args` 1,345→0）、✅ T10 `pnpm run test:browser`（playwright-core 1.66.0 + 系统 Edge，1 passed）+ CI 独立 job `browser-tests`、✅ T12 每周依赖漂移 workflow（`dependency-watch.yml`）+ `scripts/cargo_tree_duplicates.baseline.txt`（333 条）、✅ T13 `opt-level="s"` 体积实验（只测量，见 §10）；⛔ **T9（cargo-fuzz）阻塞**：cargo-fuzz 未安装/无 nightly、官方不支持 Windows、且 `Lap` 只有二进制目标无法被 fuzz crate 依赖（需先拆 lib 目标 + 有 Linux 环境）。
+> T6 的下一档要落在 `t_sqlite.rs`(26)/`t_utils.rs`(17) 这两个**生产**热点上（本轮 43 处里只有 8 处是生产代码）。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
@@ -133,7 +134,7 @@ cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
 python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
 python ..\scripts\count_casts.py <pedantic.json> # 78 / 58 / 72（只降不升）
 
-# 前端（pnpm 经 corepack，子命令要写两次）
+# 前端（pnpm 经 corepack）
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck      # 0
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:js   # 0（基线 0）
@@ -141,7 +142,9 @@ cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 559 / 61 文件
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 19 / 6 文件
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:browser   # 1 passed（playwright-core + 系统 Edge；CI 独立 job）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run build          # Home chunk 42.42 KB，Content 懒加载 433 KB
+# cargo audit 本机不可用（advisory-db 拉取失败）；由 .github/workflows/dependency-watch.yml 每周一跑
 ```
 
 ```powershell
