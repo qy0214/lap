@@ -817,7 +817,7 @@ pub fn remove_library(id: &str) -> Result<(), String> {
     })?;
 
     for warning in crate::t_cache_storage::remove_library_cache(id) {
-        eprintln!("Library {id} cache cleanup failed: {warning}");
+        crate::t_log::lap_warn!("Library {id} cache cleanup failed: {warning}");
     }
 
     Ok(())

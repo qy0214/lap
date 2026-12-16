@@ -39,8 +39,8 @@ jobs:
             libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 
-      - name: Cache fuzz corpus
-        uses: actions/cache@v4
+      - name: Restore fuzz corpus
+        uses: actions/cache/restore@v4
         with:
           path: src-tauri/fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
@@ -52,6 +52,23 @@ jobs:
           for target in heif_parse libraw_parse jpeg_truncate; do
             cargo fuzz run "$target" -- -max_total_time=300 -timeout=10
           done
+
+      # Content-addressed corpus cache: a run only writes a new cache entry when
+      # the corpus actually changed, instead of one entry per run_id.
+      - name: Hash fuzz corpus
+        id: corpus
+        shell: bash
+        run: |
+          hash=$(find src-tauri/fuzz/corpus -type f -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+          echo "key=${hash:-empty}" >> "$GITHUB_OUTPUT"
+
+      - name: Save fuzz corpus
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: src-tauri/fuzz/corpus
+          key: fuzz-corpus-${{ steps.corpus.outputs.key }}
 
       - name: Upload crashing inputs
         if: failure()

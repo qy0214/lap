@@ -1018,6 +1018,21 @@ fn cleanup_metadata_backup(path: &Option<PathBuf>) {
     }
 }
 
+/// little_exif parses/writes XMP through its bundled quick-xml 0.37 path when
+/// the destination is a PNG (RUSTSEC-2026-0194). Lap only writes metadata to
+/// JPEG/WebP outputs, so keep that write path off PNG and other formats.
+fn little_exif_write_destination_supported(dest_path: &Path) -> bool {
+    dest_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "jpe" | "jfif" | "webp"
+            )
+        })
+}
+
 /// Copies metadata from source to destination.
 /// Prefers little_exif for JPEGs and falls back to kamadak-exif for RAW formats.
 fn copy_metadata_to_output(source_path: &Path, dest_path: &Path) -> Result<(), String> {
@@ -1031,7 +1046,7 @@ fn copy_metadata_to_output(source_path: &Path, dest_path: &Path) -> Result<(), S
     let mut little_exif_worked = false;
     let mut little_exif_error = String::new();
 
-    if !is_raw {
+    if !is_raw && little_exif_write_destination_supported(dest_path) {
         // Use little_exif for standard formats (JPEG/WebP).
         // Wrapped in catch_unwind as little_exif can panic on malformed data.
         let result = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -2288,5 +2303,18 @@ mod offline_preview_tests {
             .lock()
             .unwrap()
             .retain(|entry| entry.0 != path);
+    }
+}
+
+#[cfg(test)]
+mod little_exif_destination_tests {
+    use super::*;
+
+    #[test]
+    fn little_exif_write_path_rejects_png_destinations() {
+        assert!(little_exif_write_destination_supported(Path::new("out.jpg")));
+        assert!(little_exif_write_destination_supported(Path::new("out.WEBP")));
+        assert!(!little_exif_write_destination_supported(Path::new("out.png")));
+        assert!(!little_exif_write_destination_supported(Path::new("out")));
     }
 }

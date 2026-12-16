@@ -43,25 +43,51 @@ $Downloads = @(
     "ffprobe-$TripleSuffix.exe"
 )
 
+# Pinned SHA-256 for the published ffmpeg-8.1 sidecars. Add arm64 hashes here
+# once those artifacts are published; the script refuses to install an
+# unverified binary instead of silently trusting a download.
+$Hashes = @{
+    "ffmpeg-x86_64-pc-windows-msvc.exe"  = "1a65d5b0b10d8d9a81d2824a3538046a40ed3607c906b335a166add87613f705"
+    "ffprobe-x86_64-pc-windows-msvc.exe" = "54b944d6095c4588d7548424d7acd5118390a9d4f01b1c92f841547fc9a7429c"
+}
+
+function Assert-SidecarHash {
+    param([string]$Path, [string]$ExpectedSha256)
+    $ActualSha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualSha256 -ne $ExpectedSha256.ToLowerInvariant()) {
+        throw "SHA-256 mismatch: $Path; remove the rejected file before downloading again."
+    }
+}
+
 Write-Host "Downloading FFmpeg sidecar files ($Arch) into $TargetDir..."
 foreach ($Filename in $Downloads) {
     $Url = "$ReleaseBase/$Filename"
     $Dest = Join-Path $TargetDir $Filename
 
-    if (Test-Path $Dest) {
-        Write-Host "# $Filename already exists, skipping."
+    if (-not $Hashes.ContainsKey($Filename)) {
+        throw "No pinned SHA-256 for $Filename; refusing to install an unverified sidecar. Add its hash to download_ffmpeg_sidecar.ps1."
+    }
+    $Expected = $Hashes[$Filename]
+
+    if (Test-Path -LiteralPath $Dest) {
+        Assert-SidecarHash -Path $Dest -ExpectedSha256 $Expected
+        Write-Host "# $Filename already exists, verified, skipping."
         continue
     }
 
     Write-Host "# Downloading $Filename..."
+    $TempFile = "$Dest.part.$([guid]::NewGuid().ToString('N'))"
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
+        Invoke-WebRequest -Uri $Url -OutFile $TempFile -UseBasicParsing
+        Assert-SidecarHash -Path $TempFile -ExpectedSha256 $Expected
+        Move-Item -LiteralPath $TempFile -Destination $Dest -ErrorAction Stop
     }
     catch {
-        Write-Error "Failed to download $Url. If this is an arm64 build and the binary has not been published yet, upload ffmpeg-aarch64-pc-windows-msvc.exe and ffprobe-aarch64-pc-windows-msvc.exe to the julyx10/lap-binaries release tag 'ffmpeg-8.1', or temporarily use the x64 binaries via Windows 11 ARM64 emulation."
+        Remove-Item -LiteralPath $TempFile -ErrorAction SilentlyContinue
+        Write-Error "Failed to download or verify $Url. If this is an arm64 build and the binary has not been published yet, upload ffmpeg-aarch64-pc-windows-msvc.exe and ffprobe-aarch64-pc-windows-msvc.exe to the julyx10/lap-binaries release tag 'ffmpeg-8.1' and pin their SHA-256 hashes in download_ffmpeg_sidecar.ps1, or temporarily use the x64 binaries via Windows 11 ARM64 emulation."
         throw
     }
-    Write-Host "# $Filename downloaded."
+    Write-Host "# $Filename downloaded and verified."
 }
 
 Write-Host "All FFmpeg sidecar files downloaded into $TargetDir."
