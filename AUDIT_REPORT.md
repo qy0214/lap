@@ -1,9 +1,9 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7376d9e6`、文档提交见 §13.7/§13.8，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.8；§13.6 为计划，§13.7 为第十六轮执行记录，§13.8 为第十七轮复核与下一步计划）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `68e85ee9`、文档提交见 §13.7–§13.9，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §13.9；§13.6 为计划，§13.7 为第十六轮执行记录，§13.8 为第十七轮复核与下一步计划，§13.9 为第十八轮执行记录）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
-说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.8 为第九至十七轮执行记录与下一步计划。
+说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.9 为第九至十八轮执行记录与下一步计划。
 
 ---
 
@@ -17,7 +17,7 @@
 2. **旧碎片文件已纳入启动迁移，但仅限被 `athumbs.thumb_key` 引用的文件**：`lap-dev` 仍保留对旧目录文件的**只读兼容**（`read_thumb_cache_bytes` / `hydrate_output_bytes_for_library`）；S10/N1 后启动维护先搬 `athumbs.thumb_data` 的内联 BLOB，再由 `migrate_legacy_thumbnail_fragments` 把被引用的旧碎片写入 shard 后删除（批量加载 `thumb_key→tier`、每 2,000 个进度日志、单文件持 `access()` 读锁），未被引用的孤儿仍留在旧目录，交给 `clean_unused_cache`。
 3. **当前机器上的工作目录 `lap-main` 不是这套实现**：`lap-main`（v0.4.1 快照，无 `.git`、无 `t_thumb_store.rs`）仍在 `t_sqlite.rs:8420-8457` 通过 `write_thumb_cache_bytes` 写每张一个 `.jpg/.webp/.png` 文件。因此“软件”若指 `lap-dev` 构建物，结论为**是**；若指 `lap-main` 快照，结论为**否**。本报告的审计与后续修复对象是 `lap-dev`。
 
-### 0.2 审计总评（更新至代码 HEAD `7376d9e6`，最新执行记录见 §13.7）
+### 0.2 审计总评（更新至代码 HEAD `68e85ee9`，最新执行记录见 §13.9）
 
 当前门禁：clippy 0、Rust 单测 **525 passed / 0 failed / 11 ignored**（2026-12-16 复跑 30.74 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**、重复 crate **329** = 基线；前端本轮未改源码，沿用上轮门禁（三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 
@@ -1329,9 +1329,9 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 | 编号 | 级别 | 发现与影响 | 证据/现状 | 处置 |
 | --- | --- | --- | --- | --- |
-| Q23 | 🟡 | `beforeDevCommand` 仍是字符串 `pnpm --dir ../src-vite dev`，与 Q18 修复前的路径假设相同；从 `src-tauri` 目录调用 `cargo tauri dev` 时 Tauri CLI 解析 `dirs.frontend` 回退到仓库根，再执行 `pnpm --dir ../src-vite` 会解析到不存在的 `Desktop\src-vite` | 代码证据：`tauri-cli-2.12.0/src/dev.rs:148` 先切到 `dirs.tauri`，`158` 用 `dirs.frontend` 作为 hook cwd；从仓库根执行 `pnpm --dir ../src-vite exec node -v` 复现 `canonicalizing the --dir argument: ../src-vite`（`os error 2`）。未实跑 `cargo tauri dev`（避免启动开发实例触碰 `.debug` profile）；README 的仓库根 `cargo tauri dev` 路径仍可能正常 | 下一轮改为与 Q18 一致的对象形式 `{ "script": "pnpm dev", "cwd": "../src-vite" }`，并在隔离/备份 `.debug` profile 下做启动冒烟；仅影响本地开发，不影响已发布产物 |
+| Q23 | ✅ 已修复（`68e85ee9`，见 §13.9） | `beforeDevCommand` 曾是字符串 `pnpm --dir ../src-vite dev`，与 Q18 修复前的路径假设相同；从 `src-tauri` 目录调用 `cargo tauri dev` 时 Tauri CLI 解析 `dirs.frontend` 回退到仓库根，再执行 `pnpm --dir ../src-vite` 会解析到不存在的 `Desktop\src-vite` | 已改为对象形式 `{ "script": "pnpm dev", "cwd": "../src-vite" }`；备份 `.debug` profile 后实跑仓库根与 `src-tauri` 两个入口的 `cargo tauri dev --no-watch`：均出现 `Running BeforeDevCommand (pnpm dev)`、Vite ready、调试应用进程启动，无 `canonicalizing` 错误；测试后 `.debug` 已恢复备份。仅影响本地开发，已发布产物未改 | 已关闭 |
 | Q24 | 🟡（验证缺口） | U7 未在真实安装态（`Program Files`）升级验证，且 Quick View 实测仅覆盖 `001.JPG` 等 JPG，未覆盖 RAW 原始格式 | §13.7.3：非提权不能覆盖 `Program Files`，旧 exe 仍为 `3F0D4AE8…`；本轮真实图库验证为便携包 + JPG | U16 补安装态管理员升级/隔离安装验证与 RAW 格式双键检查；用户现场升级前不得改动旧安装 |
-| Q25 | 🟡（验证缺口） | U11 缓存位置切换只完成正常路径（100 张），未覆盖取消迁移、目标不可用提示、恢复默认位置与旧根清理；10k 碎片未做持锁窗口内写锁命令/完整扫描命令端到端计时；测试夹具因相册路径指向真实库，锁释放后后台文件夹 mtime 同步新增 44 缩略图造成基线波动 | §13.7.7 实测与夹具说明；`beforeDevCommand` 不涉及此处 | U19 用不指向真实图库的隔离夹具补齐异常路径与直接计时；100k 仅在资源允许时做，不用小样本外推 |
+| Q25 | ✅ 已补齐（U19，见 §13.9） | U11 缓存位置切换只完成正常路径（100 张），未覆盖取消迁移、目标不可用提示、恢复默认位置与旧根清理；10k 碎片未做持锁窗口内写锁命令/完整扫描命令端到端计时；测试夹具因相册路径指向真实库，锁释放后后台文件夹 mtime 同步新增 44 缩略图造成基线波动 | §13.9 已用隔离调试 profile（5,000 文件 + 可读 shard）完成中途取消（进度 285 取消）、目标不可用提示、正常迁移与恢复默认、旧根清理与新根 shard 可读；用相册路径指向隔离不存在目录的干净夹具重测 10k 碎片（0 failed、0 残留、10,000/10,000 key 一致）并在持锁窗口直接测量写锁/读锁/导入命令约 8.2 s（空闲 1–3 ms） | 已关闭；100k 未测，不做外推 |
 | Q26 | 🟡（验证缺口） | U2-rem 仍未在最终构建（新 exe `F81CC732…`）上重跑 `3×1000` CLI 性能/二次扫描基线，也未完成正式构建下强杀 vs 优雅关闭的 `athumbs.thumb_key`/shard 行一致性对比 | §13.5.3 与 §11.5 仍为修复前/上一构建数据；本轮未选 U2-rem | U17 在隔离 profile/库副本补齐并记录最终构建 hash 与原始数据；不触碰真实 profile |
 | Q22 | 🟡 | 发布产物仍未做 Authenticode 代码签名 | §13.7.2：新 EXE/MSI `Get-AuthenticodeSignature` 均为 `NotSigned`；签名方案已在 §13.7.4 写明但未落地 | U20 在取得证书/CI 凭据后按方案实施；无凭据前阻断上传公开分发，不伪造签名结果 |
 | Q17 | 🟢（记录） | 迁移 32 后旧碰撞 key 的孤儿子 shard 行仍依赖 `clean_unused_cache` 清理 | 未变化；无新增空间反馈 | 继续跟踪，不预改逻辑 |
@@ -1363,4 +1363,76 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
   - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
   - 如触及前端：补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`；如触及 `tauri.conf.json` CSP：确认 `t_http::tests::csp_allows_original_media_loopback_images` 通过；如改 `beforeDevCommand`：按 U18 验证 dev hook。
 - **执行边界**：只改 `C:\Users\Admin\Desktop\lap-dev`，只本地 commit 不 push；真实 profile `%LOCALAPPDATA%\com.julyx10.lap` 与 `.debug` profile 在任何测试前同盘备份/隔离、测试后恢复并校验大小/mtime/行数；不新增 AB 开关/双写/回退兼容层；不以单测小样本或未实测数据冒充真机/最终构建结论；未获管理员权限不伪装完成 `Program Files` 安装态升级。
+
+---
+
+## 13.9 第十八轮执行记录：U18 / U19（2026-12-16）
+
+### 13.9.1 本轮改动、提交与门禁
+
+- **代码提交**：`68e85ee9 fix(build): use object form for beforeDevCommand cwd (Q23)`；仅改 `src-tauri/tauri.conf.json`：
+  ```json
+  "beforeDevCommand": { "script": "pnpm dev", "cwd": "../src-vite" }
+  ```
+- **门禁复跑**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings` **exit 0**。本轮未改 Rust/前端业务代码及依赖，unwrap 166、危险 cast 98（21/33/44）、audit 0 vulnerabilities / 4 warnings、tree 329 沿用上轮基线。
+- **产物状态**：本轮未重建正式 MSI/便携包；§13.7.2 的 EXE/MSI/ZIP 及 SHA-256 仍是当前发布候选。Q23 仅影响本地 `cargo tauri dev` 的 hook 工作目录，不改变运行时行为；真实 profile 与 `.debug` profile 均已恢复，无残留 Lap 进程。
+
+### 13.9.2 U18：Q23 修复与双入口 dev 验证
+
+- **实测方法**：先备份 `.debug` profile 到 `%TEMP%\lap-u18-debug-backup`，用 `.tools` 的 `cargo`/`pnpm` 分别从 `C:\Users\Admin\Desktop\lap-dev\src-tauri` 与仓库根目录执行 `cargo tauri dev --no-watch`，等待 Vite 与调试应用进程启动后优雅关闭，并恢复 `.debug` 备份。
+- **结果**：
+  - `src-tauri` 入口：出现 `Running BeforeDevCommand (pnpm dev)`，Vite `ready in 977 ms`（`http://localhost:3580/`），调试 `Lap.exe` 进程启动并输出 `Finished dev profile`，无 `canonicalizing --dir` 错误；
+  - 仓库根入口：同样出现 `Running BeforeDevCommand (pnpm dev)`、Vite ready、调试应用启动，`Finished dev profile`，耗时约 13.4 s（增量构建），无 `canonicalizing` 错误；
+  - 两轮测试结束后 `.debug` profile 均恢复原备份（测试期间的新迁移/缓存写入已丢弃），无残留 Lap 进程，端口 3580/9223 均无监听。
+
+### 13.9.3 U19 一：真实 UI 缓存位置迁移异常路径与旧根清理
+
+- **隔离调试夹具**（`%LOCALAPPDATA%\com.julyx10.lap.debug`，测试前原 profile 备份到 `%TEMP%\lap-u19-debug-backup`）：
+  - 空目录库 `default.db`，`thumbnail_cache_dir = null`；
+  - 合成相册缓存树 `default/1/<2位>/fXXXXX.bin` **5,000 个文件 × 64 KiB = 327,680,000 B（312.5 MiB）**；
+  - 合成可读 shard `thumbstore/default/thumb-00.db`（2 行：`lap-u19-key-1`、`lap-u19-key-2`）；
+  - 托管文件合计 **5,001**（`fixture-manifest.json`），写入夹具耗时 5.95 s。
+- **中途取消**：通过真实 Settings UI（高级 → 更改 → 原生文件夹选择器选择隔离目标目录 → 开始）迁移，在进度 **285 / 5,001**、点击开始后 **471 ms** 点击“取消”；UI 在 1,904 ms 时显示“已取消，原缓存已保留。”并出现关闭按钮。验证：配置仍为 `thumbnail_cache_dir = null`；目标 `lap-thumbnail-cache` 下 **0 文件 / 0 B / 无 `.lap-*` 迁移临时文件**（已回滚清理）；源 `default/` 仍有 **5,000 文件 / 327,680,000 B**；源 `thumbstore/default/thumb-00.db` 可读且 **2 行**（缓存读路径未破坏）。
+- **目标不可用错误提示**：选中目标文件夹后在点击“开始”前删除该目录；点击开始后 **61 ms** 内在对话框 `role=alert` 显示 **`Cache destination unavailable: 系统找不到指定的文件。 (os error 2)`**，对话框保持打开；配置仍为 `null`、源文件与 shard 保持完整。
+- **正常迁移到自定义位置**：目标为 `%TEMP%\lap-u19\target-ok`（空）；成功耗时 **8,994 ms**，提示“缩略图缓存位置已更改”，位置显示为 `\\?\C:\Users\Admin\AppData\Local\Temp\lap-u19\target-ok\lap-thumbnail-cache`。验证：
+  - 新根 `lap-thumbnail-cache/default` **5,000 文件**、`thumbstore/default/thumb-00.db` **1 文件 / 2 行**，全部 **5,001** 文件迁移到位，无 `.lap-*` 残留；
+  - 新根 shard SQLite 可读，key 为 `lap-u19-key-1`、`lap-u19-key-2`，行数 2；
+  - 旧默认根 `debug/default` 与 `debug/thumbstore` 均已不存在（旧根清理完成）。
+- **恢复默认位置**：点击“恢复默认位置”并确认开始，成功耗时 **9,059 ms**，提示“缩略图缓存位置已更改”，UI 位置显示“系统默认”。验证：
+  - 配置恢复 `thumbnail_cache_dir = null`；
+  - 默认根 `debug/default` **5,000 文件**、`debug/thumbstore/default/thumb-00.db` **1 文件 / 2 行**，shard 可读且 keys 一致；
+  - 旧自定义根 `target-ok/lap-thumbnail-cache` **0 文件 / 无迁移残留**（目录树已清理）。
+- **证据**：`%TEMP%\lap-u19\fixture-manifest.json`、`cancel.png` 及 `u19_setup_debug.py`、`u19_open_settings.mjs`、`u19_cancel_test.mjs`、`u19_cancel2.mjs`、`u19_target_missing.mjs`、`u19_normal_migrate.mjs`、`u19_restore_default.mjs`、`pick_folder_generic.py`、`check_fs.py`、`check_after.py`、`check_restored.py`。
+
+### 13.9.4 U19 二：干净隔离夹具重测 10k 旧碎片迁移与持锁命令计时
+
+- **测试对象**：§13.7.2 release `src-tauri/target/release/Lap.exe`，大小 **78,039,040 B**，SHA-256 **`F81CC7325D81856B7334E9C0BBBD2B0BFC12905CC5D5D886998603BFFD778A04`**。
+- **干净夹具**（真实 profile 先整体备份到 `%TEMP%\lap-u19-real-backup` 后构造，测试后恢复）：
+  - 目录库裁剪为 `afiles=10,000`、`athumbs=10,000`、`distinct thumb_key=10,000`；删除 `afolders`；相册路径改为隔离且**不存在**的 `C:\Users\Admin\AppData\Local\Temp\lap-u19\missing-album`（避免后台文件夹 mtime 同步扫描真实图库造成污染）；
+  - 在默认缓存根生成 `default/13/<前缀>/<key>.jpg` **10,000** 个旧碎片，每文件 24,576 B，共 **245,760,000 B（234.4 MiB）**，写入耗时 4.95 s；
+  - 配置 `thumbnail_cache_dir = null`。
+- **启动迁移日志**（`%TEMP%\lap-u19\10k-lap.log`，`lap.log` 原文时间）：
+  - 23:00:57.324 进度 2,000；23:00:59.677 进度 4,000；23:01:01.632 进度 6,000；23:01:03.719 进度 8,000；23:01:05.573 进度 10,000（均 0 failed）；
+  - 23:01:05.575 `Migrated 10000 legacy thumbnail fragments (234.4 MB) into sharded store; 0 failed`；
+  - 2,000→10,000（8,000 文件）耗时 **8.251 s（约 1.03 ms/文件）**；进程 spawn → 迁移完成 **11.921 s**；`Catalog holds/VACUUM/Skipping catalog` 行 **0 条**（本轮无 VACUUM 持锁阶段）。
+- **持锁窗口并发命令**（页面 internals 1.275 s ready，3.608 s 看到进度 2,000 信号后并发发起；与日志剩余迁移时间一致）：
+  - `remove_library`（直接获取 `FILE_REFRESH_LIBRARY_LOCK.write()`；传不存在库 id）：**8,210.5 ms**，返回预期错误 `Cannot remove the last library`（写锁在业务校验前已竞争等待）；
+  - `get_album_visible_counts`（`with_current_library` 读锁）：**8,215.9 ms**，返回 `{}`（隔离相册路径不可访问，但锁等待已完整发生）；
+  - `import_file`（不存在的隔离路径，读锁 + 导入校验）：**8,210.1 ms**，返回 `系统找不到指定的文件。 (os error 2)`；
+  - `begin_file_refresh_batch`（读锁）：**8,209.5 ms**，返回 batchId `1`，随后 `end_file_refresh_batch` 关闭。
+  - **空闲基线**（迁移结束后两轮）：`remove_library` 2.9 ms / 2.2 ms；`get_album_visible_counts` 1.9 ms / 2.1 ms；`import_file` 1.4 ms / 1.6 ms；`begin_file_refresh_batch` 1.3 ms / 1.1 ms。持锁窗口约为空闲的 **8.2 s vs 1–3 ms**（约 3 个数量级），说明写迁移期间读写命令均需等待迁移锁释放。
+- **迁移后校验**：旧碎片目录剩余 **0 文件**；`thumbstore/default` 共 **32 个 shard 文件**、`thumbs` 共 **10,000 行 / 10,000 distinct keys**、tier 分布 `{"512": 10000}`；原 10,000 个 key **missing=0 / extra=0**；目录库保持 `afiles=10,000`、`athumbs=10,000`（无后台同步新增）；`WM_CLOSE` 退出 **exit code 0**。
+- **真实 profile 恢复**：删除测试 profile 并把备份改回 `%LOCALAPPDATA%\com.julyx10.lap`；校验 `libraries\default.db` **77,131,776 B / mtime 2026-12-16 21:23:33 / afiles=24,776 / athumbs=24,775 / user_version=32**，备份目录不存在，无 Lap 进程残留。
+- **证据**：`%TEMP%\lap-u19\10k-result.json`、`10k-meta.json`、`10k-lap.log`、`u19_setup_10k.py`、`run_u19_10k.py`、`u19_lock_probe.mjs`。
+
+### 13.9.5 本轮关闭与剩余边界
+
+- **本轮关闭**：Q23（U18，`68e85ee9`）、Q25（U19，U11 剩余异常路径与干净夹具/直接持锁计时）。
+- **仍开放（不冒充完成）**：
+  - **U16/Q24**：管理员升级安装态 `Program Files` 与真实图库 RAW 原始格式 Quick View 覆盖未做；
+  - **U17/Q26**：最终 release 构建下 `3×1000` 性能与强杀/优雅关闭一致性未重跑；
+  - **U20/Q22**：证书与 CI 签名未落地，产物仍 `NotSigned`；
+  - **U13/U5**：未 push，远端 CI/`release.yml` 验证仍阻塞；
+  - **U21（P3 可选）**：结构拆分未做；**U14/U15**：4 条 audit warning、Q17 孤儿 shard 继续跟踪。
+  - **U19 未覆盖**：未做 100k 旧碎片（本轮按计划以 10k 实测，不做外推）；未单独测 `index_album` 后台完整扫描的端到端锁等待（已直接测量同读/写锁的 `import_file`、`get_album_visible_counts`、`begin_file_refresh_batch`、`remove_library`）。
 
