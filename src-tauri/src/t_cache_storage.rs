@@ -984,6 +984,46 @@ mod tests {
     }
 
     #[test]
+    fn destination_with_thumbstore_counts_as_content() {
+        let target = TestDir::new();
+        target.put("thumbstore/default/thumb-00.db", b"shard");
+        assert!(destination_has_content(&target.0).unwrap());
+    }
+
+    #[test]
+    fn cancelling_sharded_thumbstore_migration_rolls_back_both_trees() {
+        let source = TestDir::new();
+        let target = TestDir::new();
+        source.put("default/1/ab/abc.jpg", b"thumbnail");
+        source.put("thumbstore/default/thumb-00.db", b"shard");
+        let trees = library_trees(&source.0, &["default".into()]).unwrap();
+        let cancellation = MigrationCancellation::default();
+        let error = transfer_cancellable(
+            &source.0,
+            &target.0,
+            &trees,
+            &cancellation,
+            |progress| {
+                if progress.phase == "copying" {
+                    let _ = cancellation.cancel();
+                }
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CacheChangeErrorCode::Cancelled);
+        assert_eq!(
+            fs::read(source.0.join("default/1/ab/abc.jpg")).unwrap(),
+            b"thumbnail"
+        );
+        assert_eq!(
+            fs::read(source.0.join("thumbstore/default/thumb-00.db")).unwrap(),
+            b"shard"
+        );
+        assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
+    }
+
+    #[test]
     fn cancelling_before_commit_preserves_source_and_rolls_back_target() {
         for phase in ["counting", "copying", "finishing"] {
             let source = TestDir::new();

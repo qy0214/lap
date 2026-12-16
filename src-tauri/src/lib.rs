@@ -466,39 +466,48 @@ pub async fn run() {
                         return;
                     }
                 };
-                match t_sqlite::AFile::migrate_thumbs_to_store() {
-                    Ok(report) => {
-                        if report.moved > 0 {
-                            crate::t_log::lap_info!(
-                                "Moved {} thumbnails ({:.1} MB) out of the catalog",
-                                report.moved,
-                                report.bytes_moved as f64 / (1024.0 * 1024.0)
-                            );
+                let cache_root_available = match crate::t_cache_storage::root() {
+                    Ok(_) => true,
+                    Err(error) => {
+                        crate::t_log::lap_warn!("Skipping thumbnail migration: {error}");
+                        false
+                    }
+                };
+                if cache_root_available {
+                    match t_sqlite::AFile::migrate_thumbs_to_store() {
+                        Ok(report) => {
+                            if report.moved > 0 {
+                                crate::t_log::lap_info!(
+                                    "Moved {} thumbnails ({:.1} MB) out of the catalog",
+                                    report.moved,
+                                    report.bytes_moved as f64 / (1024.0 * 1024.0)
+                                );
+                            }
+                            if report.failed > 0 {
+                                crate::t_log::lap_warn!(
+                                    "{} thumbnails could not be moved out of the catalog",
+                                    report.failed
+                                );
+                            }
                         }
-                        if report.failed > 0 {
-                            crate::t_log::lap_warn!(
-                                "{} thumbnails could not be moved out of the catalog",
+                        Err(error) => {
+                            crate::t_log::lap_warn!("Thumbnail store migration failed: {error}");
+                            return;
+                        }
+                    }
+                    match t_sqlite::AFile::migrate_legacy_thumbnail_fragments() {
+                        Ok(report) if report.files_migrated > 0 || report.failed > 0 => {
+                            crate::t_log::lap_info!(
+                                "Migrated {} legacy thumbnail fragments ({:.1} MB) into sharded store; {} failed",
+                                report.files_migrated,
+                                report.bytes_migrated as f64 / (1024.0 * 1024.0),
                                 report.failed
                             );
                         }
-                    }
-                    Err(error) => {
-                        crate::t_log::lap_warn!("Thumbnail store migration failed: {error}");
-                        return;
-                    }
-                }
-                match t_sqlite::AFile::migrate_legacy_thumbnail_fragments() {
-                    Ok(report) if report.files_migrated > 0 || report.failed > 0 => {
-                        crate::t_log::lap_info!(
-                            "Migrated {} legacy thumbnail fragments ({:.1} MB) into sharded store; {} failed",
-                            report.files_migrated,
-                            report.bytes_migrated as f64 / (1024.0 * 1024.0),
-                            report.failed
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        crate::t_log::lap_warn!("Legacy thumbnail migration skipped: {error}");
+                        Ok(_) => {}
+                        Err(error) => {
+                            crate::t_log::lap_warn!("Legacy thumbnail migration skipped: {error}");
+                        }
                     }
                 }
                 match t_sqlite::AFile::catalog_freelist_bytes() {

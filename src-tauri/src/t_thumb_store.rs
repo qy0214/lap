@@ -149,7 +149,18 @@ fn pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn return_conn(path: &Path, conn: Connection) {
+    if let Ok(mut map) = pool().lock() {
+        let stack = map.entry(path.to_path_buf()).or_default();
+        // A handful per shard is plenty: workers only hold one at a time.
+        if stack.len() < 4 {
+            stack.push(conn);
+        }
+    }
+}
+
 /// Borrow a pooled connection for `path`, run `f`, give it back.
+#[cfg(test)]
 fn with_shard<T>(path: &Path, f: impl FnOnce(&Connection) -> T) -> Option<T> {
     let borrowed = pool()
         .lock()
@@ -160,14 +171,84 @@ fn with_shard<T>(path: &Path, f: impl FnOnce(&Connection) -> T) -> Option<T> {
         None => open_shard(path).ok()?,
     };
     let result = f(&conn);
+    return_conn(path, conn);
+    Some(result)
+}
+
+fn message_indicates_corruption(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("not a database") || lower.contains("malformed") || lower.contains("corrupt")
+}
+
+fn error_is_corruption(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(code, message) => {
+            matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            ) || message.as_deref().is_some_and(message_indicates_corruption)
+        }
+        _ => message_indicates_corruption(&error.to_string()),
+    }
+}
+
+fn remove_shard_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut candidate = path.as_os_str().to_os_string();
+        candidate.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(candidate));
+    }
+}
+
+fn rebuild_corrupt_shard(path: &Path) {
     if let Ok(mut map) = pool().lock() {
-        let stack = map.entry(path.to_path_buf()).or_default();
-        // A handful per shard is plenty: workers only hold one at a time.
-        if stack.len() < 4 {
-            stack.push(conn);
+        map.remove(path);
+    }
+    remove_shard_files(path);
+    crate::t_log::lap_warn!("Rebuilding corrupted thumbnail shard {}", path.display());
+}
+
+/// Like `with_shard`, but returns the closure's SQLite result and rebuilds a
+/// corrupted shard once (the store is a disposable cache). `None` means the
+/// shard could not be opened even after one rebuild attempt.
+fn with_shard_result<T>(
+    path: &Path,
+    f: impl Fn(&Connection) -> rusqlite::Result<T>,
+) -> Option<rusqlite::Result<T>> {
+    for attempt in 0..2 {
+        let borrowed = pool()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.get_mut(path).and_then(std::vec::Vec::pop));
+        let conn = match borrowed {
+            Some(conn) => conn,
+            None => match open_shard(path) {
+                Ok(conn) => conn,
+                Err(error) => {
+                    if attempt == 0 && message_indicates_corruption(&error) {
+                        rebuild_corrupt_shard(path);
+                        continue;
+                    }
+                    return None;
+                }
+            },
+        };
+        match f(&conn) {
+            Ok(value) => {
+                return_conn(path, conn);
+                return Some(Ok(value));
+            }
+            Err(error) if attempt == 0 && error_is_corruption(&error) => {
+                drop(conn);
+                rebuild_corrupt_shard(path);
+            }
+            Err(error) => {
+                return_conn(path, conn);
+                return Some(Err(error));
+            }
         }
     }
-    Some(result)
+    None
 }
 
 /// Close pooled connections under `dir` so the files can be removed on Windows.
@@ -226,15 +307,14 @@ pub fn get(library_id: &str, key: &str, tier: u32) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
-    with_shard(&path, |conn| {
+    let result = with_shard_result(&path, |conn| -> rusqlite::Result<Option<Vec<u8>>> {
         let row: Option<(Vec<u8>, i64)> = conn
             .query_row(
                 "SELECT data, last_used FROM thumbs WHERE key = ?1 AND tier = ?2",
                 params![key, tier as i64],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()
-            .ok()?;
+            .optional()?;
         // Refresh the LRU stamp at most once an hour: a hit used to rewrite the
         // row on every read, which turned scrolling into a write storm.
         if let Some((data, last_used)) = row {
@@ -244,10 +324,11 @@ pub fn get(library_id: &str, key: &str, tier: u32) -> Option<Vec<u8>> {
                     params![now_ts(), key, tier as i64],
                 );
             }
-            return Some(data);
+            return Ok(Some(data));
         }
-        None
-    })?
+        Ok(None)
+    });
+    result.and_then(std::result::Result::ok).flatten()
 }
 
 /// Whether a shard row exists for this key/tier. Used by scan/refresh checks so
@@ -263,31 +344,27 @@ pub fn contains(library_id: &str, key: &str, tier: u32) -> bool {
     if !path.is_file() {
         return false;
     }
-    with_shard(&path, |conn| {
+    with_shard_result(&path, |conn| {
         conn.query_row(
             "SELECT 1 FROM thumbs WHERE key = ?1 AND tier = ?2 LIMIT 1",
             params![key, tier as i64],
             |_| Ok(()),
         )
         .optional()
-        .ok()
-        .flatten()
-        .is_some()
+        .map(|row| row.is_some())
     })
+    .and_then(std::result::Result::ok)
     .unwrap_or(false)
 }
 
-/// Insert or replace one thumbnail; trims the shard only when it is over budget.
-pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), String> {
-    let _access = cache_access()?;
+fn put_inner(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), String> {
     let dir = library_dir_inner(library_id)?;
     let path = shard_path(&dir, key);
-    let outcome = with_shard(&path, |conn| -> Result<(), String> {
+    let outcome = with_shard_result(&path, |conn| -> rusqlite::Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO thumbs (key, tier, last_used, data) VALUES (?1, ?2, ?3, ?4)",
             params![key, tier as i64, now_ts(), data],
-        )
-        .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
+        )?;
         // Checking the size is a couple of pragmas plus sidecar metadata; the
         // old code aggregated the whole shard on every insert.
         let bytes = shard_disk_bytes(conn, &path);
@@ -296,7 +373,17 @@ pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), St
         }
         Ok(())
     });
-    outcome.unwrap_or_else(|| Err("Failed to cache thumbnail: shard unavailable".to_string()))
+    match outcome {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) => Err(format!("Failed to cache thumbnail: {error}")),
+        None => Err("Failed to cache thumbnail: shard unavailable".to_string()),
+    }
+}
+
+/// Insert or replace one thumbnail; trims the shard only when it is over budget.
+pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), String> {
+    let _access = cache_access()?;
+    put_inner(library_id, key, tier, data)
 }
 
 /// Remove one cached thumbnail (used when the photo itself is deleted).
@@ -312,7 +399,7 @@ pub fn remove(library_id: &str, key: &str, tier: u32) {
     if !path.is_file() {
         return;
     }
-    match with_shard(&path, |conn| {
+    match with_shard_result(&path, |conn| {
         conn.execute(
             "DELETE FROM thumbs WHERE key = ?1 AND tier = ?2",
             params![key, tier as i64],
@@ -348,18 +435,15 @@ pub fn remove_many(library_id: &str, items: &[(String, u32)]) {
         }
     }
     for (path, group) in by_shard {
-        let outcome = with_shard(&path, |conn| -> Result<(), String> {
-            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let outcome = with_shard_result(&path, |conn| -> rusqlite::Result<()> {
+            let tx = conn.unchecked_transaction()?;
             {
-                let mut stmt = tx
-                    .prepare_cached("DELETE FROM thumbs WHERE key = ?1 AND tier = ?2")
-                    .map_err(|e| e.to_string())?;
+                let mut stmt = tx.prepare_cached("DELETE FROM thumbs WHERE key = ?1 AND tier = ?2")?;
                 for (key, tier) in &group {
-                    stmt.execute(params![key, *tier as i64])
-                        .map_err(|e| e.to_string())?;
+                    stmt.execute(params![key, *tier as i64])?;
                 }
             }
-            tx.commit().map_err(|e| e.to_string())
+            tx.commit()
         });
         match outcome {
             Some(Ok(())) => {}
@@ -447,6 +531,9 @@ pub fn clear(library_id: &str) -> Result<u64, String> {
     let dir = library_dir_inner(library_id)?;
     let before = used_bytes_in_dir(&dir);
     clear_dir(&dir)?;
+    // Remove the library directory too when it is now empty; keep it if
+    // something else (or another writer) still lives there.
+    let _ = std::fs::remove_dir(&dir);
     Ok(before)
 }
 
@@ -490,6 +577,7 @@ pub(crate) fn migrate_legacy_fragments(
     tier_for_key: &mut dyn FnMut(&str) -> Option<u32>,
 ) -> LegacyFragmentMigration {
     let mut report = LegacyFragmentMigration::default();
+    let mut attempted = 0u64;
     for root in roots {
         let Ok(library_entries) = std::fs::read_dir(root) else {
             continue;
@@ -567,6 +655,13 @@ pub(crate) fn migrate_legacy_fragments(
                         let Some(tier) = tier_for_key(&key) else {
                             continue;
                         };
+                        // Keep the cache I/O read lock across read → put → remove
+                        // so a concurrent cache-location migration cannot move
+                        // the source file out from under us mid-file.
+                        let Ok(_access) = cache_access() else {
+                            report.failed += 1;
+                            continue;
+                        };
                         let bytes = match std::fs::read(&file_path) {
                             Ok(bytes) => bytes,
                             Err(_) => {
@@ -574,7 +669,8 @@ pub(crate) fn migrate_legacy_fragments(
                                 continue;
                             }
                         };
-                        match put(library_id, &key, tier, &bytes) {
+                        attempted += 1;
+                        match put_inner(library_id, &key, tier, &bytes) {
                             Ok(()) => {
                                 let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                                 match std::fs::remove_file(&file_path) {
@@ -598,6 +694,14 @@ pub(crate) fn migrate_legacy_fragments(
                                     file_path.display()
                                 );
                             }
+                        }
+                        if attempted > 0 && attempted.is_multiple_of(2000) {
+                            crate::t_log::lap_info!(
+                                "Legacy thumbnail migration progress: {} attempted ({} migrated, {} failed)",
+                                attempted,
+                                report.files_migrated,
+                                report.failed
+                            );
                         }
                     }
                     let _ = std::fs::remove_dir(&prefix_path);
@@ -756,6 +860,22 @@ mod tests {
         );
         assert!(!contains(&library, "multi-a", 512));
         assert!(!contains(&library, "multi-b", 320));
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn corrupted_shard_is_rebuilt_and_put_succeeds() {
+        let library = format!("test-corrupt-{}", std::process::id());
+        let dir = library_dir(&library).unwrap();
+        let key = "corrupt-key";
+        let path = shard_path(&dir, key);
+        std::fs::write(&path, b"this is not a sqlite database").unwrap();
+        put(&library, key, 512, b"recovered-payload").unwrap();
+        assert_eq!(
+            get(&library, key, 512).as_deref(),
+            Some(&b"recovered-payload"[..])
+        );
+        assert!(contains(&library, key, 512));
         clear(&library).unwrap();
     }
 

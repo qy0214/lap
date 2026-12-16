@@ -4919,20 +4919,26 @@ impl AFile {
     /// left for `clean_unused_cache`.
     pub fn migrate_legacy_thumbnail_fragments(
     ) -> Result<crate::t_thumb_store::LegacyFragmentMigration, String> {
+        // Batch-load key → tier once instead of issuing a point query per legacy
+        // file; the map stays scoped to this startup maintenance task.
         let conn = open_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT thumb_size FROM athumbs
-                 WHERE thumb_key = ?1 AND thumb_size IS NOT NULL LIMIT 1",
+                "SELECT thumb_key, thumb_size FROM athumbs
+                 WHERE thumb_key IS NOT NULL AND thumb_size IS NOT NULL",
             )
             .map_err(|e| e.to_string())?;
-        let mut lookup = |key: &str| -> Option<u32> {
-            stmt.query_row(params![key], |row| row.get::<_, i64>(0))
-                .optional()
-                .ok()
-                .flatten()
-                .map(thumb_tier)
-        };
+        let mut tiers: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (key, size) = row.map_err(|e| e.to_string())?;
+            tiers.entry(key).or_insert_with(|| thumb_tier(size));
+        }
+        let mut lookup = |key: &str| tiers.get(key).copied();
         let roots = crate::t_cache_storage::legacy_cache_roots();
         Ok(crate::t_thumb_store::migrate_legacy_fragments(
             &roots,

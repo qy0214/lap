@@ -3121,10 +3121,11 @@ impl AThumb {
                 failures.remove(&refresh_failure_key("thumbnail", file_id));
             }
             // Pixels now go straight to the sharded store via insert()
-            // (thumbstore::put with an inline-BLOB fallback), so the legacy
-            // per-file disk cache is no longer written. Existing files stay
-            // readable through the hydrate fallback and migrate naturally as
-            // thumbnails regenerate.
+            // (thumbstore::put); a failed shard write is reported instead of
+            // falling back to an inline catalog BLOB, so the legacy per-file
+            // disk cache is no longer written. Existing fragments are read
+            // through the hydrate fallback and moved into shards by startup
+            // maintenance.
         }
 
         athumb.insert()?;
@@ -7122,6 +7123,44 @@ mod thumb_store_integration_tests {
         assert!(
             !crate::t_thumb_store::contains(&library_id, &key, 64),
             "batch_delete must remove the shard row too"
+        );
+    }
+
+    #[test]
+    fn delete_unseen_in_album_removes_shard_rows() {
+        let (_fixture, _file, id, path) = catalog_photo("unseen.jpg");
+        let album_id: i64 = {
+            let conn = open_conn().unwrap();
+            conn.query_row(
+                "SELECT album_id FROM afolders WHERE id = (SELECT folder_id FROM afiles WHERE id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let library_id = AThumb::get_current_library_id();
+        let thumb = AThumb::new_for_library(
+            id,
+            path.to_str().unwrap(),
+            1,
+            1,
+            64,
+            RawDisplayOptions::default(),
+            &library_id,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let key = thumb.thumb_key.clone().unwrap();
+        thumb.insert().unwrap();
+        assert!(crate::t_thumb_store::contains(&library_id, &key, 64));
+        let deleted = AFile::delete_unseen_in_album(album_id, i64::MAX / 2).unwrap();
+        assert_eq!(deleted, 1);
+        assert!(
+            !crate::t_thumb_store::contains(&library_id, &key, 64),
+            "delete_unseen_in_album must remove the shard row"
         );
     }
 

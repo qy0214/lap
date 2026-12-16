@@ -59,19 +59,21 @@
 ### 2.2 运行期与磁盘旁证（本机实测，2026-12-16）
 
 - `%LOCALAPPDATA%\com.julyx10.lap\thumbstore\default` 目录存在（创建于 2026-12-15）；`%LOCALAPPDATA%\com.julyx10.lap` 下没有 `lap-thumbnail-cache` 碎片目录。
-- `app-config.json` 把 `thumbnail_cache_dir` 指到 `\\?\D:\hegre-archives\1111\lap-thumbnail-cache`；该目录下只有空的 `default/`，没有 `thumbstore/`（当前库为空）。
-- 目录库 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`：
+- `app-config.json` 把 `thumbnail_cache_dir` 指到 `\\?\D:\hegre-archives\1111\lap-thumbnail-cache`；该目录下只有空的 `default/`，没有 `thumbstore/`。
+- 目录库 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`（**纠正**：早前用 `mode=ro` 省略 `-wal` 重放，读出 0 行是假象；以下数字来自连同 `default.db-wal` 16 MB 一起复制到临时目录后打开的结果）：
   - 文件 1,950,478,336 B（约 1.95 GB），`page_size=4096`、`page_count=476,191`、`journal_mode=wal`、`auto_vacuum=0`、`user_version=30`；
-  - 表 `afiles` 0 行、`athumbs` 0 行，`freelist_count=474,702`（约 1.94 GB 空闲页）；
+  - 表 `afiles` 8,660 行、`athumbs` 8,654 行、`afolders` 162 行、`albums` 1 行；`athumbs.thumb_data` 非空 0 行、`thumb_key` 非空 8,654 行；
+  - `freelist_count=466,818`（约 1.91 GB 空闲页，按 4096 字节/页）；
   - 该库最后修改时间 2026-12-15 01:27，早于当前 `lap-dev` 构建物（`Lap.exe` 2026-12-16 00:47）与迁移 31，因此它是旧构建留下的状态；但恰好证明“空闲页不会被回收”的问题（见 F2）。
+- **VACUUM 实测**（N0）：把上述目录库复制到 `E:\lap-audit-vacuum.db` 后执行 `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`：文件从 **1,950,478,336 B → 37,593,088 B（约 35.8 MiB）**，`page_count` 476,191 → 9,178，`freelist_count` 466,818 → **0**；`afiles`/`athumbs` 行数保持 8,660/8,654，`user_version=30`、`auto_vacuum=0` 不变。
 - `crash.log` 只有历史 ndarray 广播 panic 记录（本次未复现新崩溃）。
 
-**注意**：当前本机目录库没有文件记录，无法用磁盘样本证明“新导入后 shard 增长”；只能由代码、单测（含并发写 shard 用例）与以上目录存在性确认新写入路径。
+**注意**：当前本机两个可能缓存根（自定义根与 `%LOCALAPPDATA%\thumbstore`）都没有 shard/旧碎片文件，8,654 行 `athumbs` 只有 `thumb_key` 而无像素缓存，因此下次浏览/扫描会按 miss 重新生成；无法用本机现有样本证明“新导入后 shard 增长”，只能由代码、单测（含并发写与损坏自愈用例）确认新写入路径。
 
 ### 2.3 结论（给用户的直接答复）
 
 - 缩略图像素主存储：**是数据库文件**——`<缩略图缓存根>/thumbstore/<library_id>/thumb-00.db … thumb-1f.db`（SQLite，32 分片，每片预算 96 MB，LRU 淘汰）。
-- **不是**“所有旧碎片都已自动消失”：旧 `lap-thumbnail-cache/<library_id>/<album_id>/<2字符>/<hash>.(jpg|webp|png)` 仍在只读兼容读取；只有重新生成或手工清理后才会减少。历史碎片不会自动删除，也没有自动转入 shard 的迁移。
+- **不是**“所有旧碎片都会立刻消失”：旧 `lap-thumbnail-cache/<library_id>/<album_id>/<2字符>/<hash>.(jpg|webp|png)` 仍可只读兼容读取；S10 已加入启动后台迁移（`migrate_legacy_thumbnail_fragments`）把被引用的旧碎片写入 shard 后删除，未被 `athumbs.thumb_key` 引用的孤儿仍留在旧目录，交给 `clean_unused_cache`。
 
 ---
 
@@ -133,7 +135,7 @@
 ### F2 🔴 目录库 VACUUM 只在 `moved > 0` 时触发；空闲页可永久占住 GB 级空间
 
 - **证据**：`src-tauri/src/lib.rs:469-488` 只有 `migrate_thumbs_to_store()` 返回 `moved > 0` 才调用 `vacuum_catalog()`；`Ok(report) if report.failed > 0` 分支只 `eprintln`。`t_sqlite.rs:6847-6915` 的 `migrate_thumbs_to_store` 只搬 `thumb_data IS NOT NULL` 的行。
-- **运行期实测**：`default.db` 0 行数据却有 474,702 空闲页（约 1.94 GB），`auto_vacuum=0`，总大小 1.95 GB；这个库下次启动 `moved=0`，**永远不会自动 VACUUM**。UI 也没有可回收空间提示或手动 vacuum 命令（`vacuum_catalog` 仅被 `lib.rs` 这一处调用）。
+- **运行期实测**：`default.db` 8,660 afiles / 8,654 athumbs（`thumb_data` 均为 NULL）却有 466,818 空闲页（约 1.91 GB），`auto_vacuum=0`，总大小 1.95 GB；这个库下次启动 `moved=0`，**永远不会自动 VACUUM**。UI 也没有可回收空间提示或手动 vacuum 命令（`vacuum_catalog` 仅被 `lib.rs` 这一处调用）。备份副本实测 VACUUM 后 1.95 GB → 35.8 MiB、freelist 归零（§2.2）。
 - **影响**：仅“旧库迁移过一次但迁移后腾出的页/后来删除产生的页”就足以留下 GB 级垃圾；还可能持续拖慢备份、复制和 `get_library_info` 显示。
 - **修复方向**：启动维护按 `freelist_count * page_size` 判定（例如 ≥128 MB 或空闲页占比 ≥20%）独立触发 VACUUM，而不是绑定 `moved > 0`；失败写 `t_log` 并在下次重试；可顺手显示可回收字节数；补测试（见 §5 S2）。
 
@@ -265,7 +267,7 @@
    - 可选：模拟 `moved=0` 但 freelist 超阈值时维护函数仍触发 vacuum（把判定逻辑抽成纯函数便于单测）。
 4. **验收**
    - 全 Rust 门禁绿；
-   - 对当前机器 1.95 GB 空库做一次**备份后**手动验证（可写临时脚本调用或临时环境变量开关触发，验证后移除）：VACUUM 后 `page_count` 大幅下降、`freelist_count` 归零、文件大小显著缩小（预期从 ~1.95 GB 降至 MB 级）。
+   - ~~对当前机器 1.95 GB 空库做一次备份后手动验证~~ **N0 已完成**：备份副本 VACUUM 后 1.95 GB → 35.8 MiB、`freelist_count` 466,818 → 0（§2.2）。
 
 #### S3 缓存位置迁移、库删除与并发锁覆盖 thumbstore（修 F3）
 
@@ -420,16 +422,19 @@ cargo tree -d --prefix none --format "{p}" --color never
 ```
 
 ```python
-# 运行期旁证（只读）
+# 运行期旁证（复制 default.db + -wal 到临时目录后以读写方式打开，避免漏掉 WAL）
 import sqlite3
-p = r"C:\Users\Admin\AppData\Local\com.julyx10.lap\libraries\default.db"
-con = sqlite3.connect("file:" + p.replace("\\", "/") + "?mode=ro", uri=True)
+p = r"E:\lap-audit-vacuum.db"  # Copy-Item default.db* 后
+con = sqlite3.connect(p)
 cur = con.cursor()
 print(cur.execute("PRAGMA page_count").fetchone(), cur.execute("PRAGMA page_size").fetchone())
 print(cur.execute("PRAGMA freelist_count").fetchone(), cur.execute("PRAGMA auto_vacuum").fetchone())
 print(cur.execute("SELECT COUNT(*) FROM afiles").fetchone(), cur.execute("SELECT COUNT(*) FROM athumbs").fetchone())
-# page_count=476191, page_size=4096, freelist_count=474702, auto_vacuum=0,
-# afiles=0, athumbs=0；文件大小 1,950,478,336 B
+con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+con.execute("VACUUM"); con.commit()
+# before: page_count=476191, page_size=4096, freelist_count=466818, auto_vacuum=0,
+#         afiles=8660, athumbs=8654; 文件 1,950,478,336 B
+# after : 37,593,088 B, page_count=9178, freelist_count=0
 ```
 
 ---
@@ -589,3 +594,17 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 - 不做 macOS/Linux 打包、不签名、不推送远端（除非维护者明确指示）。
 - 不在没有 N0 实测数据的情况下宣称导入吞吐/迁移耗时提升；不重写 FTS/搜索/向量检索；不重写 `athumbs` IPC 结构。
 - N3 未完成前不删除 `dependency-watch.yml` 的已知公告记录。
+
+### 9.5 第九轮执行记录（2026-12-16）
+
+| 步骤 | 状态 | 本轮完成内容 |
+|---|---|---|
+| N0 | ✅ 部分完成（可本地验证项已做） | ① 备份目录库 VACUUM 实测：1.95 GB → 35.8 MiB（37,593,088 B），`page_count` 476,191 → 9,178，`freelist_count` 466,818 → 0，行数 8,660/8,654 不变；② shard 命中/二次扫描不重生成由新增单测（`needs_refresh=false` + `batch_delete` 清理）锁定；③ 缓存位置迁移/取消回滚由 `t_cache_storage` 新增测试锁定；④ 删除链由 `batch_delete` 与 `delete_unseen_in_album` 测试锁定。**未做**：真实 UI 启动下的 shard 增长/二次扫描日志实测（本机缓存目录无 shard 且不宜扰动真实库），以及真实 15 万张库吞吐复测。 |
+| N1 | ✅ 完成 | ① `lib.rs` 启动维护先检查 `t_cache_storage::root()`，不可用只记一条 `lap_warn` 并跳过两项缩略图迁移（VACUUM 检查仍执行）；② `migrate_legacy_thumbnail_fragments` 改为一次性批量装载 `thumb_key → tier`（`HashMap`），消除逐文件点查；③ 迁移进度每 2,000 个文件写 `lap_info`；④ 单文件 read→put→remove 期间持 `access()` 读锁（`put_inner` 无递归读锁），与缓存位置迁移互斥；⑤ 修正 `t_sqlite.rs` 过期“inline-BLOB fallback”注释；⑥ `t_thumb_store::clear` 删除空 library 目录（`clear_library_under` 原已删除）。 |
+| N2 | ✅ 完成 | `t_thumb_store` 新增 `with_shard_result`/`error_is_corruption`/`message_indicates_corruption`/`rebuild_corrupt_shard`：打开失败或查询返回 `DatabaseCorrupt`/`NotADatabase`/“malformed/corrupt/not a database”时，清空该 shard 的 `.db/-wal/-shm` 并重建重试一次并写 `lap_warn`；`put/get/contains/remove/remove_many` 均接入。新增用例：向 shard 写入假数据后 `put/get/contains` 成功。 |
+| N3 | ⛔ 阻塞（网络已查最新版仍无修复） | 已联网确认 `little_exif` 最新版本仍为 **0.6.23**（`quick-xml ^0.37.5` 依赖未变），无包管理器可升级版本；未做替换 little_exif 的大改（仅 t_image.rs 两处路径，建议单独任务：用项目内 `quick-xml 0.42.0`/kamadak-exif 替代或上游提交 PR）。`KNOWN_ADVISORIES` 保留、S7 扩展名 guard 仍有效。 |
+| N4 | ⛔ 阻塞（需可推送/有权限环境） | 本地已做 YAML 解析与 ffmpeg 脚本现有文件哈希校验；无法代替远端 `workflow_dispatch`（`dependency-watch`、`fuzz-nightly`、`pr-build`、`release` 首跑）与 `scripts/tests`（需 bash）。待维护者推送后执行并回填结果。 |
+| N5 | ⏭ 延后（可选） | 本轮未继续拆分 `t_sqlite/file.rs`（5,124 行）等；留作独立机械重构批次。 |
+| N6 | ✅ 完成（测试部分） | `t_cache_storage` 新增：`destination_with_thumbstore_counts_as_content`、`cancelling_sharded_thumbstore_migration_rolls_back_both_trees`；`t_sqlite` 集成新增 `delete_unseen_in_album_removes_shard_rows`；S3 已有 thumbstore 迁移计数/复制/清理用例。文档侧明确“单实例运行/迁移前关闭池连接”前提（见上述 N1 锁）。
+
+本轮 N1/N2/N6 后门禁（`cargo test --lib -- --test-threads=1`）：**510 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings` 0；`count_unwraps.py --check` 166 ≤ 166；`count_casts.py` 已复核 **21/33/44（危险 cast 98）**，与 `CAST_BASELINE.txt` 一致。前端未改源码。
