@@ -1,0 +1,333 @@
+aligned v0.4.3
+aligned-vec v0.6.4
+alloc-no-stdlib v2.0.4
+alloc-no-stdlib v3.0.0
+alloc-stdlib v0.2.4
+alloc-stdlib v0.3.0
+anndists v0.1.5
+anstream v1.0.1
+anstyle-query v1.1.6
+anstyle-wincon v3.0.12
+arboard v3.7.0
+arg_enum_proc_macro v0.3.4 (proc-macro)
+as-slice v0.2.1
+av-scenechange v0.14.1
+av1-grain v0.2.5
+aws-lc-rs v1.20.0
+aws-lc-sys v0.48.0
+base64 v0.13.1
+base64 v0.22.1
+base64 v0.23.1
+bitflags v2.13.2
+blake3 v1.8.9
+block-buffer v0.10.4
+block-buffer v0.12.2
+brotli v8.0.4
+brotli v9.1.5
+brotli-decompressor v5.0.3
+brotli-decompressor v6.4.2
+byteorder v1.5.1
+camino v1.2.6
+cargo-platform v0.1.9
+cargo_metadata v0.19.2
+cargo_toml v1.0.1
+cc v1.14.0
+cfb v0.14.0
+chacha20 v0.10.2
+chrono v0.4.46
+cmake v0.1.58
+cpufeatures v0.2.17
+cpufeatures v0.3.2
+crypto-common v0.1.7
+crypto-common v0.2.2
+cssparser v0.37.0
+cssparser-macros v0.7.1 (proc-macro)
+csv v1.4.0
+darling v0.20.11
+darling v0.24.1
+darling_core v0.20.11
+darling_core v0.24.1
+darling_macro v0.20.11 (proc-macro)
+darling_macro v0.24.1 (proc-macro)
+derive_builder v0.20.2
+derive_builder_core v0.20.2
+derive_builder_macro v0.20.2 (proc-macro)
+derive_more v2.1.1
+derive_more-impl v2.1.1 (proc-macro)
+digest v0.10.7
+digest v0.11.3
+dirs v5.0.1
+dirs v7.0.0
+dirs-sys v0.4.1
+dirs-sys v0.5.0
+displaydoc v0.2.7 (proc-macro)
+dom_query v0.28.0
+dpi v0.1.2
+drag v2.1.1 (C:\Users\Admin\Desktop\lap-dev\src-tauri\vendor\drag)
+embed-resource v3.0.12
+env_filter v2.1.0
+env_logger v0.11.13
+equator v0.4.2
+equator-macro v0.4.2 (proc-macro)
+erased-serde v0.4.11
+exiftool-rs v1.0.0
+exr v1.74.3
+fast_image_resize v5.5.0
+fastrand v2.5.0
+fearless_simd_macros v0.1.0 (proc-macro)
+flate2 v1.1.11
+foldhash v0.1.5
+foldhash v0.2.0
+futures v0.3.34
+futures-executor v0.3.34
+futures-macro v0.3.34 (proc-macro)
+futures-util v0.3.34
+generic-array v0.14.7
+gethostname v1.1.0
+getrandom v0.2.17
+getrandom v0.3.4
+getrandom v0.4.4
+h2 v0.4.21
+half v2.7.1
+hash32 v0.3.1
+hashbrown v0.12.3
+hashbrown v0.15.5
+hashbrown v0.17.2
+hashlink v0.12.3
+heapless v0.9.4
+hnsw_rs v0.3.5
+html5ever v0.39.0
+hybrid-array v0.4.16
+hyper v1.13.1
+hyper-rustls v0.27.10
+hyper-util v0.1.22
+ico v0.6.0
+icu_collections v2.4.0
+icu_locale_core v2.4.0
+icu_normalizer v2.4.0
+icu_properties v2.4.0
+icu_provider v2.4.0
+idna v1.1.0
+idna_adapter v1.2.2
+image v0.25.10
+indexmap v1.9.3
+indexmap v2.15.0
+infer v0.22.0
+itertools v0.11.0
+itertools v0.12.1
+itertools v0.14.0
+jobserver v0.1.35
+json-patch v4.2.0
+jsonptr v0.7.1
+jxl-jbr v0.2.1
+jxl-oxide v0.12.6
+keyboard-types v0.8.3
+libloading v0.8.9
+libsqlite3-sys v0.41.0
+libz-sys v1.1.33
+little_exif v0.6.23
+log v0.4.35
+macro_rules_attribute v0.2.3
+markup5ever v0.39.0
+mbrotli v0.5.23
+md-5 v0.10.6
+miniz_oxide v0.8.9
+miniz_oxide v0.9.1
+mio v1.2.6
+mmap-rs v0.7.0
+monostate v0.1.18
+monostate-impl v0.1.18 (proc-macro)
+muda v0.20.0
+multiversion v0.8.1
+multiversion-macros v0.8.1 (proc-macro)
+nom v7.1.3
+nom v8.0.0
+normpath v1.5.2
+num-derive v0.4.2 (proc-macro)
+onig v6.5.3
+onig_sys v69.9.3
+opener v0.7.2
+ort v2.0.0-rc.10
+os_info v3.15.0
+parking_lot v0.12.5
+parking_lot_core v0.9.12
+pastey v0.1.1 (proc-macro)
+pastey v0.2.3 (proc-macro)
+pcre2 v0.2.11
+pcre2-sys v0.2.10
+phf v0.13.1
+phf_codegen v0.13.1
+phf_generator v0.13.1
+phf_macros v0.13.1 (proc-macro)
+plist v1.10.5
+png v0.18.1
+potential_utf v0.1.6
+ppv-lite86 v0.2.21
+profiling v1.0.18
+profiling-procmacros v1.0.18 (proc-macro)
+quick-xml v0.37.5
+quick-xml v0.42.0
+rand v0.10.5
+rand v0.8.8
+rand_chacha v0.3.1
+rand_core v0.10.1
+rand_core v0.6.4
+rav1e v0.8.1
+ravif v0.13.0
+rayon-cond v0.3.0
+reqwest v0.12.28
+reqwest v0.13.5
+rfd v0.17.2
+ring v0.17.14
+rstar v0.14.0
+rusqlite v0.44.0
+rustc_version v0.4.1
+rustls v0.23.49
+rustls-pki-types v1.16.0
+rustls-platform-verifier v0.7.1
+rustls-webpki v0.103.17
+same-file v1.0.6
+schemars v0.8.22
+schemars_derive v0.8.22 (proc-macro)
+selectors v0.38.0
+semver v1.0.28
+serde v1.0.230
+serde-untagged v0.1.9
+serde_core v1.0.230
+serde_derive v1.0.230 (proc-macro)
+serde_derive_internals v0.29.1
+serde_json v1.0.157
+serde_repr v0.1.21 (proc-macro)
+serde_spanned v1.1.3
+serde_urlencoded v0.7.1
+serde_with v3.25.0
+serde_with_macros v3.25.0 (proc-macro)
+serialize-to-javascript v0.1.2
+serialize-to-javascript-impl v0.1.2 (proc-macro)
+servo_arc v0.4.3
+sha1 v0.10.7
+sha2 v0.10.9
+sha2 v0.11.3
+smallvec v1.16.6
+smallvec v2.0.0-alpha.10
+socket2 v0.6.7
+softbuffer v0.4.8
+spm_precompiled v0.1.4
+stable_deref_trait v1.2.1
+string_cache v0.9.0
+string_cache_codegen v0.6.1
+syn v2.0.119
+syn v3.0.10
+synstructure v0.14.0
+tao v0.37.3
+tauri v2.12.7
+tauri-build v2.7.6
+tauri-codegen v2.7.6
+tauri-macros v2.7.6 (proc-macro)
+tauri-plugin v2.7.4
+tauri-plugin-aptabase v1.3.0
+tauri-plugin-dialog v2.8.4
+tauri-plugin-fs v2.7.1
+tauri-plugin-os v2.4.0
+tauri-plugin-process v2.4.0
+tauri-plugin-updater v2.14.1
+tauri-plugin-window-state v2.5.0
+tauri-runtime v2.12.4
+tauri-runtime-wry v2.12.5
+tauri-utils v2.10.4
+tauri-winres v0.3.7
+tempfile v3.27.0
+thiserror v1.0.69
+thiserror v2.0.21
+thiserror-impl v1.0.69 (proc-macro)
+thiserror-impl v2.0.21 (proc-macro)
+tiff v0.11.3
+tinystr v0.8.5
+tokenizers v0.20.4
+tokio v1.54.2
+tokio-macros v2.7.2 (proc-macro)
+tokio-rustls v0.26.6
+tokio-util v0.7.20
+toml v1.2.3+spec-1.1.0
+toml_datetime v1.1.3+spec-1.1.0
+tower v0.5.3
+tower-http v0.6.11
+trash v3.3.1
+typenum v1.20.1
+unicode-normalization-alignments v0.1.12
+ureq v2.12.1
+url v2.5.9
+urlpattern v0.6.0
+uuid v1.29.3
+v_frame v0.3.9
+vswhom v0.1.0
+vswhom-sys v0.1.3
+walkdir v2.5.1
+web_atoms v0.2.6
+webpki-roots v0.26.11
+webpki-roots v1.0.12
+webview2-com v0.39.1
+webview2-com-macros v0.8.1 (proc-macro)
+webview2-com-sys v0.39.1
+winapi-util v0.1.11
+window-vibrancy v0.8.1
+windows v0.44.0
+windows v0.48.0
+windows v0.52.0
+windows v0.61.3
+windows v0.62.2
+windows-collections v0.2.0
+windows-collections v0.3.2
+windows-core v0.52.0
+windows-core v0.58.0
+windows-core v0.61.2
+windows-core v0.62.2
+windows-future v0.2.1
+windows-future v0.3.2
+windows-implement v0.52.0 (proc-macro)
+windows-implement v0.58.0 (proc-macro)
+windows-implement v0.60.2 (proc-macro)
+windows-interface v0.52.0 (proc-macro)
+windows-interface v0.58.0 (proc-macro)
+windows-interface v0.59.3 (proc-macro)
+windows-link v0.1.3
+windows-link v0.101.0
+windows-link v0.2.1
+windows-numerics v0.2.0
+windows-numerics v0.3.1
+windows-registry v0.101.0
+windows-result v0.101.0
+windows-result v0.2.0
+windows-result v0.3.4
+windows-result v0.4.1
+windows-strings v0.1.0
+windows-strings v0.101.0
+windows-strings v0.4.2
+windows-strings v0.5.1
+windows-sys v0.101.0
+windows-sys v0.48.0
+windows-sys v0.59.0
+windows-sys v0.61.2
+windows-targets v0.42.2
+windows-targets v0.48.5
+windows-targets v0.52.6
+windows-threading v0.1.0
+windows-threading v0.2.1
+windows-version v0.1.7
+windows_x86_64_msvc v0.42.2
+windows_x86_64_msvc v0.48.5
+windows_x86_64_msvc v0.52.6
+winreg v0.56.0
+wry v0.57.4
+yoke v0.8.4
+yoke-derive v0.8.4 (proc-macro)
+zerocopy v0.8.66
+zerocopy-derive v0.8.66 (proc-macro)
+zerofrom v0.1.8
+zerofrom-derive v0.1.8 (proc-macro)
+zeroize v1.9.2
+zeroize_derive v1.5.0 (proc-macro)
+zerotrie v0.2.5
+zerovec v0.11.9
+zerovec-derive v0.11.7 (proc-macro)
+zip v9.9.0

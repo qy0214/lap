@@ -1,0 +1,118 @@
+name: Dependency watch
+
+# Weekly dependency snapshot (T12): `cargo audit` for advisories and
+# `cargo tree -d` for duplicate crates. Any new finding opens (or comments on)
+# a single open issue labelled `dependencies` instead of failing silently.
+# This runs here and not in the local dev environment because `cargo audit`
+# needs the RustSec advisory database, which the local network cannot reach.
+
+on:
+  schedule:
+    # Mondays 03:00 UTC.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  dependency-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Collect cargo audit snapshot
+        id: audit
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set +e
+          cargo audit --json > audit.json 2> audit.err
+          status=$?
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          count=$(jq -r '.vulnerabilities.count // 0' audit.json 2>/dev/null || echo 0)
+          echo "vulnerabilities=$count" >> "$GITHUB_OUTPUT"
+          echo "cargo audit exit: $status, vulnerabilities: $count"
+
+      - name: Compare duplicate crates with the baseline
+        id: compare
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set -e
+          cargo tree -d --prefix none --format "{p}" --color never \
+            | sed -E 's/[[:space:]]+\(\*\)$//' \
+            | grep -v '^Lap ' | sort -u > "$RUNNER_TEMP/duplicates.txt"
+          comm -13 ../scripts/cargo_tree_duplicates.baseline.txt "$RUNNER_TEMP/duplicates.txt" \
+            > "$RUNNER_TEMP/new_duplicates.txt" || true
+          echo "--- new duplicate crates ---"
+          cat "$RUNNER_TEMP/new_duplicates.txt"
+          if [ -s "$RUNNER_TEMP/new_duplicates.txt" ]; then
+            echo "drift=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "drift=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-snapshot
+          path: |
+            src-tauri/audit.json
+            src-tauri/audit.err
+            ${{ runner.temp }}/duplicates.txt
+            ${{ runner.temp }}/new_duplicates.txt
+
+      - name: Report drift in an issue
+        if: steps.audit.outputs.status != '0' || steps.compare.outputs.drift == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -e
+          body="$RUNNER_TEMP/drift.md"
+          {
+            echo "Weekly dependency watch found findings since the last baseline."
+            echo
+            echo "## cargo audit (exit ${{ steps.audit.outputs.status }}, ${{ steps.audit.outputs.vulnerabilities }} vulnerabilities)"
+            echo
+            echo '```'
+            jq -r '.vulnerabilities.list[]? | "\(.advisory.id) \(.advisory.title) (\(.package.name) \(.package.version))"' src-tauri/audit.json 2>/dev/null || true
+            jq -r '.warnings[]? | "warning: \(.package.name) \(.package.version): \(.advisory.id)"' src-tauri/audit.json 2>/dev/null || true
+            echo '```'
+            if [ -s src-tauri/audit.err ]; then
+              echo "<details><summary>cargo audit stderr</summary>"
+              echo
+              echo '```'
+              tail -n 20 src-tauri/audit.err
+              echo '```'
+              echo
+              echo "</details>"
+            fi
+            echo
+            echo "## New duplicate crates (vs scripts/cargo_tree_duplicates.baseline.txt)"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/new_duplicates.txt" 2>/dev/null || true
+            echo '```'
+            echo
+            echo "Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > "$body"
+          gh label create dependencies --color 0e8a16 --description "Automated dependency drift watch" --force >/dev/null 2>&1 || true
+          existing=$(gh issue list --label dependencies --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body"
+          else
+            gh issue create --title "Dependency drift detected ($(date -u +%Y-%m-%d))" --body-file "$body" --label dependencies
+          fi
