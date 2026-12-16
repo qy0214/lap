@@ -168,3 +168,33 @@ jobs:
         run: |
           echo "### windows-x64" >> "$GITHUB_STEP_SUMMARY"
           echo "Typecheck, component tests, unwrap baseline, clippy and Rust tests gate this job." >> "$GITHUB_STEP_SUMMARY"
+
+  # Real-browser check for the tag-filter Escape ordering bug: jsdom cannot show
+  # the microtask order between capture and bubble listeners, so this runs in
+  # Edge (installed on the Windows runner) via playwright-core, with no browser
+  # download. It is a separate job on purpose: the main gate above stays the
+  # gate, while browser behaviour still gets a visible red check.
+  browser-tests:
+    runs-on: windows-2022
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - name: Install frontend dependencies
+        working-directory: src-vite
+        run: pnpm install --frozen-lockfile
+
+      - name: Tag filter browser test
+        working-directory: src-vite
+        run: pnpm run test:browser

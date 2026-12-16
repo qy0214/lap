@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 
-// Run with PLAYWRIGHT_MODULE pointing to an installed Playwright package.
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
+// Uses playwright-core so no browser bundle has to be downloaded: the system
+// Edge (or PLAYWRIGHT_CHANNEL) supplies the browser, and PLAYWRIGHT_MODULE can
+// still point at a full `playwright` install.
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 
 test('native Escape dispatch gives preview priority and rechecks deferred state', async () => {
   const source = fs.readFileSync(new URL('../src/components/Tag.vue', import.meta.url), 'utf8');
@@ -13,7 +15,7 @@ test('native Escape dispatch gives preview priority and rechecks deferred state'
   const handler = ts.transpile(source.slice(start, source.indexOf('function selectTag(', start)), {
     target: ts.ScriptTarget.ES2022,
   });
-  const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL });
+  const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge' });
   try {
     const page = await browser.newPage();
     for (const mode of ['preview', 'ordinary', 'inactive', 'disposed', 'dialog']) {

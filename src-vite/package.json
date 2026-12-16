@@ -34,6 +34,7 @@
     "test:update-channel": "node --test tests/updateChannel.test.ts",
     "test:component": "vitest run --config vitest.config.js",
     "test:locales": "node --test tests/localeKeys.test.mjs",
+    "test:browser": "node --test tests/tagFilter.browser.test.mjs",
     "test:all": "node --experimental-vm-modules --test tests/afAreaOverlay.test.mjs tests/afAreaPersistence.test.mjs tests/afAreaShortcut.test.mjs tests/albumRecovery.test.mjs tests/animatedHoverPreview.test.mjs tests/appearance.test.mjs tests/batchRename.test.mjs tests/browserFilterScope.test.mjs tests/captureMetadata.test.mjs tests/cloudFileRefresh.test.mjs tests/copyFilePaths.test.mjs tests/cullingPersistence.test.mjs tests/datePicker.test.mjs tests/dedupKeep.test.mjs tests/dialogTitle.test.mjs tests/dragMoveReconcile.test.mjs tests/excludedFoldersTree.test.mjs tests/external-drag.test.mjs tests/external-drop.test.mjs tests/favoritesFilter.test.mjs tests/fileActions.test.mjs tests/fileInfoMetadata.test.mjs tests/filePreviewToggle.test.mjs tests/filterSelection.test.mjs tests/folderDeletion.test.mjs tests/folderRefresh.test.mjs tests/folderTempView.test.mjs tests/hoverInfoTooltip.test.mjs tests/imageEditorPersistence.test.mjs tests/imageNavigator.test.ts tests/imageNavigatorLifecycle.test.mjs tests/imageViewerUi.test.mjs tests/importPairing.test.mjs tests/libraryPanelVisibility.test.mjs tests/locationBreadcrumb.test.mjs tests/map-clusters.test.mjs tests/montageLayout.test.ts tests/montagePersistence.test.mjs tests/nativeDrag.test.mjs tests/nativeJxl.test.mjs tests/offlineCatalog.test.mjs tests/previewWindow.test.mjs tests/rawDisplay.test.mjs tests/searchableOptions.test.mjs tests/searchableSelectState.test.mjs tests/selectionPanel.test.mjs tests/shortcutsLayout.test.mjs tests/sidebarCounts.test.mjs tests/sliceSource.test.mjs tests/smartAlbumRules.test.mjs tests/startup.test.mjs tests/systemLocale.test.mjs tests/tagFilter.test.mjs tests/tagTree.test.mjs tests/themes.test.mjs tests/thumbnail-scheduler.test.mjs tests/thumbnailSpacing.test.mjs tests/updateChannel.test.ts tests/videoDirectStream.test.mjs tests/viewFocus.test.mjs tests/xmpWriteback.test.mjs"
   },
   "dependencies": {
@@ -64,6 +65,7 @@
     "autoprefixer": "^10.4.27",
     "daisyui": "5.8.3",
     "jsdom": "^31.3.0",
+    "playwright-core": "^1.66.0",
     "postcss": "^8.5.23",
     "prettier": "^3.8.1",
     "tailwindcss": "^4.2.2",
