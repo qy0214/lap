@@ -1,9 +1,9 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `68e85ee9`、文档提交见 §13.7–§13.9，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.9；§13.6 为计划，§13.7 为第十六轮执行记录，§13.8 为第十七轮复核与下一步计划，§13.9 为第十八轮执行记录）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `68e85ee9`、文档提交见 §13.7–§13.10，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-17（持续更新至 §13.10；§13.6 为计划，§13.7 为第十六轮执行记录，§13.8 为第十七轮复核与下一步计划，§13.9 为第十八轮执行记录，§13.10 为第十九轮复核与下一步计划）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
-说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.9 为第九至十八轮执行记录与下一步计划。
+说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13.10 为第九至十九轮执行记录与下一步计划。
 
 ---
 
@@ -17,7 +17,7 @@
 2. **旧碎片文件已纳入启动迁移，但仅限被 `athumbs.thumb_key` 引用的文件**：`lap-dev` 仍保留对旧目录文件的**只读兼容**（`read_thumb_cache_bytes` / `hydrate_output_bytes_for_library`）；S10/N1 后启动维护先搬 `athumbs.thumb_data` 的内联 BLOB，再由 `migrate_legacy_thumbnail_fragments` 把被引用的旧碎片写入 shard 后删除（批量加载 `thumb_key→tier`、每 2,000 个进度日志、单文件持 `access()` 读锁），未被引用的孤儿仍留在旧目录，交给 `clean_unused_cache`。
 3. **当前机器上的工作目录 `lap-main` 不是这套实现**：`lap-main`（v0.4.1 快照，无 `.git`、无 `t_thumb_store.rs`）仍在 `t_sqlite.rs:8420-8457` 通过 `write_thumb_cache_bytes` 写每张一个 `.jpg/.webp/.png` 文件。因此“软件”若指 `lap-dev` 构建物，结论为**是**；若指 `lap-main` 快照，结论为**否**。本报告的审计与后续修复对象是 `lap-dev`。
 
-### 0.2 审计总评（更新至代码 HEAD `68e85ee9`，最新执行记录见 §13.9）
+### 0.2 审计总评（更新至代码 HEAD `68e85ee9`，最新复核与计划见 §13.10）
 
 当前门禁：clippy 0、Rust 单测 **525 passed / 0 failed / 11 ignored**（2026-12-16 复跑 30.74 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**、重复 crate **329** = 基线；前端本轮未改源码，沿用上轮门禁（三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 
@@ -1435,4 +1435,57 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
   - **U13/U5**：未 push，远端 CI/`release.yml` 验证仍阻塞；
   - **U21（P3 可选）**：结构拆分未做；**U14/U15**：4 条 audit warning、Q17 孤儿 shard 继续跟踪。
   - **U19 未覆盖**：未做 100k 旧碎片（本轮按计划以 10k 实测，不做外推）；未单独测 `index_album` 后台完整扫描的端到端锁等待（已直接测量同读/写锁的 `import_file`、`get_album_visible_counts`、`begin_file_refresh_batch`、`remove_library`）。
+
+---
+
+## 13.10 第十九轮审计复核与下一步修复计划（2026-12-17）
+
+### 13.10.1 当前状态基线（本轮仅复核与更新文档，未改业务代码、未触碰真实 profile）
+
+- **代码/文档基线**：代码提交 `68e85ee9 fix(build): use object form for beforeDevCommand cwd (Q23)`，最新文档提交 `0d680003 docs(audit): record round-18 execution for U18 and U19`；仅本地提交，未 push；版本号 `0.0.4`，正式 identifier `com.julyx10.lap`。
+- **门禁基线（§13.9 复跑）**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；`cargo clippy --all-targets -- -D warnings` **exit 0**；unwrap 166 ≤ 166；危险 cast 98（21/33/44）；audit 0 vulnerabilities / 4 warnings；tree 329=基线；Rust 67 文件 / 73,202 行。
+- **发布候选产物（§13.7.2，Q23 后未重建）**：
+  - `src-tauri/target/release/Lap.exe`：78,039,040 B，SHA-256 `F81CC7325D81856B7334E9C0BBBD2B0BFC12905CC5D5D886998603BFFD778A04`；
+  - MSI：250,331,136 B，SHA-256 `6768D1713745B355379066AA2BAAD33D9097F6001352E9C0E8EB2FF7A5125EF0`；
+  - 便携 ZIP：250,144,532 B，SHA-256 `2B7F712F113F35C30BFB43DF8A5CF5CA9381D5667274ACEE395846E0CC4B9A23`；
+  - EXE 与 MSI 均为 `NotSigned`（Q22 未关闭）；Q23 仅修改本地 dev hook，未影响产物运行时行为。
+- **已完成/关闭**：Q18（`7376d9e6`，单命令 release 构建实测）、Q19（`6d8a5746`，README 管理员权限与便携包说明）、Q20（误报关闭）、Q21（`7f3ed7c4`，CSP 修复）、Q23（`68e85ee9`，双入口 dev 实测）、Q25（§13.9，U19 缓存迁移异常路径与干净夹具/持锁计时）。U7/U8/U9/U10/U11、U18/U19 已执行并记录。
+- **真实环境状态**：真实 profile 已恢复原始备份（`libraries\default.db` 77,131,776 B / 2026-12-16 21:23:33 / `afiles=24,776` / `athumbs=24,775` / `user_version=32`）；`.debug` profile 已恢复备份；无残留 Lap 进程。
+- **本轮复核结论**：未发现新的 P0/P1 代码缺陷。当前剩余项集中在**真机/安装态验证缺口**（Q24、Q26）、**发布治理**（Q22 签名、U13 远端 CI）与**可选/跟踪项**（U21、U14/U15）。
+
+### 13.10.2 剩余风险与验证缺口复核
+
+| 编号 | 级别 | 剩余风险 / 缺口 | 当前证据 | 下一步动作 |
+| --- | --- | --- | --- | --- |
+| Q24 | 🟡（验证缺口） | 未在真实安装态（`Program Files\LAP Performance Experiment`）升级验证，也未覆盖 RAW 原始格式的 Quick View 打开/放大/切换/关闭；当前旧安装仍为修复前旧 exe | §13.7.3：非提权会话无法覆盖 Program Files，旧 exe 仍为 `3F0D4AE8…`；真机验证使用的是便携包 + JPG | U16：管理员升级/隔离安装验收 + JPG/RAW 双格式真机验证 |
+| Q26 | 🟡（验证缺口） | 最终 release 构建（`F81CC732…`）下尚未按固定 seed 重跑 `3×1000` 性能与二次扫描，也未补正式构建下优雅关闭 vs 强杀的缩略图 key/shard 一致性对比 | §13.5.3/§11.5 仍为旧构建数据；本轮未选 U2-rem | U17：隔离 profile + 固定 seed 重跑并记录构建 hash、耗时、峰值内存与强弱杀一致性 |
+| Q22 | 🟡（公开分发前） | 发布产物未做 Authenticode 代码签名 | §13.7.2：EXE/MSI `Get-AuthenticodeSignature` 均 `NotSigned`；§13.7.4 已有方案但未落地 | U20：取得证书/CI 凭据后按 Tauri `bundle.windows`/`signCommand` 落地，并对 EXE/MSI/便携 EXE 校验指纹 |
+| Q17 | 🟢（记录） | 迁移 32 后旧碰撞 key 的孤儿子 shard 行仍依赖 `clean_unused_cache` 清理，无新增空间问题反馈 | §13.7.8：未变化 | 继续跟踪；如有真实空间反馈再单独立项 |
+| Q25-rem | 🟢（已接受边界） | U19 未测 100k 旧碎片；未单独测 `index_album` 后台完整扫描的端到端锁等待（已直接测写锁/读锁/导入/刷新批次命令） | §13.9.5 已明确记录，不冒充完成 | 不主动重开；仅在性能回归或明确需求时补测（100k 不用小样本外推） |
+| U13/U5 | ⛔（阻塞） | 远端 CI/发布与 `release.yml` 同路径验证需要维护者 push 与 runner | 本轮仅本地提交未 push；Q18/Q23 本地已实测 | 维护者 push 后执行 U13；无结果前不宣称远端通过 |
+| U21 / U14 / U15 | 🟢（可选/跟踪） | 大文件结构拆分未做；4 条上游 audit warning（chrono/paste/proc-macro-error/glib）与代码签名治理持续存在 | 无依赖变更，audit 保持 0 vulnerabilities / 4 warnings | U21 独立重构批次；U14/U15 持续跟踪并与 U20 联动 |
+
+### 13.10.3 下一步修复计划（按优先级）
+
+| 编号 | 优先级 | 对应问题 | 工作内容 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| U16 | **P1** | Q24 / U7 安装态与 RAW 覆盖 | 退出旧版后以管理员权限（UAC）用新 MSI 升级本机 `Program Files\LAP Performance Experiment`（或先完整备份真实 profile，采用隔离安装目录/受控 per-user 覆盖验收）；核对安装态 `Lap.exe` 为 `F81CC732…` 对应新包；真实图库 `D:\hegre-archives` 至少覆盖 1 张 JPG 与 1 张 RAW，验证双击 Quick View、放大、下一张、关闭返回 | 安装态 `Program Files\...\Lap.exe` 大小/hash 更新为新包；JPG 与 RAW 均显示原图且无“加载照片失败”；无新增控制台/崩溃错误；真实 profile 与图库数据不变；未能提权时明确记录为待用户执行，不冒充完成 |
+| U17 | **P1** | Q26 / U2-rem 最终构建性能与一致性 | 隔离 profile 下用当前 release 构建（`F81CC732…`）按 `D:\hegre-archives` 固定 seed 重跑 `3×1000`（walk/catalog/thumbnail/embedding/二次扫描与峰值内存）；用 4 文件小样本补做正式构建下优雅关闭 vs 强杀的 `athumbs.thumb_key`/shard missing/extra 一致性对比；先备份 profile 与库副本 | 记录构建 SHA-256、seed、4 项耗时、峰值内存、二次扫描 `tasks_scheduled=0`、强弱杀一致性；与 §11.5 旧基线如实对比；不触碰真实 profile，不补 15 万张；不把旧构建数据冒充最终构建结论 |
+| U20 | **P2（公开分发前）** | Q22 / U15 代码签名 | 取得 OV/EV 或 Azure Trusted Signing 凭据并配置 CI secrets（不入仓库）；按 §13.7.4 在 Tauri `bundle.windows` 配置证书指纹/时间戳或 `signCommand`；保证 MSI 与便携目录 `Lap.exe` 均签名；构建后对三者执行 `Get-AuthenticodeSignature` / `signtool verify /pa /v` 并记录证书指纹 | 发布 EXE/MSI/便携 EXE 签名有效、指纹与时间戳记录在报告；无凭据前不伪报已签名；本地试验版可继续未签名，但公开分发前阻断 |
+| U21 | **P3 可选** | U12 结构债 | 独立重构批次机械拆分 `t_sqlite/file.rs` 等大文件，逐模块跑全量门禁；不与功能修复混提交 | 测试数只增不减（≥525）、clippy 0、unwrap 166、cast 98、行为不变；无收益则维持不拆分 |
+| U13 | **阻塞** | U5/Q11/M5 远端 CI/发布 | 维护者 push 后触发 `dependency-watch.yml`、`pr-build.yml`、`fuzz-nightly.yml`、`release.yml` draft 预演；核对 Linux `cargo tree -d` 与 329 基线；验证 Q18 `beforeBuildCommand` 在 CI 同路径可用；执行 Linux/macOS `scripts/tests` | workflow 绿色或问题记录并修复；远端结果回填报告；无结果前不宣称通过 |
+| U14 | **跟踪** | U6/Q12/M6 与 Q17 | 持续跟踪 chrono/paste/proc-macro-error/glib 4 条审计 warning；Q17 孤儿 shard 继续走 `clean_unused_cache`，有真实空间反馈再立项 | audit 保持 0 vulnerabilities / 4 warnings；任何替换有决策与门禁证据 |
+| U15 | **跟踪** | Q22 | 与 U20 配合推进签名证书与 CI 落地方案；下次正式发布前重建一次 MSI/便携包并记录新 hash | 同 U20 验收；未取得证书前保持 `NotSigned` 事实记录 |
+
+### 13.10.4 执行顺序、门禁与边界
+
+- **建议顺序**：U16（先闭环安装态升级与 RAW）→ U17（最终构建性能/强杀一致性）→ U20（证书就绪后落地签名与正式产物重建）→ U21（可选）→ U13（维护者 push 后 CI）；U14/U15 持续跟踪。
+- **每次代码改动后必跑**：
+  - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（≥525，只增不减）；
+  - `cargo clippy --all-targets -- -D warnings`（0）；
+  - `python ..\scripts\count_unwraps.py --check`（166 ≤ 166）；
+  - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
+  - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
+  - 如触及前端：补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`；如触及 `tauri.conf.json` CSP：确认 `t_http::tests::csp_allows_original_media_loopback_images` 通过；如改 `beforeDevCommand`：按 U18 验证仓库根与 `src-tauri` 两个入口。
+- **执行边界**：只改 `C:\Users\Admin\Desktop\lap-dev`，只本地 commit 不 push；真实 profile `%LOCALAPPDATA%\com.julyx10.lap` 与 `.debug` profile 在任何测试前同盘备份/隔离、测试后恢复并校验大小/mtime/行数；不新增 AB 开关/双写/回退兼容层；不以单测小样本或未实测数据冒充真机/最终构建结论；未获管理员权限不伪装完成 `Program Files` 安装态升级。
 
