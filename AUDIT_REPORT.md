@@ -491,3 +491,101 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 - 本机 `scripts/tests` 需要 bash（Windows 本机无 bash，未在本地运行；CI 的 ubuntu/macos job 会跑）。
 - 本轮未改 `src-vite`，前端门禁沿用上轮结果；`cargo audit` 的 quick-xml 0.37.5 两条公告仍待 `little_exif` 上游升级/替换（S7 已阻断 Lap 当前写路径进入 PNG XMP 分支）。
+
+---
+
+## 9. 第八轮修复后状态与下一步修复计划（第九轮）
+
+### 9.1 发现关闭状态
+
+| 发现 | 状态 | 说明 / 残余 |
+|---|---|---|
+| F1 needs_refresh 不认识 thumbstore | ✅ 关闭 | S1（`contains` + `cache_file_present`），`53a69725`；待 N0 真实库复测 |
+| F2 目录库空闲页不回收 | ✅ 关闭 | S2（freelist 阈值 + VACUUM + t_log），`53a69725`；待 N0 用备份库实测 |
+| F3 缓存迁移/删库漏 thumbstore + 并发锁 | ✅ 关闭 | S3（迁移/恢复/计数/清理 + access 锁 + 关闭池），`53a69725`；残余见 N6 |
+| F4 批量删除留 shard 行 | ✅ 关闭 | S5 + `remove_many`，`53a69725` |
+| F5 shard auto_vacuum 顺序错误 | ✅ 关闭 | S4（pragma 顺序、旧 shard 转换、WAL/SHM 计入），`53a69725` |
+| F6 静默回写/根漂移/WAL 统计 | 🟡 主路径修复 | `store_root` 不再回落、`insert` 失败返回错误、`used_bytes` 含 WAL；残余边界见 R2/N1 |
+| F7 quick-xml 0.37.5 公告 | 🟡 已缓解 | `little_exif` 写路径仅允许 JPEG/WebP 目标（S7）；依赖根因未清，见 R1/N3 |
+| F8 CI/发布一致性 | 🟡 本地已改 | pnpm 统一 corepack、ffmpeg SHA-256、fuzz 缓存；远端首跑待验证，见 R3/N4 |
+| F9 可观测性 | 🟡 关键路径已接入 | 启动维护/thumbstore/库缓存清理进 `t_log`；全仓其余 `eprintln` 未批量迁移 |
+| F10 旧碎片缓存无迁移 | ✅ 关闭 | S10 策略 A（启动后台迁入 shard 后删除，孤儿保留），`7af798a8` |
+| F11 结构与测试债 | 🟡 部分关闭 | `impl AFile` 搬出到 `t_sqlite/file.rs`（5,124 行），`t_sqlite.rs` 7,184 行；测试 506；进一步拆分/覆盖见 N5 |
+| F12 其它低优先级 | 🟡 跟踪 | `glib 0.18.5`（Linux 目标）、`chrono/paste/proc-macro-error` unmaintained，仅记录 |
+
+当前基线（`7af798a8`）：Rust 67 文件 / 71,581 物理行；Rust 单测 **506 passed / 0 failed / 11 ignored**；clippy 0；生产 unwrap 166；危险 cast 98（21/33/44）；前端门禁沿用上轮（三套 typecheck 0、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit` 0）。
+
+### 9.2 本轮修复自身引入/暴露的新问题与残余风险
+
+- **R1 🟠 依赖安全根因未清**：`little_exif 0.6.23 → quick-xml 0.37.5`，`cargo audit --no-fetch` 仍报 RUSTSEC-2026-0194/0195。S7 只限制了 Lap 调用 little_exif 写元数据的目标扩展名（JPEG/WebP），并未移除依赖。需要升级/替换 little_exif，或改为直接写 JPEG/WebP 元数据（`quick-xml 0.42.0` 已在 Cargo.toml）。升级前不要删除 `dependency-watch.yml` 的 `KNOWN_ADVISORIES`。
+- **R2 🟠 S10/S6 边界**：
+  1. 自定义缓存根不可用时，`t_cache_storage::root()` 返回 Err；`lib.rs` 仍会调用 `migrate_legacy_thumbnail_fragments()`，`legacy_cache_roots()` 会退到默认 app cache 根继续扫描，但每个命中 key 的 `t_thumb_store::put` 都因 `store_root` 返回 Err 而失败并逐文件 `lap_warn` → 可能产生日志风暴与无谓 IO。应在启动维护开始前先检查 `root()` 可用性，不可用则只记一条警告并跳过遗留迁移（以及依赖写入的维护）。
+  2. `migrate_legacy_thumbnail_fragments` 在启动维护线程持 `FILE_REFRESH_LIBRARY_LOCK` 独占执行，逐文件 `SELECT thumb_size ... LIMIT 1` + `put()`；大型旧库（十万级碎片）可能长时间占用库锁并延迟扫描/导入。需要按真实旧库规模测量；若超过可接受时长，改为分批/可中断并在每批释放锁，或先建 `HashMap<key,tier>` 批量查询减少逐文件点查。
+  3. `t_sqlite.rs:3123-3124` 注释仍写“inline-BLOB fallback”，但我们已在 S6 移除该回退；文档需同步，避免后续维护者恢复旧行为。
+  4. `migrate_legacy_fragments` 的读文件/删旧文件不在 `CACHE_IO` 读锁内（只有 `put` 内部持锁）；若此时用户触发缓存位置迁移，个别旧文件可能被移动后本轮未迁入 shard（下次启动会继续处理，属缓存 miss 非数据丢失），需要加锁或在文档中明确可重入即可。
+- **R3 🟠 CI/发布未在远端实跑**：`dependency-watch.yml`（已知/未知公告分栏）、`pr-build.yml`/`release.yml`（corepack pnpm 12）、`fuzz-nightly.yml`（restore/save 内容哈希缓存）都只做了本地静态/YAML 校验；`scripts/tests` 需 bash，本机 Windows 未运行。arm64 ffmpeg 尚未发布/无固定 SHA-256，脚本会明确拒绝未验证下载（当前 release 只构建 x64）。
+- **R4 🟡 shard 损坏无自愈**：`open_shard` 若遇到损坏/不可读的 shard 文件，`with_shard` 返回 None → `get` 变成 miss（可重生成），但 `put` 返回 Err，`insert` 报错，导致该 key 对应缩略图持续生成失败，直到人工删除 shard 文件。可考虑 `open_shard` 在准备/读写错误时先隔离或删除损坏文件、重建一次并记录 `lap_warn`。
+- **R5 🟡 前端/真实库性能尚未复测**：S1 修复后需要以真实或模拟库验证二次扫描不再重生成（当前只有单测逻辑覆盖 + 旧 `scan-timing.log` 现象证据）；S2 需要拿一份备份的 1.95 GB 空库验证 VACUUM 后体积下降；S3 需要在真实目录上验证切换位置后 shard 文件与新计数一致。
+- **R6 🟡 结构继续收敛**：`t_sqlite/file.rs` 5,124 行（`impl AFile` 仍是一个大文件），`t_utils.rs` 6,541、`t_cmds.rs` 6,262；`t_thumb_store` 已 8 个测试 + 集成测试，但 `migrate_legacy_fragments` 的大目录/异常路径、损坏 shard 恢复、`change()` 中途取消/回滚包含 thumbstore 仍缺用例。
+- **R7 🟡 测试残留**：`t_thumb_store::clear` 删除 shard 文件后保留 `<library>` 空目录；测试反复运行会在 debug 缓存根留下空目录，可在 `clear`/`clear_library_under` 末尾 `remove_dir` 空目录（或仅测试清理）。
+
+### 9.3 下一步修复与优化详细步骤（按顺序）
+
+#### N0 真实环境/备份库验证（先做，不改代码也可执行）
+
+1. **目录库 VACUUM 验证**：备份 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`（当前 1.95 GB / freelist 474,702）→ 启动新构建或临时脚本触发 `migrate_thumbs_to_store` + `migrate_legacy_thumbnail_fragments` + freelist 判定 → 记录 `page_count`、`freelist_count`、文件大小与 `lap.log`。验收：VACUUM 后 `freelist_count` 归零、文件体积显著下降且原有表/索引可查询。
+2. **二次扫描不重生成验证**：在临时目录放 ≥10 张测试图片（含 jpg/raw/webp 各 1）→ 首次扫描 → 记录第一批 `tasks_scheduled`、shard mtime/大小 → 第二次扫描同目录 → 断言 `scan-timing.log` 第二行 `tasks_scheduled=0`、shard 无新增写入、无重复生成日志（`lap.log`）。
+3. **缓存位置迁移验证**：临时目录构造 `thumbstore/default/thumb-00.db` + 旧碎片 → 调 `change` → 确认新根 shard 存在、旧根清理、`migration_file_count` 包含 shard、迁移中取消可回滚。
+4. **删除链验证**：批量删除/清理未见文件/删除库后，检查对应 `thumb_key` 不在 shard、库目录下 `thumbstore/<id>` 已删除。
+5. 验收：把以上实测数字与日志摘录补进本报告（或维护者确认记录）。
+
+#### N1 收紧 S10/S6 边界（R2/R7）
+
+1. `lib.rs` 启动维护：先执行 `t_cache_storage::root()` 检查；若 Err，写一条 `lap_warn` 并跳过依赖 thumbstore 的迁移（内联 BLOB 迁移可继续，但 `put` 仍会失败，建议一并跳过并下轮重试）；不要逐文件刷日志。
+2. `t_sqlite.rs`（`AFile::migrate_legacy_thumbnail_fragments` / `t_thumb_store::migrate_legacy_fragments`）：
+   - 先探测是否存在旧布局目录，没有则直接返回；构造 `SELECT DISTINCT thumb_key, thumb_size` 的 `HashMap` 或分块查询，避免逐文件点查；
+   - 大目录迁移增加进度日志（每 N 个文件 `lap_info`），并评估是否需要分批释放 `FILE_REFRESH_LIBRARY_LOCK`（按 N0 测量结果决定，不做投机改动）；
+   - 处理源文件读/删与 `CACHE_IO` 迁移的竞态：至少在单个文件 read→put→remove 期间持 `access()` 读锁，或明确“下轮启动重试”可接受，并在函数注释写明；
+   - 修正 `t_sqlite.rs:3123-3124` 过期注释（去“inline-BLOB fallback”表述）。
+3. `t_thumb_store::clear` / `clear_library_under` 成功后尝试 `remove_dir` 空 library 目录，减少测试/运行残留（若目录被并发写入自动保留）。
+4. 测试：新增“无旧目录时快速返回”、“`root()` 不可用时启动维护跳过且只日志一次”（可通过可注入 root/函数单测）、大目录迁移计数与孤儿保留用例。
+5. 验收：`cargo test --lib -- --test-threads=1` 全绿且新增用例通过；clippy 0；unwrap/cast 不升。
+
+#### N2 shard 损坏自愈（R4）
+
+1. `t_thumb_store::open_shard`/`with_shard`：对 `Connection::open` 成功但 `pragma`/`CREATE TABLE`/查询返回 `SQLITE_CORRUPT`/`SQLITE_NOTADB` 的情况，删除该 shard 的 `.db/.db-wal/.db-shm`（先关闭连接）并重建一次；仍失败才返回错误。`lap_warn` 记录路径。
+2. 测试：向 `thumb-NN.db` 写入随机字节后调用 `put/get`，断言能重建并往返成功；重复 2 次稳定。
+3. 验收：clippy 0、新用例通过、`count_casts`/`unwrap` 基线不变。
+
+#### N3 依赖安全清零（R1）
+
+1. 查询/升级 `little_exif` 到解除 `quick-xml < 0.38` 约束的版本（有网时 `cargo update -p little_exif`，检查 `Cargo.lock` 中 0.37.5 是否消失）；若上游未发布，评估：
+   - 将 little_exif 的 XMP 部分替换为项目内 `quick-xml 0.42.0` 实现（或改用仅读 EXIF 的路径 + 现有 kamadak fallback）——只改 JPEG/WebP 元数据复制，补 JPEG/WebP 往返测试；
+   - 或保持 S7 扩展名限制并把 `KNOWN_ADVISORIES` 注释与报告同步，明确风险接受期限。
+2. `dependency-watch.yml` 同步：修复后移除对应 `KNOWN_ADVISORIES` 项；更新 `scripts/cargo_tree_duplicates.baseline.txt`（如依赖树变化）。
+3. 验收：`cargo audit --no-fetch` 的 vulnerabilities 为 0；`cargo tree -d` 与基线一致；Rust 测试/前端门禁不退化；元数据复制相关测试通过（含新加的 JPEG/WebP 输出用例）。
+
+#### N4 CI/发布链路实跑（R3）
+
+1. 由维护者在可推送环境依次 `workflow_dispatch`：`dependency-watch.yml`、`fuzz-nightly.yml`、`pr-build.yml`；发布前用 `release.yml` 跑一次 draft/预演（确认 corepack 安装 pnpm 12.29.0 + `pnpm install --frozen-lockfile` + ffmpeg SHA-256 校验 + MSI/绿色包构建）。
+2. 记录首跑结果到报告；若 `fuzz-nightly` 首次编译耗时长/缓存恢复失败，调整 timeout/缓存步骤；arm64 ffmpeg 发布后补两条 `$Hashes` 并重新验证脚本。
+3. 验收：各 workflow 绿色或问题有记录并修复；`scripts/tests` 在 ubuntu/macos CI 通过。
+
+#### N5 结构拆分第二段（可选，低风险机械移动）
+
+1. 继续沿用 S11 方式，把 `src-tauri/src/t_sqlite/file.rs`（5,124 行）按职责拆为 `file/meta.rs`、`file/move.rs`、`file/search.rs` 等，父模块保留 `pub(crate)`/`pub(super)` 可见性；随后再评估 `t_utils.rs`、`t_cmds.rs`。
+2. 约束：只移动不改逻辑，每拆一个文件跑全量 Rust 门禁；不同时做行为修改。
+3. 验收：每步 `cargo test --lib` 506+ 全绿、clippy 0、unwrap/cast 基线不变；报告更新行数。
+
+#### N6 缓存迁移补强与测试（R5/R6）
+
+1. 在 `t_cache_storage` 测试补充：包含 thumbstore 的迁移取消/回滚、目标已含 thumbstore 的拒绝、journal 恢复接受 `thumbstore/<safe-id>` 的用例；在 `change` 迁移前对每个 shard 确认无池句柄并复制 `.db/.db-wal/.db-shm`（当前 `walk_files` 已覆盖 sidecar，补测试锁住）。
+2. 如需跨进程安全：迁移前 `drop_pool_under_root` 之外加 SQLite 文件锁/单实例约束说明；否则在文档中注明“单实例运行”前提。
+3. 验收：新增测试通过；不改变现有迁移 API/UI 行为。
+
+### 9.4 明确不做
+
+- 不新增功能、不改 UI 布局/交互；不引入 AB 开关或双写路径。
+- 不做 macOS/Linux 打包、不签名、不推送远端（除非维护者明确指示）。
+- 不在没有 N0 实测数据的情况下宣称导入吞吐/迁移耗时提升；不重写 FTS/搜索/向量检索；不重写 `athumbs` IPC 结构。
+- N3 未完成前不删除 `dependency-watch.yml` 的已知公告记录。
