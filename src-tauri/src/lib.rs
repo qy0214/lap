@@ -1,0 +1,878 @@
+//! Core library for the Lap desktop application.
+//!
+//! `src/main.rs` is a thin launcher; keeping the implementation in a library
+//! target lets fuzz targets (and other harnesses) link against the same crate.
+
+// Audit follow-up (M4): keep the clippy signal useful. These two lints fire on
+// style choices this codebase makes deliberately -- collapsed `if let` chains and
+// wide internal helper signatures -- and together they were 371 of the 647
+// warnings, drowning the ones that indicate real problems. Everything else stays
+// enabled.
+#![allow(clippy::collapsible_if)]
+#![allow(clippy::too_many_arguments)]
+
+use tauri::Manager;
+use tauri_plugin_aptabase::EventTracker;
+
+mod metadata;
+mod t_ai;
+mod t_ai_batch;
+mod t_embed_queue;
+mod t_log;
+mod t_scan_timing;
+mod t_xmp_queue;
+mod t_ai_png;
+mod t_batch_rename;
+mod t_cluster;
+mod t_cmds;
+mod t_common;
+mod t_config;
+mod t_dedup;
+mod t_drag;
+mod t_embedded_jpeg;
+mod t_ep;
+mod t_gpu_pack;
+mod t_thumb_store;
+mod t_ort;
+mod t_face;
+mod t_heif;
+mod t_http;
+mod t_affinity;
+mod t_image;
+mod t_dng_preview;
+mod t_af_area;
+mod t_jpeg;
+mod t_jxl;
+mod t_lens;
+mod t_libraw;
+mod t_raw_display;
+mod t_menu;
+mod t_migration;
+mod t_montage;
+mod t_tags;
+mod t_motion_photo;
+mod t_pasteboard;
+mod t_protocol;
+mod t_similar;
+mod t_sqlite;
+mod t_sqlite_paging;
+mod t_sqlite_query;
+mod t_storage;
+mod t_cache_storage;
+mod t_startup;
+mod t_utils;
+mod t_video;
+
+/// Attach to the launching terminal so `lap bench` output is visible even
+/// though release builds use the Windows GUI subsystem.
+#[cfg(windows)]
+fn attach_bench_console() {
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // SAFETY: passing the documented pseudo-id, return value ignored.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_bench_console() {}
+
+/// Print a benchmark line to the terminal. On Windows the standard handles of a
+/// GUI-subsystem process are not connected to the console, so the text is also
+/// written to `CONOUT$` directly.
+fn bench_println(text: &str) {
+    println!("{text}");
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = writeln!(console, "{text}");
+        }
+    }
+}
+
+fn bench_eprintln(text: &str) {
+    eprintln!("{text}");
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = writeln!(console, "{text}");
+        }
+    }
+}
+
+/// Write fatal panics to a file before the process dies.
+///
+/// The release build uses `panic = "abort"` and the Windows GUI subsystem has no
+/// console, so a panic used to make the app vanish with no trace anywhere: no
+/// stdout, no Windows Application Error entry, nothing to debug from. The hook
+/// runs before the abort and appends a timestamped record with a backtrace.
+fn install_panic_log() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let path = std::env::var("LOCALAPPDATA").map_or_else(|_| std::path::PathBuf::from("lap-crash.log"), |base| {
+                    std::path::Path::new(&base)
+                        .join("com.julyx10.lap")
+                        .join("crash.log")
+                });
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let location = info
+                .location().map_or_else(|| "unknown".to_string(), |l| format!("{}:{}", l.file(), l.line()));
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_string());
+            let record = format!(
+                "=== {} ===\nthread: {:?}\nlocation: {}\nmessage: {}\nbacktrace:\n{}\n\n",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                std::thread::current().name().unwrap_or("<unnamed>"),
+                location,
+                payload,
+                std::backtrace::Backtrace::force_capture()
+            );
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = file.write_all(record.as_bytes());
+                let _ = file.flush();
+            }
+            default_hook(info);
+        }));
+    });
+}
+
+/// Hidden `ep-probe` sub-command: try one execution provider in a throwaway
+/// process. Prints a JSON line and exits 0 only when a real inference ran.
+fn run_ep_probe_if_requested() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(std::string::String::as_str) != Some("ep-probe") {
+        return None;
+    }
+    let mut ep_name = "cpu".to_string();
+    let mut device: i32 = 0;
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--ep" => {
+                index += 1;
+                if let Some(value) = args.get(index) {
+                    ep_name = value.clone();
+                }
+            }
+            "--device" => {
+                index += 1;
+                if let Some(value) = args.get(index) {
+                    device = value.parse().unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let ep = t_ep::EpKind::parse(&ep_name).unwrap_or(t_ep::EpKind::Cpu);
+    let model_dir = t_face::bench::resolve_model_dir(None);
+    let result = match &model_dir {
+        Ok(dir) => t_face::probe_provider(ep, device, dir),
+        Err(error) => Err(error.clone()),
+    };
+    match result {
+        Ok(latency_ms) => {
+            println!(
+                "{{\"ok\":true,\"ep\":\"{}\",\"device\":{},\"latency_ms\":{:.2}}}",
+                ep.as_str(),
+                device,
+                latency_ms
+            );
+            Some(0)
+        }
+        Err(reason) => {
+            println!(
+                "{{\"ok\":false,\"ep\":\"{}\",\"device\":{},\"reason\":{}}}",
+                ep.as_str(),
+                device,
+                serde_json::Value::String(reason)
+            );
+            Some(3)
+        }
+    }
+}
+
+/// Starts the Tauri application.
+#[tokio::main]
+pub async fn run() {
+    // The old hook only wrote to stderr, which the Windows GUI subsystem does
+    // not have: a panic therefore left no trace at all. Log it to disk instead.
+    install_panic_log();
+
+    // If the optional CUDA accelerator pack is installed, make its DLLs
+    // discoverable before any inference session exists (CUDA provider + cuDNN).
+    t_gpu_pack::prepare_dll_search_path();
+
+    // Provider probe child process (see t_ep::probe_in_child).
+    if let Some(code) = run_ep_probe_if_requested() {
+        std::process::exit(code);
+    }
+
+    // Catalog maintenance: report or drop rows whose file is gone.
+    //   lap prune-missing --album 1 [--apply]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(std::string::String::as_str) == Some("prune-missing") {
+            attach_bench_console();
+            let mut album_id: i64 = 1;
+            let mut apply = false;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--album" => {
+                        index += 1;
+                        album_id = args
+                            .get(index)
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(1);
+                    }
+                    "--apply" => apply = true,
+                    other => {
+                        bench_eprintln(&format!(
+                            "unknown argument {other}\nUsage: lap prune-missing --album <id> [--apply]"
+                        ));
+                        std::process::exit(2);
+                    }
+                }
+                index += 1;
+            }
+            match t_sqlite::AFile::prune_missing_files(album_id, !apply) {
+                Ok(report) => {
+                    bench_println(&serde_json::to_string_pretty(&report).unwrap_or_default());
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    bench_eprintln(&format!("prune failed: {error}"));
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
+    // Identity-separability evaluation on a labelled library:
+    //   lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--out report.json]
+    if let Some(parsed) = t_face::eval::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok((options, out)) => match t_face::eval::run(&options) {
+                Ok(report) => {
+                    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    bench_println(&json);
+                    match out {
+                        Some(path) => match std::fs::write(&path, format!("{json}\n")) {
+                            Ok(()) => {
+                                bench_eprintln(&format!("Report written to {}", path.display()));
+                                0
+                            }
+                            Err(e) => {
+                                bench_eprintln(&format!(
+                                    "Failed to write {}: {}",
+                                    path.display(),
+                                    e
+                                ));
+                                1
+                            }
+                        },
+                        None => 0,
+                    }
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("Evaluation failed: {e}"));
+                    1
+                }
+            },
+            Err(message) => {
+                bench_eprintln(&message);
+                2
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
+    // Headless benchmark, before any window/database setup so it can be
+    // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]
+    if let Some(parsed) = t_face::bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        // Release builds use the Windows GUI subsystem (no console), so the
+        // report would silently vanish. Attach to the parent terminal and
+        // print there as well.
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok((options, out)) => match t_face::bench::run(&options) {
+                Ok(report) => {
+                    let json = t_face::bench::to_json(&report);
+                    bench_println(&json);
+                    match out {
+                        Some(path) => match std::fs::write(&path, format!("{json}\n")) {
+                            Ok(()) => {
+                                bench_eprintln(&format!("Report written to {}", path.display()));
+                                0
+                            }
+                            Err(e) => {
+                                bench_eprintln(&format!(
+                                    "Failed to write {}: {}",
+                                    path.display(),
+                                    e
+                                ));
+                                1
+                            }
+                        },
+                        None => 0,
+                    }
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("Benchmark failed: {e}"));
+                    1
+                }
+            },
+            Err(message) => {
+                bench_eprintln(&message);
+                2
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
+    let startup = t_startup::StartupState::default();
+    let builder = tauri::Builder::default();
+    let builder = t_protocol::register_protocols(builder);
+
+    let aptabase_enabled = option_env!("APTABASE_KEY")
+        .filter(|k| !k.is_empty())
+        .is_some();
+
+    let builder = match option_env!("APTABASE_KEY").filter(|k| !k.is_empty()) {
+        Some(key) => builder.plugin(tauri_plugin_aptabase::Builder::new(key).build()),
+        None => builder,
+    };
+
+    let run_result = builder
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                // Let the frontend show the window after its first themed render.
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        & !tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
+                .build(),
+        )
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(startup)
+        .manage(t_video::VideoManager::default())
+        .manage(t_ai::AiState(std::sync::Mutex::new(t_ai::AiEngine::new())))
+        .manage(t_face::FaceState(std::sync::Arc::new(
+            std::sync::Mutex::new(t_face::FaceEngine::new()),
+        )))
+        .manage(t_cmds::IndexCancellation(std::sync::Arc::new(
+            std::sync::Mutex::new(std::collections::HashMap::new()),
+        )))
+        .manage(t_cmds::ImportCancellation(std::sync::Arc::new(std::sync::Mutex::new(
+            t_cmds::ImportState::default(),
+        ))))
+        .manage(t_face::FaceIndexCancellation(std::sync::Arc::new(
+            std::sync::Mutex::new(false),
+        )))
+        .manage(t_face::FaceIndexingStatus(std::sync::Arc::new(
+            std::sync::Mutex::new(false),
+        )))
+        .manage(t_face::FaceIndexProgressState(std::sync::Arc::new(
+            std::sync::Mutex::new(t_face::FaceIndexProgress {
+                current: 0,
+                total: 0,
+                faces_found: 0,
+                phase: "indexing".to_string(),
+            }),
+        )))
+        .manage(t_dedup::DedupState::default())
+        .manage(t_similar::SimilarState::default())
+        .setup(|_app| {
+            t_startup::mark(_app.handle(), "setup-started");
+            t_video::init_ffmpeg_path(_app.handle());
+            t_config::set_app_identifier(&_app.config().identifier);
+            t_menu::install_app_menu(_app.handle())?;
+
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = _app.get_webview_window("main") {
+                if let Err(e) = window.set_decorations(false) {
+                    eprintln!("Failed to disable main window decorations: {e}");
+                }
+            }
+
+            // tauri.windows.conf.json sets zoomHotkeysEnabled=true so wry sets
+            // both IsZoomControlEnabled and IsPinchZoomEnabled to true at WebView
+            // creation. That combination is what allows Chromium to synthesize
+            // wheel+ctrlKey events for touchpad pinch. Touchscreen pinch is still
+            // handled by our pointer-event logic (with `touch-action: none`).
+
+            t_startup::mark(_app.handle(), "database-started");
+            // Create the database on startup
+            match t_sqlite::create_db() {
+                Ok(()) => t_startup::mark(_app.handle(), "database-ready"),
+                Err(error) => {
+                    t_startup::mark(_app.handle(), "database-failed");
+                    eprintln!("Failed to initialize database: {error}");
+                }
+            }
+
+            metadata::xmp::writeback::start(_app.handle().clone());
+
+            // Catalog slimming runs in the background so the window opens at once:
+            // move any inline thumbnail bytes into the sharded store, then hand the
+            // freed pages back to the filesystem. Without this the catalog keeps
+            // carrying pixels that no longer belong there.
+            std::thread::spawn(|| {
+                // Take the exclusive library-writer lock first, so the migration
+                // and the VACUUM cannot race with a foreground scan or edit. If
+                // something is already writing, back off and try next start.
+                let mut guard = None;
+                for _ in 0..50 {
+                    match t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_write() {
+                        Ok(locked) => {
+                            guard = Some(locked);
+                            break;
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                        Err(std::sync::TryLockError::Poisoned(_)) => break,
+                    }
+                }
+                let _exclusive = match guard {
+                    Some(guard) => guard,
+                    None => {
+                        eprintln!("Skipping catalog maintenance: library is busy");
+                        return;
+                    }
+                };
+                match t_sqlite::AFile::migrate_thumbs_to_store() {
+                    Ok(report) if report.moved > 0 => {
+                        println!(
+                            "Moved {} thumbnails ({:.1} MB) out of the catalog",
+                            report.moved,
+                            report.bytes_moved as f64 / (1024.0 * 1024.0)
+                        );
+                        if let Err(error) = t_sqlite::AFile::vacuum_catalog() {
+                            eprintln!("Catalog VACUUM failed: {error}");
+                        } else {
+                            println!("Catalog VACUUM finished");
+                        }
+                    }
+                    Ok(report) if report.failed > 0 => {
+                        eprintln!("{} thumbnails could not be moved out of the catalog", report.failed);
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Thumbnail store migration failed: {error}"),
+                }
+            });
+
+            // Cleanup video cache
+            t_video::init_video_cache(_app.handle());
+
+            if !t_sqlite::is_database_corrupted() {
+                if let Err(e) = t_utils::restore_album_scopes(_app.handle()) {
+                    eprintln!("Failed to restore asset scopes: {e}");
+                }
+            }
+            if let Err(error) = t_http::init_original_media_server(_app.handle()) {
+                eprintln!("Failed to initialize original media server: {error}");
+            }
+
+            t_startup::mark(_app.handle(), "setup-ready");
+
+            // Open devtools in development mode
+            // #[cfg(debug_assertions)] // only include this block in debug builds
+            // {
+            //     let window = app.get_webview_window("main").unwrap();
+            //     window.open_devtools();
+            // }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Prevent the default close so we can decide what to do per platform.
+                api.prevent_close();
+
+                // macOS convention: closing the window hides it; the app stays
+                // alive and can be reopened via the Dock icon (handled by
+                // RunEvent::Reopen). Real quit keeps using the native Quit menu.
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = window.hide();
+                }
+
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let app_handle = window.app_handle();
+
+                    // Close every other window first (image viewer, settings, ...),
+                    // then exit the process.
+                    let windows = app_handle.webview_windows();
+                    for (_, other_window) in windows {
+                        if other_window.label() != "main" {
+                            if let Err(err) = other_window.close() {
+                                eprintln!("Failed to close window: {err}");
+                            }
+                        }
+                    }
+
+                    app_handle.exit(0);
+                }
+            }
+        })
+        .on_menu_event(|app, event| {
+            t_menu::handle_menu_event(app, event);
+        })
+        .invoke_handler(tauri::generate_handler![
+            t_startup::record_startup_stage,
+            t_startup::finish_startup,
+            t_startup::get_ai_initialization_status,
+            t_drag::start_file_drag,
+            t_drag::cancel_file_drag,
+            // library
+            t_cmds::get_app_config,
+            t_cmds::get_system_region_locale,
+            t_cmds::get_supported_format_extensions,
+            t_cmds::get_ffmpeg_backed_image_extensions,
+            t_cmds::check_gstreamer_available,
+            t_cmds::set_last_selected_item_index,
+            t_cmds::get_thumbnail_cache_location,
+            t_cmds::get_thumbnail_cache_migration_count,
+            t_cmds::change_thumbnail_cache_location,
+            t_cmds::cancel_thumbnail_cache_migration,
+            t_cmds::get_db_storage_dir,
+            t_cmds::is_using_custom_db_storage,
+            t_cmds::change_db_storage_dir,
+            t_cmds::reset_db_storage_dir,
+            t_cmds::add_library,
+            t_cmds::edit_library,
+            t_cmds::remove_library,
+            t_cmds::hide_library,
+            t_cmds::reorder_libraries,
+            t_cmds::switch_library,
+            t_cmds::is_database_corrupted,
+            t_cmds::get_library_info,
+            t_cmds::get_device_profile,
+            t_cmds::get_face_accel_info,
+            t_cmds::gpu_pack_status,
+            t_cmds::gpu_pack_plan,
+            t_cmds::gpu_pack_install,
+            t_cmds::gpu_pack_remove,
+            t_cmds::get_thumbnail_cache_size,
+            t_cmds::save_library_state,
+            t_cmds::get_library_state,
+            t_cmds::get_current_library_state,
+            // album
+            t_cmds::get_all_albums,
+            t_cmds::get_all_album_folders,
+            t_cmds::generate_directory_thumbnails,
+            t_cmds::get_album,
+            t_cmds::preview_album_relink,
+            t_cmds::cancel_album_relink,
+            t_cmds::relink_album,
+            t_cmds::check_album_accessibility,
+            t_cmds::recount_album,
+            t_cmds::get_album_visible_counts,
+            t_cmds::get_album_scan_counts,
+            t_cmds::add_album,
+            t_cmds::edit_album,
+            t_cmds::remove_album,
+            t_cmds::reorder_albums,
+            t_cmds::set_album_cover,
+            t_cmds::index_album,
+            t_cmds::cancel_indexing,
+            t_cmds::get_index_recovery_info,
+            // folder
+            t_cmds::select_folder,
+            t_cmds::fetch_folder,
+            t_cmds::count_folder,
+            t_cmds::list_album_subfolders,
+            t_cmds::create_folder,
+            t_cmds::rename_folder,
+            t_cmds::move_folder,
+            t_cmds::move_folder_outside_library,
+            t_cmds::copy_folder,
+            t_cmds::delete_folder,
+            t_cmds::prepare_folder_delete,
+            t_cmds::delete_folder_permanently,
+            t_cmds::reveal_path,
+            t_cmds::open_external_url,
+            t_cmds::set_desktop_wallpaper,
+            t_cmds::get_external_app_display_name,
+            t_cmds::open_file_with_app,
+            t_cmds::open_files_with_app,
+            // file query
+            t_cmds::get_query_count_and_sum,
+            t_cmds::get_query_time_line,
+            t_cmds::get_query_files,
+            t_cmds::get_grouped_query_rows,
+            t_cmds::get_group_file_ids,
+            t_cmds::get_grouped_file_position,
+            t_cmds::get_query_file_ids,
+            t_cmds::get_library_visible_counts,
+            t_cmds::get_query_file_position,
+            // smart album
+            t_cmds::get_smart_query_count_and_sum,
+            t_cmds::get_smart_query_time_line,
+            t_cmds::get_smart_query_files,
+            t_cmds::get_smart_grouped_query_rows,
+            t_cmds::get_smart_group_file_ids,
+            t_cmds::get_smart_query_file_ids,
+            t_cmds::get_smart_query_file_position,
+            // collection
+            t_cmds::list_collections,
+            t_cmds::get_collection_counts,
+            t_cmds::create_collection,
+            t_cmds::rename_collection,
+            t_cmds::delete_collection,
+            t_cmds::reorder_collections,
+            t_cmds::add_files_to_collection,
+            t_cmds::remove_files_from_collection,
+            t_cmds::get_collection_selection_counts,
+            t_cmds::clear_collection,
+            t_cmds::get_collection_file_ids,
+            t_cmds::get_file_collections,
+            t_cmds::get_collection_count_and_sum,
+            t_cmds::get_collection_files,
+            t_cmds::get_collection_grouped_query_rows,
+            t_cmds::get_collection_group_file_ids,
+            t_cmds::get_collection_query_file_ids,
+            // folder file query
+            t_cmds::get_files_by_ids,
+            t_cmds::get_folder_files,
+            t_cmds::sync_album_folder_mtimes,
+            t_cmds::reconcile_raw_jpeg_pairs,
+            t_cmds::refresh_album_folders,
+            t_cmds::is_directory_accessible,
+            t_cmds::get_folder_thumb_count,
+            // file operations
+            t_cmds::edit_image,
+            t_cmds::render_montage,
+            t_cmds::copy_edited_image,
+            t_cmds::copy_images,
+            t_cmds::copy_file_paths,
+            t_cmds::rename_file,
+            t_cmds::preview_batch_rename,
+            t_cmds::batch_rename_files,
+            t_cmds::move_file,
+            t_cmds::move_file_outside_library,
+            t_cmds::copy_file,
+            t_cmds::import_file,
+            t_cmds::import_files,
+            t_cmds::import_and_organize,
+            t_cmds::cancel_import_and_organize,
+            t_cmds::import_url,
+            t_cmds::import_from_drag,
+            t_cmds::get_drag_payload,
+            t_cmds::import_file_bytes,
+            t_cmds::has_importable_clipboard,
+            t_cmds::import_clipboard,
+            t_cmds::delete_file,
+            t_cmds::delete_file_permanently,
+            t_cmds::delete_db_file,
+            t_cmds::batch_delete_files,
+            // file metadata
+            t_cmds::preview_geo_location,
+            t_cmds::search_geo_locations,
+            t_cmds::preview_native_capture,
+            t_cmds::edit_capture_metadata,
+            t_cmds::edit_file_metadata,
+            t_cmds::clean_unused_thumbnail_cache,
+            t_cmds::get_file_thumb,
+            t_cmds::get_file_thumb_by_id,
+            t_cmds::get_file_thumbs,
+            t_cmds::get_file_info,
+            t_cmds::get_file_metadata_details,
+            t_cmds::cancel_file_metadata_requests,
+            t_cmds::update_file_info,
+            t_cmds::begin_file_transfer_batch,
+            t_cmds::end_file_transfer_batch,
+            t_cmds::begin_file_refresh_batch,
+            t_cmds::end_file_refresh_batch,
+            t_cmds::refresh_selected_file_info,
+            t_cmds::change_video_thumbnail,
+            t_cmds::is_cloud_only_file,
+            t_cmds::prepare_motion_photo_video,
+            t_cmds::add_file_to_db,
+            t_cmds::check_file_exists,
+            t_cmds::check_file_accessibility,
+            t_cmds::set_file_rotate,
+            t_cmds::get_file_has_tags,
+            // favorite
+            t_cmds::get_favorite_folders,
+            t_cmds::get_folder_favorite,
+            t_cmds::set_folder_favorite,
+            t_cmds::get_folder_search_excluded,
+            t_cmds::set_folder_search_excluded,
+            t_cmds::set_file_favorite,
+            t_cmds::set_file_rating,
+            t_cmds::set_file_culling_flag,
+            t_cmds::batch_update_file_metadata,
+            // xmp
+            t_cmds::get_xmp_import_settings,
+            t_cmds::set_xmp_import_settings,
+            t_cmds::save_xmp_metadata,
+            t_cmds::get_xmp_writeback_status,
+            t_cmds::set_xmp_auto_write,
+            t_cmds::resolve_xmp_writeback,
+            // tag
+            t_cmds::get_all_tags,
+            t_cmds::get_tag_counts,
+            t_cmds::get_tag_name,
+            t_cmds::create_tag,
+            t_cmds::move_tag,
+            t_cmds::get_tag_subtree_info,
+            t_cmds::rename_tag,
+            t_cmds::delete_tag,
+            t_cmds::delete_tags,
+            t_cmds::get_tags_for_file,
+            t_cmds::add_tag_to_file,
+            t_cmds::remove_tag_from_file,
+            t_cmds::get_tag_selection_counts,
+            t_cmds::apply_tags_to_files,
+            // calendar
+            t_cmds::get_taken_dates,
+            // camera
+            t_cmds::get_camera_info,
+            t_cmds::get_lens_info,
+            // location
+            t_cmds::get_location_info,
+            t_cmds::get_gps_map_points,
+            // settings
+            t_cmds::get_package_info,
+            t_cmds::get_build_time,
+            t_cmds::get_storage_file_info,
+            // ai
+            t_cmds::check_ai_status,
+            t_cmds::get_image_search_model_status,
+            t_cmds::set_image_search_model,
+            t_cmds::download_multilingual_image_search_model,
+            t_cmds::cancel_multilingual_image_search_model_download,
+            t_cmds::generate_embedding,
+            t_cmds::prune_missing_files,
+            t_cmds::purge_thumbnail_cache,
+            t_cmds::search_similar_images,
+            // person (face recognition)
+            t_cmds::index_faces,
+            t_cmds::cancel_face_index,
+            t_cmds::reset_faces,
+            t_cmds::is_face_indexing,
+            t_cmds::get_face_stats,
+            t_cmds::get_persons,
+            t_cmds::get_persons_page,
+            t_cmds::rename_person,
+            t_cmds::delete_person,
+            t_cmds::get_faces_for_file,
+            t_af_area::get_af_areas,
+            t_cmds::get_person_thumbnail,
+            // dedup
+            t_cmds::dedup_start_scan,
+            t_cmds::dedup_get_scan_status,
+            t_cmds::dedup_cancel_scan,
+            t_cmds::dedup_list_groups,
+            t_cmds::dedup_get_overview,
+            t_cmds::dedup_set_keep,
+            t_cmds::dedup_get_group_items,
+            t_cmds::dedup_delete,
+            t_cmds::similar_start_scan,
+            t_cmds::similar_get_scan_status,
+            t_cmds::similar_cancel_scan,
+            t_cmds::similar_get_eligible_count,
+            t_cmds::similar_list_groups,
+            t_cmds::similar_get_overview,
+            t_cmds::similar_get_group,
+            t_cmds::similar_set_keep,
+            t_cmds::similar_has_scan,
+            // video
+            t_video::prepare_video,
+            t_http::original_media_base_url,
+            t_video::cancel_video_prepare,
+            t_video::clear_video_cache,
+            // backup / restore
+            t_cmds::get_db_storage_info,
+            t_cmds::backup_databases,
+            t_cmds::parse_backup_file,
+            t_cmds::restore_databases,
+        ])
+        .build(tauri::generate_context!());
+
+    match run_result {
+        Ok(app) => {
+            app.run(move |app_handle, event| match event {
+                tauri::RunEvent::Ready => {
+                    if aptabase_enabled {
+                        let _ = app_handle.track_event("app_started", None);
+                    }
+                }
+                tauri::RunEvent::Exit => {
+                    metadata::xmp::writeback::shutdown();
+                    t_utils::clear_active_index_markers_on_exit();
+                    if aptabase_enabled {
+                        let _ = app_handle.track_event("app_exited", None);
+                        app_handle.flush_events_blocking();
+                    }
+                }
+
+                // macOS: clicking the Dock icon of a running app reopens it.
+                // When the main window is hidden (closed-to-hide), show it again.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+                _ => {}
+            });
+        }
+        Err(err) => {
+            eprintln!("Error while running application: {err}");
+        }
+    }
+}
+
+/// Entry points used by the cargo-fuzz targets in `fuzz/`.
+///
+/// The implementation modules stay private; these wrappers only exercise the
+/// native decoders and never panic on malformed input.
+pub mod fuzz {
+    pub fn heif(path: &str) {
+        let _ = crate::t_heif::get_heif_dimensions(path);
+        let _ = crate::t_heif::get_heif_thumbnail(path, 1, 512);
+    }
+
+    pub fn libraw(path: &str) {
+        let _ = crate::t_libraw::get_raw_dimensions(path);
+        let _ = crate::t_libraw::get_raw_meta(path);
+    }
+
+    pub fn jpeg(path: &str) {
+        let _ = crate::t_jpeg::decode_rgb8_scaled(path, 64, 64);
+    }
+}

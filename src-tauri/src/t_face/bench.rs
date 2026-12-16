@@ -752,7 +752,7 @@ mod gpu_ep_probe {
     //! on DirectML devices with a real batch, and prints the timings. Ignored so
     //! a plain `cargo test` stays fast:
     //!
-    //!   cargo test --bin Lap dml_vs_cpu_heavy_model -- --ignored --nocapture
+    //!   cargo test --lib dml_vs_cpu_heavy_model -- --ignored --nocapture
     use ort::execution_providers::DirectMLExecutionProvider;
     use ort::session::Session;
     use ort::value::Value;

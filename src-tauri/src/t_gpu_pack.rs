@@ -617,7 +617,7 @@ mod live_tests {
     use super::plan;
 
     /// Hits NVIDIA's official manifests. Ignored by default (network):
-    ///   cargo test --bin Lap gpu_pack_plan_live -- --ignored --nocapture
+    ///   cargo test --lib gpu_pack_plan_live -- --ignored --nocapture
     #[test]
     #[ignore]
     fn gpu_pack_plan_live() {

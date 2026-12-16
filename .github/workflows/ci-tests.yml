@@ -160,7 +160,7 @@ jobs:
       # tolerate were fixed, so it now gates.
       - name: Rust tests
         working-directory: src-tauri
-        run: cargo test --bin Lap -- --test-threads=1
+        run: cargo test --lib -- --test-threads=1
 
       - name: Summary
         if: always()

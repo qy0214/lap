@@ -15,8 +15,24 @@ fn main() {
     build_libraw();
     build_libheif();
 
-    // build tauri
-    tauri_build::build();
+    // Tauri's resource embeds the app manifest in binaries only. Library unit
+    // tests link the same windows crates and, without the Common Controls 6
+    // manifest, comctl32 v5 lacks TaskDialogIndirect (the test executable then
+    // fails with STATUS_ENTRYPOINT_NOT_FOUND). Skip tauri-build's embedded
+    // manifest and pass app-manifest.xml to every Windows link target instead.
+    let tauri_attributes = tauri_build::Attributes::new()
+        .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    if let Err(error) = tauri_build::try_build(tauri_attributes) {
+        panic!("failed to run tauri-build: {error}");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app-manifest.xml");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    }
 }
 
 fn build_libheif() {
