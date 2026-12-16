@@ -21,7 +21,7 @@
 
 当前门禁：clippy 0、Rust 单测 **522 passed / 0 failed / 11 ignored**（30.67 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**、重复 crate **329** = 基线；前端本轮未改源码，沿用上轮门禁（三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 
-第八轮发现的缩略图切库问题（F1–F5、F10）已由 P0/P1/P2 修复关闭；第十轮 N3 移除了 `little_exif`，消除了 `quick-xml 0.37.5` 的 2 条高危公告（F7/R1）；第十一轮 M1–M3 补齐了元数据回退与边界测试、启动维护/旧碎片迁移/读锁测试，并把目标后台路径日志收敛到 `t_log`；M2.3 真实环境复测（隔离 profile/库副本）完成了自动 VACUUM、同目录多次扫描与缓存位置切换存储层验证，期间发现并修复两处真实缺陷（WAL 下 VACUUM 后主库不收缩、Windows 缓存位置切换旧 shard 连接池未释放），并补 1 个连接池路径用例（见 §10.6）。当前仍未关闭/待办：CI/发布远端未实跑（F8/R3/N4，M5 阻塞）、15 万张吞吐/内存与大目录迁移耗时未实测（R5/M2.3 第 4 项，§11 N8）、搜索索引可用性测试隔离缺陷（§11 Q8/N7）、结构与测试债（F11/N5，M4 可选延后）、其余 `t_utils` 等未纳入 M3 范围的输出、审计 4 条 warning 跟踪（M6）。**下一步计划与执行状态见 §10.3–§11。**
+第八轮发现的缩略图切库问题（F1–F5、F10）已由 P0/P1/P2 修复关闭；第十轮 N3 移除了 `little_exif`，消除了 `quick-xml 0.37.5` 的 2 条高危公告（F7/R1）；第十一轮 M1–M3 补齐了元数据回退与边界测试、启动维护/旧碎片迁移/读锁测试，并把目标后台路径日志收敛到 `t_log`；M2.3 真实环境复测（隔离 profile/库副本）完成了自动 VACUUM、同目录多次扫描与缓存位置切换存储层验证，期间发现并修复两处真实缺陷（WAL 下 VACUUM 后主库不收缩、Windows 缓存位置切换旧 shard 连接池未释放），并补 1 个连接池路径用例（见 §10.6）。当前仍未关闭/待办：CI/发布远端未实跑（F8/R3/N4，M5 阻塞）、十万级旧碎片迁移耗时/持锁与真实 UI 缓存切换未实测（R5/N8 剩余项）、启动双扫描/重复调度与强杀后 shard 一致性观察待复核（§11 Q13/N9）、搜索索引可用性测试隔离缺陷（§11 Q8/N7）、结构与测试债（F11/N5，M4 可选延后）、其余 `t_utils` 等未纳入 M3 范围的输出、审计 4 条 warning 跟踪（M6）。**下一步计划与执行状态见 §10.3–§11。**
 
 ---
 
@@ -644,7 +644,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | R2 S10/S6 边界 | ✅ 主要关闭 | N1 已完成；M2 补启动维护跳过/无旧目录/多 tier/读锁单测；M2.3 在隔离 profile 完成同目录扫描与缓存切换存储层复测；十万级旧碎片迁移耗时/持锁仍未实测 |
 | R3 CI 远端未实跑 | ⛔ 阻塞 | 需可推送/有权限环境，见 M5 |
 | R4 shard 损坏自愈 | ✅ 关闭 | N2 `with_shard_result`/重建 + 损坏恢复用例 |
-| R5 真实性能/库复测 | 🟡 部分 | M2.3 已完成隔离副本库启动自动 VACUUM（发现并修 WAL 二次 checkpoint）、12 图同目录多次扫描（embedding 完成后 tasks_scheduled=0）、缓存位置切换存储层（发现并修 Windows 连接池路径）；15 万张吞吐/内存、真实 UI 对话框点击与大目录迁移耗时未实测 |
+| R5 真实性能/库复测 | 🟡 部分 | M2.3 已完成隔离副本库启动自动 VACUUM、12 图同目录多次扫描、缓存位置切换存储层；N8 按用户调整用 `D:\hegre-archives` 随机三组各 1000 张完成 release 吞吐/内存实测（§11.5，`tasks_scheduled=0` 全部通过）；十万级旧碎片迁移耗时/持锁与真实 UI 缓存切换仍未实测 |
 | R6 结构收敛/测试 | 🟡 部分 | N6 补齐迁移取消/内容判定/删除链测试；搜索索引可用性测试隔离待 N7（§11）；拆分与更大覆盖见 M4/M1 |
 | R7 空目录残留 | ✅ 关闭 | N1 `clear` 末尾 `remove_dir` |
 | N4/N5 | ⛔/⏭ | N4 阻塞（M5）；N5 延后（M4，可选） |
@@ -655,7 +655,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 - **Q1 ✅ 已解决（M1）**：`encode_editable_exif` 改为 `read_exif_for_edit`：容器解析失败 → `read_raw` → JPEG permissive `read_exif_permissive` 回退；仍有 `Exif\0\0` 标记但全部失败时写一次 `lap_warn`；不再对损坏源静默丢失元数据。
 - **Q2 ✅ 已补齐（M1）**：新增/扩充 5 个测试覆盖大端 TIFF、多 Exif APP1 段/损坏首段、128KB 多候选扫描、ExifIFD 回环、permissive 损坏源、JPEG APP2 保留与 EXIF 去重、WebP VP8X+XMP+ICCP+旧 EXIF 替换、RGBA alpha flag、>64KB EXIF Pass 2/Pass 3 裁剪。
-- **Q3 🟡 本地测试与 M2.3（1–3 项）已完成（M2）**：新增 `maintenance_tests` 2 个、`t_thumb_store` 3 个、`t_cache_storage` 1 个用例；M2.3 已在隔离 profile/副本完成自动 VACUUM、同目录多次扫描与缓存位置切换存储层复测（见 §10.6），期间修复两处真实缺陷；15 万张吞吐/内存未实测，不写性能结论。
+- **Q3 🟡 本地测试与 M2.3（1–3 项）已完成（M2）**：新增 `maintenance_tests` 2 个、`t_thumb_store` 3 个、`t_cache_storage` 1 个用例；M2.3 已在隔离 profile/副本完成自动 VACUUM、同目录多次扫描与缓存位置切换存储层复测（见 §10.6），期间修复两处真实缺陷；15 万张已按用户调整改为 `D:\hegre-archives` 随机三组各 1000 张完成吞吐/内存实测（§11.5），十万级旧碎片迁移耗时/持锁与真实 UI 切换仍未实测。
 - **Q4 ✅ 目标范围已完成（M3）**：`lib.rs`（保留 bench 输出）、`t_config.rs`、`t_sqlite.rs`、`t_sqlite/file.rs`、`t_storage.rs`、`t_image.rs` 后台失败路径迁入 `lap_warn!`；`t_utils.rs` 等其余输出与 CLI/bench/test 打印保留。
 - **Q5 🟠 F8/R3 CI 远端未验证**：`KNOWN_ADVISORIES=[]`、329 条重复基线在 ubuntu-latest 上是否与 Windows 生成结果一致、`fuzz-nightly`/`pr-build`/`release` 首跑、arm64 ffmpeg 哈希未固定，均需推送后验证（M5）。
 - **Q6 🟡 结构/测试债**：`t_sqlite/file.rs` 5,135 行仍是单文件；`t_sqlite.rs` 7,230、`t_utils.rs` 6,541、`t_cmds.rs` 6,263；总行数 73,038；拆分仍延后（M4 可选）。
@@ -679,7 +679,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
    - `cargo test --lib -- --test-threads=1` 全绿且新增用例通过；
    - `cargo clippy --all-targets -- -D warnings` 0；`count_unwraps.py --check` 166≤166；`count_casts.py` 21/33/44。
 
-#### M2 N1/N0 边界测试与真实环境复测（Q3/R2/R5）✅ 本地单测与 M2.3（1–3 项）已完成；第 4 项 15 万张吞吐未执行（见 §10.5–§10.6）
+#### M2 N1/N0 边界测试与真实环境复测（Q3/R2/R5）✅ 本地单测与 M2.3（1–3 项）已完成；第 4 项已按用户调整用 3 次各 1000 张随机抽样完成（§11.5）
 
 1. **启动维护测试**：把 `lib.rs` 启动维护的“缓存根可用性判断 + 跳过两项缩略图迁移 + VACUUM 检查继续”抽成可单测的小函数/注入参数（不做运行时开关），新增用例：`root()` 返回 Err 时两项缩略图迁移均不调用、只写一条日志、VACUUM 检查仍执行；无旧碎片目录时 `migrate_legacy_fragments` 快速返回且无写入。
 2. **旧碎片迁移**：补多 tier、多文件、重复旧文件/孤儿的批量映射与删除断言（可复用现有 `legacy_fragment_migration_moves_referenced_files_and_keeps_orphans` 测试夹具），确认 `attempted` 计数与文件删除一致；若引入逐文件读锁，补并发读锁测试（迁移与 `clear`/位置迁移不交叉破坏）。
@@ -764,6 +764,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 #### ④ 15 万张吞吐/内存
 
 - 未执行：未有 15 万张规模库副本与可用测量时间，不写入提升/退化结论。
+- 补充（第十二轮）：用户明确不补 15 万张测试，改为用 `D:\hegre-archives` 随机三组各 1000 张图片做三次 release 测试，已完成并记录于 §11.5。
 
 #### 门禁与清理
 
@@ -775,20 +776,22 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 ## 11. 第十二轮审计更新与下一步修复计划（2026-12-16）
 
-### 11.1 当前状态（代码提交 `2910aa95`；报告文档提交 `723f3251` 及本轮更新）
+### 11.1 当前状态（代码提交 `2910aa95`；报告文档提交 `5866a3c6` 及本轮更新）
 
 - **门禁基线**：`cargo test --lib -- --test-threads=1` **522 passed / 0 failed / 11 ignored**（30.67 s）；clippy 0；生产 unwrap 166≤166；危险 cast **21/33/44（98）**；`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**；重复依赖去重后 **329** 与 `scripts/cargo_tree_duplicates.baseline.txt` 一致（不含根包 `Lap v0.0.4`）；前端未改源码，沿用上轮门禁（typecheck 0×3、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 - **代码规模**：Rust 67 文件 / **73,038** 物理行；最大 `t_sqlite.rs` 7,230、`t_utils.rs` 6,541、`t_cmds.rs` 6,263、`t_sqlite/file.rs` 5,135。
 - **M2.3 已完成（§10.6）**：隔离副本真实启动自动 VACUUM（`1,950,478,336 → 462,848 B`）、12 张图同目录多次扫描（embedding 完成后 `tasks_scheduled=0`）、缓存位置切换存储层端到端（旧碎片迁入 shard、旧根清理）。发现并修复两处缺陷：WAL 下 VACUUM 缺二次 checkpoint（`2910aa95`）、Windows canonical `\\?\` 根路径与 shard 连接池 key 不匹配导致旧 shard 未释放（`2910aa95`）；新增永久测试 `close_pool_under_root_releases_connections_for_canonical_paths`。
-- **M2.3 未完成项**：15 万张吞吐/内存未测；真实 UI 对话框点击缓存位置切换未测（存储层已测）；十万级旧碎片迁移耗时/持锁未测。
+- **N8 吞吐/内存已按用户调整完成（§11.5）**：`D:\hegre-archives` 随机 3 组各 1000 张、release 构建、隔离 profile；3 次首次扫描 `walk_total` 15.529/12.354/12.851 s、`catalog_ms` 14.853/11.858/12.362 s、`tasks_scheduled=1000`；缩略图完成 30.55–35.11 s、embedding 完成 71.82–84.81 s；再次强制扫描均 `tasks_scheduled=0`、shard `.db` 未改写；峰值工作集 2.71/4.96/4.36 GiB。
+- **M2.3/N8 剩余未完成项**：真实 UI 对话框点击缓存位置切换未测（存储层已测）；十万级旧碎片迁移耗时/持锁未测；新增启动双扫描/强杀后 shard 行数差异观察（Q13/N9）。
 
 ### 11.2 本轮新增/升级风险
 
 - **Q8 🟠 测试依赖外部 profile 的 FTS 表状态（新发现，未修）**：`AFile::search_index_available()`（`src-tauri/src/t_sqlite/file.rs:3343`）按当前目录库查 `sqlite_master` 并缓存；`t_sqlite::album_filter_tests::text_search_matches_creator_copyright_and_software` 在内存 fixture 上直接调用 `build_search_query_parts`，若调试 profile 的 `default.db` 已迁移到含 `afiles_fts` 的 v31，均会走 FTS 分支并报 `no such table: afiles_fts`。这是测试与全局状态耦合，不是本轮代码回归，但会让门禁结果依赖本机 profile。
-- **Q9 🟡 真实性能与手工路径仍有缺口**：15 万张规模吞吐/内存、十万级旧碎片迁移耗时与库锁占用、真实 UI 缓存切换（含取消/恢复/不可用根路径）尚无实测数据；不能用单测或 debug 构建的 12 图数据代替生产结论。
+- **Q9 🟡 真实性能与手工路径仍有缺口**：15 万张已按用户指示取消并改为 3×1000 张随机抽样完成（§11.5）；十万级旧碎片迁移耗时与库锁占用、真实 UI 缓存切换（含取消/恢复/不可用根路径）尚无实测数据；不能用单测或 debug 构建的 12 图数据代替生产结论。
 - **Q10 🟡 结构债未动**：`t_sqlite.rs` 7,230 / `t_sqlite/file.rs` 5,135 / `t_utils.rs` 6,541 / `t_cmds.rs` 6,263，M4 第二段拆分仍可选延后。
 - **Q11 ⛔ CI/发布远端仍阻塞**：本地未 push；`dependency-watch.yml`、`pr-build.yml`、`fuzz-nightly.yml`、`release.yml` 及 Linux/macOS `scripts/tests` 仍未实跑（M5）。
 - **Q12 📋 审计 warning 跟踪**：`chrono`（直接依赖 unmaintained）、`paste`、`proc-macro-error`、`glib 0.18.5`（Linux 目标），0 vulnerabilities 但需持续跟踪（M6）。
+- **Q13 🟠 启动双扫描/重复调度与强杀后 shard 一致性（N8 新观察，未修）**：三次测试首次启动同一进程内均出现两次 `[scan]`（第二次 `files=0` 但 `tasks_scheduled=1000`，原因是首批缩略图尚未完成时 `should_process_synced_file` 再次为 1000 张图排任务，疑似重复调度）；另 run3 强杀首轮进程后 `athumbs.thumb_key=1000` 但 shard 行数合计 999（`synchronous=NORMAL` + WAL 下强杀可能丢最后未 checkpoint 提交，或与重复任务在途有关）。正常关闭路径与重复任务来源需按 N9 复核，当前不直接改代码。
 
 ### 11.3 下一步修复与优化详细步骤（第十二轮）
 
@@ -803,12 +806,19 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
    - 不改变生产检索结果与 FTS/LIKE 切换语义；
    - 跑齐 §11.4 门禁，测试数只增不减。
 
-#### N8 真实环境复测补完（Q9/R5，条件允许时执行，需样本/手工）
+#### N8 真实环境复测补完（Q9/R5；吞吐项已按用户调整完成，其余需样本/手工）
 
-1. **15 万张吞吐/内存**：使用隔离 profile + 15 万张规模库副本（或合成库），优先 release 构建，记录导入/首次扫描、embedding 全部完成后的再次扫描耗时、`tasks_scheduled`（验收最终为 0）、shard 文件大小/数量与进程峰值工作集；记录构建类型、磁盘/CPU 环境与测试日期。若只有 debug 构建，必须标注仅作调试环境记录，不作为生产结论；不写“提升百分比”除非有同环境前后对照。
-2. **旧碎片迁移耗时/持锁**：在隔离临时源根构造大量被引用的旧碎片（建议至少 10k，条件允许 100k）+ 对应 `athumbs` 行，触发启动维护并记录 `migrate_legacy_thumbnail_fragments` 总耗时、进度日志条数、持 `FILE_REFRESH_LIBRARY_LOCK` 期间是否延迟扫描/导入。只有实测证明持锁不可接受时，才另立方案评估分批/可中断释放锁；本轮不预先改批量逻辑。
-3. **真实 UI 缓存位置切换**：在隔离 profile 启动应用，通过设置页 Storage 交互完成“含旧碎片 + thumbstore 源根”的切换与恢复，并覆盖取消迁移、自定义根不可用提示；核对新根 shard 可读、旧根清理、旧碎片迁入 shard/按策略保留，保留日志与截图。若补永久端到端回归测试，必须隔离进程或可重置 `ROOT_CACHE` 全局状态，避免污染全量套件。
-4. **验收**：把实测数字/日志摘要与未执行原因写入报告（建议 §11.5）；未实测项保持“未测”，不得用 debug 12 图或单测数据外推。
+1. **吞吐/内存（原 15 万张项，用户明确取消，改为 `D:\hegre-archives` 随机三组各 1000 张）— ✅ 已完成（§11.5）**：release 构建 + 隔离 profile，三次测试均完成首次扫描、缩略图/embedding 完成、强制二次扫描 `tasks_scheduled=0` 与 shard 校验；实测数字见 §11.5。不再补 15 万张测试。
+2. **旧碎片迁移耗时/持锁（未执行）**：在隔离临时源根构造大量被引用的旧碎片（建议至少 10k，条件允许 100k）+ 对应 `athumbs` 行，触发启动维护并记录 `migrate_legacy_thumbnail_fragments` 总耗时、进度日志条数、持 `FILE_REFRESH_LIBRARY_LOCK` 期间是否延迟扫描/导入。只有实测证明持锁不可接受时，才另立方案评估分批/可中断释放锁；本轮不预先改批量逻辑。
+3. **真实 UI 缓存位置切换（未执行）**：在隔离 profile 启动应用，通过设置页 Storage 交互完成“含旧碎片 + thumbstore 源根”的切换与恢复，并覆盖取消迁移、自定义根不可用提示；核对新根 shard 可读、旧根清理、旧碎片迁入 shard/按策略保留，保留日志与截图。若补永久端到端回归测试，必须隔离进程或可重置 `ROOT_CACHE` 全局状态，避免污染全量套件。
+4. **验收**：把实测数字/日志摘要与未执行原因写入报告（§11.5 已记录吞吐；其余未实测项保持“未测”，不得用 debug 12 图或单测数据外推）。
+
+#### N9 启动双扫描/重复缩略图调度与强杀 shard 一致性复核（Q13，中优先级，先查不改）
+
+1. **复现首次启动双 `[scan]`**：在隔离 profile 用同一专辑/文件夹配置启动 release 构建，记录 `[scan]` 次数、前端 `loadContent`/`sync_album_folder_mtimes` 调用路径与时间线；确认是挂载/配置加载并发重复触发，还是 `should_process_synced_file` 在缩略图未完成时对同一批文件再次排任务。
+2. **评估去重**：检查缩略图任务队列是否已有按 key 去重；若没有，评估在入队前按 `thumb_key` 去重或同轮合并的可行性与风险（先方案/不改代码；避免引入双写或 AB 开关）。
+3. **强杀一致性**：同一 profile 首轮完成后分别优雅关闭与强杀进程，对比 `athumbs` 与 shard 行/键一致性；若优雅关闭也出现差异，再评估 WAL `synchronous=NORMAL`/checkpoint 策略，不直接改 FULL 以免性能退化。
+4. **验收**：用隔离 profile 复现并记录结论；如需修复另立提交并跑齐 §11.4 门禁，测试数只增不减。
 
 #### M4 结构拆分第二段（N5/F11/Q10，可选、低风险机械移动）
 
@@ -829,7 +839,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 ### 11.4 优先级、验收命令与边界
 
-- **优先级**：N7（立即可做，修复门禁对 profile 的隐性依赖）→ N8（条件允许时补真实性能/UI 实测）→ M4（可选结构拆分）→ M5（阻塞，需推送/权限）→ M6（跟踪）。
+- **优先级**：N7（立即可做，修复门禁对 profile 的隐性依赖）→ N9（启动双扫描/强杀一致性复核，先查不改）→ N8 剩余项（旧碎片迁移/真实 UI 切换，条件允许手工）→ M4（可选结构拆分）→ M5（阻塞，需推送/权限）→ M6（跟踪）。N8 的吞吐/内存项已按用户调整完成（§11.5）。
 - **每次改动后必跑**：
   - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（当前基线 **522 passed / 0 failed / 11 ignored**，只增不减）；
   - `cargo clippy --all-targets -- -D warnings`（0）；
@@ -837,4 +847,37 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
   - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
   - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
   - 涉及前端时补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`。
-- **明确不做**：不新增功能/改 UI（N8 的 UI 切换只是手工验收，不改 UI 代码）；不做 AB 开关式双路径；不重写 FTS/搜索/向量检索/`athumbs` IPC；不把未实跑的 CI 或未实测的性能写成已完成；不在没有备份/临时 profile 的情况下改动用户真实目录库。
+- **明确不做**：不新增功能/改 UI（N8 的 UI 切换只是手工验收，不改 UI 代码）；不做 AB 开关式双路径；不重写 FTS/搜索/向量检索/`athumbs` IPC；不把未实跑的 CI 或未实测的性能写成已完成；不在没有备份/临时 profile 的情况下改动用户真实目录库；不再补 15 万张测试（用户已调整为 3×1000 张随机抽样，见 §11.5）。
+
+### 11.5 N8 吞吐/内存实测记录（用户调整：`D:\hegre-archives` 随机三组各 1000 张，2026-12-16）
+
+- **环境与方法**：
+  - 构建与隔离：`src-tauri\target\release\Lap.exe`（release 优化构建；临时将 `tauri.conf.json` 的 identifier 改为 `com.julyx10.lap.m24test` 以隔离 profile，测试后恢复 `com.julyx10.lap` 并重建）；隔离 profile 为 `%LOCALAPPDATA%\com.julyx10.lap.m24test`（每轮重建，测试结束删除）；日志通过环境变量 `LOCALAPPDATA` 定向到临时目录；用户真实 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`（1,950,478,336 B，mtime 12-15 01:27:21）与 `app-config.json` 未改动。
+  - 样本：递归扫描 `D:\hegre-archives` 按图片扩展名识别到 137,927 个文件；用 `random.Random(20261216)` 随机抽取 3 组各 1000 张，复制到临时目录（不修改源目录）；三组体积 1,049,837,663 / 1,051,715,627 / 1,069,466,152 B，复制耗时 2.551 / 5.812 / 6.499 s。
+  - 流程：每轮从空库首次扫描，等待 `athumbs=1000`、`thumb_key=1000`、`thumb_data IS NULL=1000`、`error_code=0`、`afiles.embeds=1000`（长度 2048）全部满足；结束进程后触碰测试目录 mtime（不增删文件）触发再次扫描，记录 `tasks_scheduled` 与 shard `.db` 原始文件 mtime/大小变化。
+
+| 指标 | run 1 | run 2 | run 3 |
+| 首次扫描 `[scan]` `walk_total` | 15,529 ms | 12,354 ms | 12,851 ms |
+| 首次扫描 `catalog_ms` / `catalog_per_file` | 14,853 ms / 14,853 us | 11,858 ms / 11,858 us | 12,362 ms / 12,362 us |
+| 首次 `tasks_scheduled` / `new` | 1000 / 1000 | 1000 / 1000 | 1000 / 1000 |
+| 同启动自动第二次 `[scan]`（`files=0`） | walk 4,629 ms / catalog 4,091 ms；tasks=1000 | walk 4,479 ms / catalog 4,045 ms；tasks=1000 | walk 6,241 ms / catalog 5,397 ms；tasks=1000 |
+| 缩略图 1000 行完成（从启动） | 32.878 s | 30.549 s | 35.105 s |
+| embedding 1000 行完成（从启动） | 73.686 s | 71.820 s | 84.806 s |
+| 首轮进程峰值工作集 | 2,773.6 MiB（2.71 GiB） | 5,076.7 MiB（4.96 GiB） | 4,459.9 MiB（4.36 GiB） |
+| 强制二次扫描 `tasks_scheduled` | **0** | **0** | **0** |
+| 二次扫描 `walk_total` / `catalog_ms` | 2,569 ms / 2,456 ms | 5,270 ms / 5,054 ms | 4,085 ms / 3,921 ms |
+| 二次扫描启动到 `[scan]` 日志 / 峰值工作集 | 3.944 s / 380.4 MiB | 7.282 s / 377.8 MiB | 5.749 s / 378.2 MiB |
+| shard 文件数 / 行数（首轮后检查前） | 32 / 1000 | 32 / 1000 | 32 / 999（见观察） |
+| shard `.db` 合计（SQLite 检查/checkpoint 后） | 32,235,520 B（30.74 MiB） | 32,358,400 B（30.86 MiB） | 31,752,192 B（30.28 MiB） |
+| shard 原始文件合计（db+shm+wal，检查前） | 75,296,824 B | 75,436,496 B | 74,836,728 B |
+
+- **结果**：
+  - 三次首次扫描均得到 `afiles=1000`、`athumbs=1000`、`thumb_key` 1000/1000 非空、`thumb_data` 0/1000 非空、`thumb_error_nonzero=0`；shard 32 个全部生成，1000 张图分布在各 shard（每 shard 约 23–41 行）；检查/checkpoint 后 1000 行缩略图合计约 30.3–30.9 MiB（含每 shard 8192 B 头部开销，平均约 31 KiB/行）。
+  - 三次强制二次扫描均为 `files=0 new=0 updated=0 renamed=0 tasks_scheduled=0`，`catalog files=1000`、`athumbs=1000`、`embeds=1000` 保持不变；三次 `second_changed_shard_db_raw=[]`（shard `.db` 原始 mtime/大小未被改写）。
+  - 首次扫描目录遍历/目录库写入速率：`walk_total` 平均 13.578 s（64–81 files/s），`catalog_ms` 平均 13.024 s（约 67–84 files/s）；这些是 release 构建在临时副本盘上的单机实测，不外推 15 万张或生产环境。debug 构建 12 图数据（约 2.25 s/文件）仍仅作调试记录，不能与本次数值比较。
+- **观察与限制（已登记 Q13/N9）**：
+  - 三次首次启动都在同一进程内自动出现两次 `[scan]`：第二次 `files=0` 但 `tasks_scheduled=1000`（缩略图未完成时再次调度 1000 个任务），疑似重复调度；需 N9 复核前端触发/任务去重。
+  - run3 首轮结束后 `athumbs.thumb_key=1000` 但 shard 行数合计 999；测试以强杀进程结束，可能因 WAL `synchronous=NORMAL` 丢失最后一条未 checkpoint 的 shard 写入（或重复任务在途），不能据此断言数据损坏；优雅关闭路径按 N9 复核。
+  - 峰值工作集 2.71–4.96 GiB 波动较大（三组均含图片解码/缩略图/embedding，样本分辨率未控制），仅记录实测范围/中位数 4.36 GiB，不把单次数值当作稳定常量。
+  - 本次只完成 N8 的吞吐/内存项；旧碎片迁移耗时/持锁、真实 UI 缓存位置切换仍未执行；未写提升百分比结论。
+- **证据留存**：`%LOCALAPPDATA%\Temp\lap-m24\results_run{1,2,3}.json`、`samples.json`、`progress_run*.txt`、`logs\run*_scan{1,2}\com.julyx10.lap\{lap.log,scan-timing.log}` 与临时脚本 `run_trial.py`；隔离 profile 与临时扫描目录已删除，真实 profile 未改动。
