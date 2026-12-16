@@ -5,6 +5,12 @@ name: Dependency watch
 # a single open issue labelled `dependencies` instead of failing silently.
 # This runs here and not in the local dev environment because `cargo audit`
 # needs the RustSec advisory database, which the local network cannot reach.
+#
+# T18: advisories already tracked in AUDIT_REPORT.md R5 (quick-xml 0.37.5 via
+# little_exif) make `cargo audit` exit non-zero. They are reported separately as
+# "known" and do not open issues by themselves; only unfamiliar advisory IDs or
+# a failed audit snapshot trigger the issue. Refresh KNOWN_ADVISORIES when R5 is
+# upgraded or a new advisory is accepted in the report.
 
 on:
   schedule:
@@ -19,6 +25,8 @@ permissions:
 jobs:
   dependency-watch:
     runs-on: ubuntu-latest
+    env:
+      KNOWN_ADVISORIES: '["RUSTSEC-2026-0194","RUSTSEC-2026-0195"]'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,8 +50,21 @@ jobs:
           set -e
           echo "status=$status" >> "$GITHUB_OUTPUT"
           count=$(jq -r '.vulnerabilities.count // 0' audit.json 2>/dev/null || echo 0)
+          if jq -e '.vulnerabilities' audit.json >/dev/null 2>&1; then
+            echo "audit_failed=0" >> "$GITHUB_OUTPUT"
+            known_count=$(jq -r --argjson known "$KNOWN_ADVISORIES" \
+              '[.vulnerabilities.list[]? | select(.advisory.id as $id | $known | index($id))] | length' audit.json)
+            unknown_count=$(jq -r --argjson known "$KNOWN_ADVISORIES" \
+              '[.vulnerabilities.list[]? | select((.advisory.id as $id | $known | index($id)) | not)] | length' audit.json)
+          else
+            echo "audit_failed=1" >> "$GITHUB_OUTPUT"
+            known_count=0
+            unknown_count=0
+          fi
           echo "vulnerabilities=$count" >> "$GITHUB_OUTPUT"
-          echo "cargo audit exit: $status, vulnerabilities: $count"
+          echo "known_count=$known_count" >> "$GITHUB_OUTPUT"
+          echo "unknown_count=$unknown_count" >> "$GITHUB_OUTPUT"
+          echo "cargo audit exit: $status, vulnerabilities: $count (known=$known_count, new=$unknown_count)"
 
       - name: Compare duplicate crates with the baseline
         id: compare
@@ -75,7 +96,7 @@ jobs:
             ${{ runner.temp }}/new_duplicates.txt
 
       - name: Report drift in an issue
-        if: steps.audit.outputs.status != '0' || steps.compare.outputs.drift == '1'
+        if: steps.audit.outputs.unknown_count != '0' || steps.audit.outputs.audit_failed == '1' || steps.compare.outputs.drift == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -85,12 +106,22 @@ jobs:
           {
             echo "Weekly dependency watch found findings since the last baseline."
             echo
-            echo "## cargo audit (exit ${{ steps.audit.outputs.status }}, ${{ steps.audit.outputs.vulnerabilities }} vulnerabilities)"
+            echo "## cargo audit (exit ${{ steps.audit.outputs.status }}, ${{ steps.audit.outputs.vulnerabilities }} vulnerabilities; new: ${{ steps.audit.outputs.unknown_count }}, known: ${{ steps.audit.outputs.known_count }}; snapshot failed: ${{ steps.audit.outputs.audit_failed }})"
+            echo
+            echo '```'
+            jq -r --argjson known "$KNOWN_ADVISORIES" '.vulnerabilities.list[]? | select((.advisory.id as $id | $known | index($id)) | not) | "\(.advisory.id) \(.advisory.title) (\(.package.name) \(.package.version))"' src-tauri/audit.json 2>/dev/null || true
+            jq -r '.warnings[]? | "warning: \(.package.name) \(.package.version): \(.advisory.id)"' src-tauri/audit.json 2>/dev/null || true
+            echo '```'
+            echo
+            echo "Known tracked advisories (not gating; see AUDIT_REPORT.md R5): \`$KNOWN_ADVISORIES\`"
+            echo
+            echo "<details><summary>All advisories in this snapshot (${{ steps.audit.outputs.vulnerabilities }})</summary>"
             echo
             echo '```'
             jq -r '.vulnerabilities.list[]? | "\(.advisory.id) \(.advisory.title) (\(.package.name) \(.package.version))"' src-tauri/audit.json 2>/dev/null || true
-            jq -r '.warnings[]? | "warning: \(.package.name) \(.package.version): \(.advisory.id)"' src-tauri/audit.json 2>/dev/null || true
             echo '```'
+            echo
+            echo "</details>"
             if [ -s src-tauri/audit.err ]; then
               echo "<details><summary>cargo audit stderr</summary>"
               echo
