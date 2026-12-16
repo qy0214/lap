@@ -740,7 +740,7 @@ impl Album {
         let ids: HashSet<i64> = items.iter().map(|item| item.id).collect();
         let orders: HashSet<i64> = items.iter().map(|item| item.display_order).collect();
         if count == 0 || ids.len() != count || orders.len() != count || items.iter().any(|item| {
-            item.id <= 0 || item.display_order < 0 || item.display_order >= count as i64
+            item.id <= 0 || item.display_order < 0 || item.display_order >= i64::try_from(count).unwrap_or(i64::MAX)
         }) {
             return Err("Invalid album display order".to_string());
         }
@@ -1481,7 +1481,7 @@ impl AFolder {
     ) -> Result<(), String> {
         let inode = t_utils::FileInfo::new(folder_path)
             .ok()
-            .map(|info| info.inode as i64)
+            .map(|info| info.inode.cast_signed())
             .filter(|inode| *inode != 0);
         if let Some(inode) = inode {
             conn.execute(
@@ -2191,7 +2191,7 @@ impl ACollection {
     fn now_ts() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs() as i64)
+            .map_or(0, |duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
     }
 
     fn from_row(row: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
@@ -2933,7 +2933,7 @@ impl AFile {
             file_type: Some(file_type),
             created_at: info.created,
             modified_at: info.modified,
-            inode: Some(info.inode as i64),
+            inode: Some(info.inode.cast_signed()),
             taken_date: info.modified,
             rating: Some(0),
             culling_flag: Some(0),
@@ -3046,7 +3046,7 @@ impl AFile {
             motion_photo_offset = Some(0);
             if let Some(offset) = crate::t_motion_photo::detect_motion_photo(Path::new(file_path)) {
                 media_subtype = Some("motion_photo".to_string());
-                motion_photo_offset = Some(offset as i64);
+                motion_photo_offset = Some(i64::try_from(offset).unwrap_or(i64::MAX));
             }
         }
 
@@ -3354,7 +3354,7 @@ impl AFile {
             format_label,
             created_at: file_info.created,
             modified_at: file_info.modified,
-            inode: Some(file_info.inode as i64),
+            inode: Some(file_info.inode.cast_signed()),
 
             taken_date,
             width: e_orientation
@@ -3375,7 +3375,7 @@ impl AFile {
                     }
                 })
                 .or(Some(height)),
-            duration: Some(duration as i64),
+            duration: Some(i64::try_from(duration).unwrap_or(i64::MAX)),
             icc_profile,
             color_space,
             bit_depth,
@@ -4575,7 +4575,7 @@ impl AFile {
                 metadata.ino() as i64
             };
             #[cfg(windows)]
-            let inode = t_utils::FileInfo::new(file_path)?.inode as i64;
+            let inode = t_utils::FileInfo::new(file_path)?.inode.cast_signed();
             if inode != 0 && let Some(id) = file.id {
                 Self::update_column(id, "inode", &inode)?;
                 file.inode = Some(inode);
@@ -4584,7 +4584,7 @@ impl AFile {
         let action = cloud_scan_action(
             t_utils::is_cloud_only(&metadata),
             existing_file.as_ref(),
-            metadata.len() as i64,
+            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
             t_utils::systemtime_to_timestamp(metadata.modified().ok()),
         );
         let existing_id = existing_file.as_ref().and_then(|file| file.id);
@@ -5022,7 +5022,7 @@ impl AFile {
         let mut system_metadata = None;
         let import_needed = crate::metadata::xmp::is_xmp_import_enabled()
             && old.metadata_needs_refresh(&mut system_metadata)?;
-        let source_changed = old.size != info.len() as i64
+        let source_changed = old.size != i64::try_from(info.len()).unwrap_or(i64::MAX)
             || old.modified_at != t_utils::systemtime_to_timestamp(info.modified().ok());
         if !import_needed && (!skipped || !source_changed) {
             return Ok(MetadataRefresh {
@@ -5051,10 +5051,10 @@ impl AFile {
         };
         // Checking an online-only original never hydrates it or consumes pending work.
         if skipped {
-            let changed = old.size != info.len() as i64
+            let changed = old.size != i64::try_from(info.len()).unwrap_or(i64::MAX)
                 || old.modified_at != t_utils::systemtime_to_timestamp(info.modified().ok());
             open_conn()?.execute("UPDATE afiles SET cloud_only=1,metadata_pending=CASE WHEN ?2 THEN 1 ELSE metadata_pending END,
-                size=?3,modified_at=?4 WHERE id=?1", params![file_id,changed,info.len() as i64,t_utils::systemtime_to_timestamp(info.modified().ok())])
+                size=?3,modified_at=?4 WHERE id=?1", params![file_id,changed,i64::try_from(info.len()).unwrap_or(i64::MAX),t_utils::systemtime_to_timestamp(info.modified().ok())])
                 .map_err(|e| e.to_string())?;
         } else if warning.is_some() {
             Self::update_column(file_id, "metadata_pending", &true)?;
@@ -5076,7 +5076,7 @@ impl AFile {
         self.metadata_pending
             || self.last_scan_time.unwrap_or(0) <= 0
             || self.cloud_only
-            || self.size != info.len() as i64
+            || self.size != i64::try_from(info.len()).unwrap_or(i64::MAX)
             || self.modified_at != t_utils::systemtime_to_timestamp(info.modified().ok())
     }
 
@@ -5095,7 +5095,7 @@ impl AFile {
         }
         if t_utils::is_cloud_only(&info)
             && (scanned <= 0
-                || old.size != info.len() as i64
+                || old.size != i64::try_from(info.len()).unwrap_or(i64::MAX)
                 || old.modified_at != t_utils::systemtime_to_timestamp(info.modified().ok()))
         {
             return Ok(true);
@@ -5298,7 +5298,7 @@ impl AFile {
             .ok_or_else(|| "File is missing an id".to_string())?;
         if let Some(offset) = crate::t_motion_photo::detect_motion_photo(Path::new(file_path)) {
             file.media_subtype = Some("motion_photo".to_string());
-            file.motion_photo_offset = Some(offset as i64);
+            file.motion_photo_offset = Some(i64::try_from(offset).unwrap_or(i64::MAX));
         } else {
             // Preserve sidecar-derived pairings; they are maintained by the
             // dedicated Live Photo / RAW+JPEG pairing pass.
@@ -6371,7 +6371,7 @@ impl AFile {
     {
         let total_item_count = groups.iter().map(|group| group.count).sum::<i64>();
         let total_size = groups.iter().map(|group| group.size).sum::<i64>();
-        let total_row_count = total_item_count + groups.len() as i64;
+        let total_row_count = total_item_count + i64::try_from(groups.len()).unwrap_or(i64::MAX);
         let mut grouped_query_groups = Vec::with_capacity(groups.len());
         let mut group_row_cursor = 0_i64;
         for group in &groups {
@@ -6417,7 +6417,7 @@ impl AFile {
                 let group_file_limit = file_overlap_end - file_overlap_start;
                 let files = get_files_in_group(&group, group_file_offset, group_file_limit)?;
                 for (index, file) in files.into_iter().enumerate() {
-                    let file_index = file_index_cursor + group_file_offset + index as i64;
+                    let file_index = file_index_cursor + group_file_offset + i64::try_from(index).unwrap_or(i64::MAX);
                     let file_id = file.id.unwrap_or(file_index);
                     rows.push(GroupedQueryRow::Item {
                         row_id: format!("item-row-{file_id}"),
@@ -6632,7 +6632,8 @@ impl AFile {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
-            .as_secs() as i64;
+            .as_secs();
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
         amount.checked_mul(days_per_unit).and_then(|days| days.checked_mul(86_400))
             .and_then(|seconds| now.checked_sub(seconds))
             .ok_or_else(|| "Relative date amount too large".to_string())
@@ -7980,7 +7981,7 @@ impl AThumb {
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
 
     fn get_current_library_id() -> String {
@@ -8296,7 +8297,7 @@ impl AThumb {
             if let Some(companion) = crate::t_raw_display::paired_file(file_id, prefer_embedded_raw_thumbnail) {
                 if let (Some(companion_id), Some(path)) = (companion.id, companion.file_path.as_deref()) {
                     if let Ok(Some(mut thumb)) = Self::new_for_library(
-                        companion_id, path, 1, companion.e_orientation.unwrap_or(1) as i32,
+                        companion_id, path, 1, i32::try_from(companion.e_orientation.unwrap_or(1)).unwrap_or(1),
                         thumbnail_size, RawDisplayOptions::default(), library_id, None, None, force_jpeg,
                     ) {
                         if thumb.error_code == 0 && thumb.thumb_data.is_some() {
@@ -8558,7 +8559,7 @@ impl AThumb {
                     id,
                     path,
                     size,
-                    file.e_orientation.unwrap_or(1) as i32,
+                    i32::try_from(file.e_orientation.unwrap_or(1)).unwrap_or(1),
                     options,
                 ),
             )
@@ -8632,7 +8633,7 @@ impl AThumb {
         if thumb.thumb_size != Some(size as i64) {
             return Ok(true);
         }
-        if thumb.raw_display_is_stale(path, file.e_orientation.unwrap_or(1) as i32, options) {
+        if thumb.raw_display_is_stale(path, i32::try_from(file.e_orientation.unwrap_or(1)).unwrap_or(1), options) {
             return Ok(true);
         }
         Ok(!thumb.cache_file_present(file, &Self::get_current_library_id(), has_blob)?)
@@ -8960,7 +8961,7 @@ impl AThumb {
                     file_id,
                     file.file_path.as_deref().unwrap_or_default(),
                     file.file_type.unwrap_or(0),
-                    file.e_orientation.unwrap_or(1) as i32,
+                    i32::try_from(file.e_orientation.unwrap_or(1)).unwrap_or(1),
                     size,
                     options,
                     true,
@@ -9002,7 +9003,7 @@ impl AThumb {
                 file_id,
                 file.file_path.as_deref().unwrap_or(file_path),
                 file.file_type.unwrap_or(file_type),
-                file.e_orientation.unwrap_or(orientation.max(1) as u32) as i32,
+                i32::try_from(file.e_orientation.unwrap_or(orientation.max(1) as u32)).unwrap_or(1),
                 thumbnail_size,
                 prefer_embedded_raw_thumbnail,
                 force_regenerate && before == current,
@@ -10397,7 +10398,7 @@ mod tag_tree_query_tests {
             let ids: Vec<i64> = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
             assert_eq!(ids, expected);
             let counts=ATag::get_counts_on(&conn).unwrap();
-            assert_eq!(counts[&10],expected.len() as i64);
+            assert_eq!(counts[&10],i64::try_from(expected.len()).unwrap_or(i64::MAX));
             assert_eq!(counts[&11],1);
             assert_eq!(counts[&12],1);
         }
@@ -11512,7 +11513,7 @@ mod file_refresh_policy_tests {
         fs::write(&path, b"image").unwrap();
         let info = fs::metadata(&path).unwrap();
         let mut file = AFile {
-            size: info.len() as i64,
+            size: i64::try_from(info.len()).unwrap_or(i64::MAX),
             modified_at: t_utils::systemtime_to_timestamp(info.modified().ok()),
             last_scan_time: Some(i64::MAX),
             ..Default::default()
@@ -11770,7 +11771,7 @@ mod location_group_tests {
                 .unwrap();
             assert_eq!(ids, expected);
             if depth == 1 {
-                assert_eq!(ids.len() as i64, sidebar_count);
+                assert_eq!(i64::try_from(ids.len()).unwrap_or(i64::MAX), sidebar_count);
             }
         }
     }
@@ -12039,7 +12040,7 @@ mod album_relink_tests {
             }
         }
         let mut c = Catalog::new();
-        let inode = t_utils::FileInfo::new(&c.target).unwrap().inode as i64;
+        let inode = t_utils::FileInfo::new(&c.target).unwrap().inode.cast_signed();
         assert_ne!(inode, 0);
         c.conn
             .execute("UPDATE afolders SET inode=?1 WHERE id=11", [inode])

@@ -7,6 +7,8 @@
 # counted once here. Seventh-round T21 replaced the truncation hotspots
 # (t_utils / t_sqlite / person / t_video / t_ai) with try_from or saturating
 # helpers, which also lowered sign_loss on the same integer conversions.
+# T22 converted the remaining t_sqlite wrap hotspots (inode bit patterns use
+# cast_signed, sizes/counts/timestamps use checked conversion).
 cast_possible_truncation=21
 cast_sign_loss=33
-cast_possible_wrap=72
+cast_possible_wrap=44
