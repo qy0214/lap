@@ -1,7 +1,7 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7f3ed7c4`、上一文档提交 `fe643e92`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §13.5.4，当前状态与执行记录以 §13.5.4 为准）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `7f3ed7c4`、上一文档提交 `a1e297d0`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §13.6，当前状态与下一步计划以 §13.6 为准）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
 说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§13 为第九至十四轮执行记录与下一步计划。
 
@@ -994,14 +994,15 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 ## 13. 第十四轮审计更新与下一步修复计划（2026-12-16）
 
-### 13.1 当前状态总览（代码提交 `607d89e0`；上一文档提交 `82471eca`）
+### 13.1 当前状态总览（代码提交 `7f3ed7c4`；上一文档提交 `a1e297d0`）
 
-- **门禁基线**：`cargo test --lib -- --test-threads=1` **524 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 21/33/44（98）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复依赖去重 329 = 基线；Rust 67 文件 / 73,177 行；前端未改源码，沿用上轮门禁。
+- **门禁基线**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 21/33/44（98）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复依赖去重 329 = 基线；Rust 67 文件 / 73,202 行；前端未改源码，沿用上轮门禁。
 - **第十三轮已关闭**：N7/Q8 搜索索引判定去全局化与测试隔离（`1e74a4cb`）；N9/Q13 前台同步未持久化 `modified_at` 导致的启动双扫描/重复缩略图调度；Q14 缩略图 key 同 size+同秒 mtime 碰撞（v3 + `file_id`）与迁移 32 旧库重复 key 清理。
 - **第十四轮 U1 已完成**（`607d89e0`）：`t_config`/`t_log`/`t_scan_timing` 在测试构建下改用进程级临时 runtime 根，单测不再写入真实 `%LOCALAPPDATA%\com.julyx10.lap` 日志或 `.debug` profile；真实 profile 与调试 profile 测试前后 SHA-256 快照零变化（见 §13.5）。
 - **正式构建与真机验收已完成**（§13.5.3）：最终代码正式 identifier release 构建、MSI 安装包与便携 ZIP 生成并校验；真机完成安装/卸载、添加 100 张与 1000 张图库、8 个页面切换、缩略图与扫描速度、重启持久化、便携包运行；原始真实 profile 已完整恢复。
-- **剩余项**：U2 的 `3×1000` CLI 复测与强杀/优雅关闭对比仍待补（本轮仅真机 UI `1×1000` + 优雅关闭一致性，见 §13.5.3）、U3 旧碎片迁移耗时/真实 UI 缓存切换（Q9）、U4 结构重构（可选）、U5 远端 CI（阻塞）、U6 审计 warning（跟踪）、Q17 迁移 32 孤儿 shard 记录项、Q18 本地 `cargo tauri build` beforeBuildCommand 路径问题、Q19 MSI 默认 perMachine 提权要求、Q20 设置页切换延迟待复核。
-- **当前代码提交只在本地、未 push**；未完成项不冒充已执行，下一步见 §13.3/§13.5。
+- **Q21 双击缩略图无法打开原图已修复**（`7f3ed7c4`，详见 §13.5.4）：根因为 CSP `img-src` 缺少 loopback 地址；已修复并新增回归测试，MSI/便携包已重建覆盖。**用户本机 Program Files 旧安装仍需用新包升级后方可生效。**
+- **剩余项**：U2 的 `3×1000` CLI 复测与强杀/优雅关闭对比仍待补（本轮仅真机 UI `1×1000` + 优雅关闭一致性，见 §13.5.3）、U3 旧碎片迁移耗时/真实 UI 缓存切换（Q9）、U4 结构重构（可选）、U5 远端 CI（阻塞）、U6 审计 warning（跟踪）、Q17 迁移 32 孤儿 shard 记录项、Q18 本地 `cargo tauri build` beforeBuildCommand 路径问题、Q19 MSI 默认 perMachine 提权要求、Q20 设置页切换延迟待复核、Q22 产物未签名。
+- **当前代码提交只在本地、未 push**；未完成项不冒充已执行，下一步见 §13.3/§13.5/§13.6。
 
 ### 13.2 本轮复核新增/升级的风险
 
@@ -1013,7 +1014,8 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 | Q18 | 🟡 | 本地 `cargo tauri build --bundles msi` 在 `beforeBuildCommand` 阶段失败 | 执行 `pnpm --dir ../src-vite build` 时报 `canonicalizing the --dir argument: ../src-vite`（找不到路径），未能通过单命令完成打包；本轮改为在 `src-vite` 手动 `pnpm build`（1.71 s 成功）后执行 `cargo build --release` 与 `cargo tauri bundle --bundles msi` 完成正式构建 | 不阻塞本轮产物；远端 `release.yml` 是否复现需在 U5 验证；后续修复 beforeBuildCommand 路径或调用目录约定 |
 | Q19 | 🟡 | MSI 默认按 per-machine 安装，普通未提权会话需要管理员权限 | 未提权 `msiexec /i ... /qn` 返回 1603（日志 Error 1925 insufficient privileges to install for all users）；用 `ALLUSERS=2 MSIINSTALLPERUSER=1 INSTALLDIR=%LOCALAPPDATA%\Programs\Lap004` 成功完成真实安装/卸载验证 | 本轮已用受控 per-user 覆盖验收；后续决定是否提供 per-user 安装模式或在安装说明明确管理员要求 |
 | Q20 | 🟡 | 设置页切换出现延迟异常，待复核 | 100 张图库期间实测：资料库/相册/智能相册/标签/日历/地点/相机切换均 112–177 ms；设置页首次点击后 >3.3 s 才显示，后续一次轮询 >10.9 s 才完成，期间无 JS 异常；其余页面正常 | 纳入 U3/后续 UI 响应复核（隔离环境、记录后台任务状态与 IPC 等待），未确认根因前不改代码 |
-| Q21 | ✅ 已修复（`7f3ed7c4`） | 真机安装版双击缩略图无法打开原图，Quick View 显示“加载照片失败。文件不存在或已损坏。” | 隔离调试构建复现：Quick View 弹层可打开，但原图 `<img>` 加载失败；直接 `fetch` 原图 loopback URL 返回 200（image/jpeg，1,055,207 B），证明媒体服务器/路径/授权均正常。根因：`tauri.conf.json` 的 `csp`/`devCsp` 中 `img-src` 缺少 `http://127.0.0.1:*`，而原图由 loopback 媒体服务提供，被 WebView CSP 拦截；缩略图使用 `data:` URL 不受影响，因此网格正常而双击原图失败。修复：为 `img-src` 补 `http://127.0.0.1:*` 并新增 CSP 回归测试；详细验证见 §13.5.4 | 已修复并重建 MSI/便携包；用户需用新 MSI/便携包更新本机安装
+| Q21 | ✅ 已修复（`7f3ed7c4`） | 真机安装版双击缩略图无法打开原图，Quick View 显示“加载照片失败。文件不存在或已损坏。” | 隔离调试构建复现：Quick View 弹层可打开，但原图 `<img>` 加载失败；直接 `fetch` 原图 loopback URL 返回 200（image/jpeg，1,055,207 B），证明媒体服务器/路径/授权均正常。根因：`tauri.conf.json` 的 `csp`/`devCsp` 中 `img-src` 缺少 `http://127.0.0.1:*`，而原图由 loopback 媒体服务提供，被 WebView CSP 拦截；缩略图使用 `data:` URL 不受影响，因此网格正常而双击原图失败。修复：为 `img-src` 补 `http://127.0.0.1:*` 并新增 CSP 回归测试；详细验证见 §13.5.4 | 已修复并重建 MSI/便携包；用户需用新 MSI/便携包更新本机安装 |
+| Q22 | 🟡 | 发布产物未做 Authenticode 代码签名 | `Get-AuthenticodeSignature target/release/Lap.exe` 为 `NotSigned`；本机无签名证书，新 MSI/便携包同样未签名；公开分发可能触发 SmartScreen 或企业环境策略拦截 | 本地验收可用；公开分发前需准备证书/CI 签名凭据并在发布流程完成签名验证（与 U5/U8 关联） |
 
 ### 13.3 下一步修复计划（按优先级）
 
@@ -1172,4 +1174,47 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 - 构建：`cargo build --release` 9m40s 完成；`cargo tauri bundle --bundles msi` 成功覆盖 MSI；`scripts/test_windows_msi_runtime.ps1` 校验通过（MSI VC++ runtime check verified: 14.40.33810.0）；`scripts/make_portable_windows.ps1` 成功覆盖便携目录与 ZIP。包仍未签名（沿用 §13.5.3 签名说明）。
 - **更新安装提醒**：用户本机 `C:\Program Files\LAP Performance Experiment` 里仍是修复前安装（本轮未以低权限会话覆盖 Program Files 安装，也不应直接改用户现场）；请退出正在运行的旧版，使用新 MSI 以管理员权限升级安装，或使用新便携包。升级后双击缩略图可正常打开 Quick View 原图。
+
+---
+
+## 13.6 第十五轮状态更新与下一步修复计划（2026-12-16）
+
+### 13.6.1 当前状态摘要
+
+- **代码提交**：`7f3ed7c4 fix(csp): allow original media loopback images in img-src`；**文档提交**：`a1e297d0 docs(audit): record CSP fix for double-click original preview`；仅本地提交，**未 push**。
+- **本轮已关闭**：Q21 双击缩略图无法打开原图（CSP `img-src` 漏 loopback，`7f3ed7c4`）；U1 测试隔离（`607d89e0`）；N7/Q8、N9/Q13、Q14/迁移 32（`1e74a4cb`）。
+- **最新交付物**（均基于 `7f3ed7c4` 重新构建）：
+  - `src-tauri/target/release/bundle/msi/LAP Performance Experiment_0.0.4_x64_en-US.msi`，250,331,136 B，SHA-256 `BC4ADB1B0006683E96E5C94846A181636EA7BA8849B22F106093BABCAE33C8EC`；
+  - `dist/LAP-Performance-Experiment-0.0.4-win-x64-portable.zip`，250,144,529 B，SHA-256 `FABD2639A39A35F2D8EC43CB686B8A97BC1098ADCBDC9345CB4E0036DE559319`；
+  - 均未签名（Q22）；本机 `C:\Program Files\LAP Performance Experiment` 仍是修复前安装，需用新包升级或改用新便携包。
+- **门禁（`7f3ed7c4` 实跑）**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；pedantic 危险 cast 98（21/33/44）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；`cargo tree -d` 329 = 基线；Rust 67 文件 / 73,202 行。
+- **未完成边界**：U2 剩余（正式构建 `3×1000` CLI 复测 + 强杀/优雅关闭一致性对比）；U3（旧碎片迁移耗时/真实 UI 缓存位置切换）；U4（可选结构拆分）；U5（远端 CI/发布，阻塞于 push/runner）；U6（4 条上游审计 warning）；Q17/Q18/Q19/Q20/Q22。
+- **执行约束不变**：只改 `C:\Users\Admin\Desktop\lap-dev` 本地提交、不 push；不触碰未经备份的真实 profile/目录库；不新增功能/不改 UI（除已确认缺陷修复）；不做 AB 开关/双写/回退兼容层；不以未实测数据冒充结论。
+
+### 13.6.2 下一步修复计划（按优先级）
+
+| 编号 | 优先级 | 对应问题 | 工作内容 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| U7 | **P0/P1 立即** | Q21 修复后的安装态验证 | 用新 MSI（管理员权限升级）或新便携包更新本机安装；确认 `Program Files\LAP Performance Experiment\Lap.exe` 为新包版本；用真实图库 `D:\hegre-archives` 任选多张图片（至少覆盖 JPG 与原始格式各 1 张）双击缩略图打开 Quick View、放大/切换下一张、关闭返回网格；检查旧 profile 数据与图库仍可用；必要时先备份 profile 再测试 | 安装态双击能显示完整原图（非“加载照片失败”），缩略图网格、Quick View 切换与关闭返回均正常；控制台/崩溃日志无新增错误；新包 hash 与 §13.5.4 一致；真实图库数据未被破坏 |
+| U2-rem | **P1** | Q15 剩余验证 | 在隔离 profile 下用最终构建按 `D:\hegre-archives` 固定 seed 重跑 `3×1000`（walk/catalog/缩略图/embedding/二次扫描与峰值内存），并补做正式构建下优雅关闭 vs 强杀后的 `athumbs.thumb_key`/shard 行一致性对比（至少 1 组 + 4 文件小样本）；更新 §11.5 与 §13.5 | 记录构建 hash、seed、4 项耗时、峰值内存、二次扫描 `tasks_scheduled=0`、强/弱杀后 missing/extra/key 一致性；与旧 §11.5 如实对比；不触碰真实 profile、不补 15 万张 |
+| U8 | **P1/P2** | Q18 本地单命令打包失败；Q22 签名缺失 | 排查 `cargo tauri build` 的 `beforeBuildCommand` 执行目录与 `pnpm --dir ../src-vite build` 解析差异，改为在仓库根/`src-tauri` 均稳定的构建入口（并保留手动分步构建兜底）；核对 `release.yml` 同一路径；就代码签名证书/CI secrets 形成可执行配置或明确发布前置说明 | `cargo tauri build --bundles msi` 单命令可在当前 Windows 开发机成功并生成 MSI；便携包脚本同步复核；签名方案/阻塞记录到报告；不改动业务行为 |
+| U9 | **P2** | Q19 MSI 安装模式 | 决定是否保留 per-machine（在发布说明明确“需管理员权限”）或评估 Tauri per-user 安装模式；在提权/非提权环境分别实测安装、升级、卸载与卸载残留 | 普通用户路径有明确可执行方案；安装/升级/卸载返回 0、目录与注册表项干净；不破坏现有 profile/图库数据 |
+| U10 | **P2** | Q20 设置页切换延迟 | 在隔离 profile 中用 CDP/日志计时复现“设置”页冷/热打开，区分懒加载、IPC 等待、后台扫描/embedding 抢占与渲染阻塞；确认根因后做最小修复并加回归测试或性能断言 | 稳定复现或排除；空闲状态各页面切换有可重复数据；修复后设置页切换不出现 >1s 异常且无 JS 错误；无依据不猜测改动 |
+| U11 | **P2 条件允许** | Q9/N8 剩余手工验证 | 隔离临时源根构造被 `athumbs` 引用的旧碎片（建议 10k，资源允许再 100k）以 release 触发启动维护，记录耗时、日志条数、`FILE_REFRESH_LIBRARY_LOCK` 持锁期间扫描/导入延迟；在隔离 profile 完成设置页缓存位置切换/恢复（取消迁移、目标不可用提示、新根 shard 可读、旧根清理） | 耗时/锁/日志/截图或未执行原因写入报告；未测项保持“未测”，不用单测或 debug 小样本外推 |
+| U12 | **P3 可选** | Q10/M4 结构债 | 独立重构批次机械拆分 `t_sqlite/file.rs` 等大文件，逐模块跑全量门禁；不与功能修复混提交 | 测试数只增不减（≥525）、clippy 0、unwrap 166、cast 98、行为不变 |
+| U13 | **阻塞** | U5/Q11/M5 远端 CI/发布 | 维护者完成 push 后依次触发 `dependency-watch.yml`、`pr-build.yml`、`fuzz-nightly.yml`、`release.yml` draft 预演；核对 Linux `cargo tree -d` 与 329 基线；在 Linux/macOS 执行 `scripts/tests`；验证 U8 的构建入口在 CI 同样可用 | workflow 绿色或问题有记录并修复；远端结果回填报告；无结果前不宣称通过 |
+| U14 | **跟踪** | U6/Q12/M6 与 Q17 | 持续跟踪 `chrono`/`paste`/`proc-macro-error`/`glib` 4 条审计 warning 的上游状态，不做无决策大版本替换；Q17 迁移 32 孤儿 shard 继续走现有 `clean_unused_cache` 路径，必要时再做空间评估 | audit 保持 0 vulnerabilities / 4 warnings；任何替换有决策与门禁证据；Q17 仅在实测空间反馈后立项 |
+| U15 | **跟踪** | Q22 代码签名 | 公开分发前准备 Windows 代码签名证书与 CI 签名配置，覆盖 MSI 与便携目录中的 `Lap.exe`，记录签名指纹与验证命令 | `Get-AuthenticodeSignature` 对发布 EXE/MSI 校验有效；SmartScreen/企业策略风险有明确处理说明 |
+
+### 13.6.3 执行顺序与验收命令
+
+- **建议顺序**：U7（先用新包装机验证 Q21 修复）→ U2-rem（隔离 profile 补齐最终构建 3×1000 与强/弱杀一致性）→ U8/U9（打包入口与安装模式收口）→ U10（设置页延迟定位）→ U11（手工旧碎片/缓存切换）→ U12（可选重构）→ U13（维护者 push 后 CI）→ U14/U15（持续跟踪）。
+- **当前门禁基线**：`cargo test --lib -- --test-threads=1` **525 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 98（21/33/44）；audit 0 vulnerabilities / 4 warnings；tree 329=基线；Rust 67 文件 / 73,202 行。
+- **每次代码改动后必跑**：
+  - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（≥525，只增不减）；
+  - `cargo clippy --all-targets -- -D warnings`（0）；
+  - `python ..\scripts\count_unwraps.py --check`（166 ≤ 166）；
+  - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
+  - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
+  - 如触及前端：补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`；如触及 `tauri.conf.json` CSP：确认 `t_http::tests::csp_allows_original_media_loopback_images` 通过。
 
