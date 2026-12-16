@@ -1,9 +1,9 @@
 # LAP Performance Experiment — 第八轮独立深度审计与合并报告
 
-审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，当前 HEAD `2910aa95`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
-审计日期：2026-12-16（持续更新至 §11，当前状态以 §11 为准）
+审计对象：`C:\Users\Admin\Desktop\lap-dev`（`main` 分支，代码提交 `2910aa95`、最新文档提交 `845492b7`，版本号 `0.0.4`；第八轮原始取证基线为 `5c9eb89b`）
+审计日期：2026-12-16（持续更新至 §12，当前状态以 §12 为准）
 审计方式：**不引用**项目库内旧的 memory / `PROJECT_STATUS.md` / 旧审计与计划文档作为事实依据；所有指标、代码结论、运行期证据均在审计与各轮修复中重新取证、重新实跑。
-说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§11 为第九/十/十一/十二轮执行记录与下一步计划。
+说明：本报告替换旧版 `AUDIT_REPORT.md` 作为当前唯一审计结论；旧版内容可从 git 历史（`5c9eb89b:AUDIT_REPORT.md`）取回。§1–§9.4 保留各轮取证快照与历史计划；§9.5–§12 为第九至十三轮执行记录与下一步计划。
 
 ---
 
@@ -21,7 +21,7 @@
 
 当前门禁：clippy 0、Rust 单测 **522 passed / 0 failed / 11 ignored**（30.67 s）、生产 unwrap 166≤166、危险 cast 98（21/33/44）与基线一致、`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**、重复 crate **329** = 基线；前端本轮未改源码，沿用上轮门禁（三套 typecheck 0、组件测试 9 文件 / 34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 
-第八轮发现的缩略图切库问题（F1–F5、F10）已由 P0/P1/P2 修复关闭；第十轮 N3 移除了 `little_exif`，消除了 `quick-xml 0.37.5` 的 2 条高危公告（F7/R1）；第十一轮 M1–M3 补齐了元数据回退与边界测试、启动维护/旧碎片迁移/读锁测试，并把目标后台路径日志收敛到 `t_log`；M2.3 真实环境复测（隔离 profile/库副本）完成了自动 VACUUM、同目录多次扫描与缓存位置切换存储层验证，期间发现并修复两处真实缺陷（WAL 下 VACUUM 后主库不收缩、Windows 缓存位置切换旧 shard 连接池未释放），并补 1 个连接池路径用例（见 §10.6）。当前仍未关闭/待办：CI/发布远端未实跑（F8/R3/N4，M5 阻塞）、十万级旧碎片迁移耗时/持锁与真实 UI 缓存切换未实测（R5/N8 剩余项）、启动双扫描/重复调度与强杀后 shard 一致性观察待复核（§11 Q13/N9）、搜索索引可用性测试隔离缺陷（§11 Q8/N7）、结构与测试债（F11/N5，M4 可选延后）、其余 `t_utils` 等未纳入 M3 范围的输出、审计 4 条 warning 跟踪（M6）。**下一步计划与执行状态见 §10.3–§11。**
+第八轮发现的缩略图切库问题（F1–F5、F10）已由 P0/P1/P2 修复关闭；第十轮 N3 移除了 `little_exif`，消除了 `quick-xml 0.37.5` 的 2 条高危公告（F7/R1）；第十一轮 M1–M3 补齐了元数据回退与边界测试、启动维护/旧碎片迁移/读锁测试，并把目标后台路径日志收敛到 `t_log`；M2.3 真实环境复测（隔离 profile/库副本）完成了自动 VACUUM、同目录多次扫描与缓存位置切换存储层验证，期间发现并修复两处真实缺陷（WAL 下 VACUUM 后主库不收缩、Windows 缓存位置切换旧 shard 连接池未释放），并补 1 个连接池路径用例（见 §10.6）。当前仍未关闭/待办：CI/发布远端未实跑（F8/R3/N4，M5 阻塞）、十万级旧碎片迁移耗时/持锁与真实 UI 缓存切换未实测（R5/N8 剩余项）、启动双扫描/重复调度与强杀后 shard 一致性观察待复核（§11 Q13/N9）、搜索索引可用性测试隔离缺陷（§11 Q8/N7）、结构与测试债（F11/N5，M4 可选延后）、其余 `t_utils` 等未纳入 M3 范围的输出、审计 4 条 warning 跟踪（M6）。**下一步计划与执行状态见 §10.3–§12。**
 
 ---
 
@@ -776,7 +776,7 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
 
 ## 11. 第十二轮审计更新与下一步修复计划（2026-12-16）
 
-### 11.1 当前状态（代码提交 `2910aa95`；报告文档提交 `5866a3c6` 及本轮更新）
+### 11.1 当前状态（代码提交 `2910aa95`；报告文档提交 `845492b7`）
 
 - **门禁基线**：`cargo test --lib -- --test-threads=1` **522 passed / 0 failed / 11 ignored**（30.67 s）；clippy 0；生产 unwrap 166≤166；危险 cast **21/33/44（98）**；`cargo audit --no-fetch` **0 vulnerabilities / 4 warnings**；重复依赖去重后 **329** 与 `scripts/cargo_tree_duplicates.baseline.txt` 一致（不含根包 `Lap v0.0.4`）；前端未改源码，沿用上轮门禁（typecheck 0×3、组件 9 文件/34 用例、`test:all` 559、`test:locales` 2、`test:browser` 1、build 通过、`pnpm audit --prod` 0）。
 - **代码规模**：Rust 67 文件 / **73,038** 物理行；最大 `t_sqlite.rs` 7,230、`t_utils.rs` 6,541、`t_cmds.rs` 6,263、`t_sqlite/file.rs` 5,135。
@@ -881,3 +881,80 @@ python scripts/count_casts.py <pedantic.json> → trunc 21 / sign 33 / wrap 44�
   - 峰值工作集 2.71–4.96 GiB 波动较大（三组均含图片解码/缩略图/embedding，样本分辨率未控制），仅记录实测范围/中位数 4.36 GiB，不把单次数值当作稳定常量。
   - 本次只完成 N8 的吞吐/内存项；旧碎片迁移耗时/持锁、真实 UI 缓存位置切换仍未执行；未写提升百分比结论。
 - **证据留存**：`%LOCALAPPDATA%\Temp\lap-m24\results_run{1,2,3}.json`、`samples.json`、`progress_run*.txt`、`logs\run*_scan{1,2}\com.julyx10.lap\{lap.log,scan-timing.log}` 与临时脚本 `run_trial.py`；隔离 profile 与临时扫描目录已删除，真实 profile 未改动。
+
+---
+
+## 12. 第十三轮审计更新与下一步修复计划（2026-12-16）
+
+### 12.1 当前状态总览（代码提交 `2910aa95`；文档提交 `845492b7` 及本轮）
+
+- **门禁基线（未变化）**：`cargo test --lib -- --test-threads=1` **522 passed / 0 failed / 11 ignored**；clippy 0；unwrap 166≤166；危险 cast 21/33/44（98）；`cargo audit --no-fetch` 0 vulnerabilities / 4 warnings；重复依赖去重 329 = 基线；Rust 67 文件 / 73,038 行；前端沿用上轮门禁（未改源码）。
+- **已闭环**：F1–F5/F10（缩略图切库）、F7/R1（移除 `little_exif` 消除 `quick-xml` 2 条高危）、M1–M3（元数据/边界测试/启动维护日志）、M2.3 真实环境 1–3 项（自动 VACUUM、同目录多次扫描、缓存切换存储层，并修复 WAL checkpoint 与 Windows 连接池路径两处缺陷）、N8 吞吐/内存项（按用户调整：`D:\hegre-archives` 随机三组各 1000 张、release、隔离 profile；见 §11.5）。
+- **仍未闭环**：Q8/N7 搜索查询构建与外部 profile FTS 状态耦合；Q13/N9 启动双扫描/重复缩略图调度与强杀后 shard 行数差异；Q9/N8 剩余项（旧碎片迁移耗时/持锁、真实 UI 缓存切换未测）；Q10/M4 结构债；Q11/M5 CI/发布远端阻塞；Q12/M6 4 条 audit warning 跟踪。
+- **本轮没有新的代码改动**；本节给出下一轮（第十三轮）按依赖顺序可执行的修复计划与验收边界。
+
+### 12.2 下一步任务优先级与状态
+
+| 编号 | 优先级 | 当前状态 | 目标 |
+| --- | --- | --- | --- |
+| T1（N7/Q8） | **P0 先做** | 未开始 | 消除 `build_search_query_parts` 对全局 `search_index_available()` 的依赖，测试显式覆盖 FTS/LIKE 分支，门禁不再受本机 debug profile 版本影响 |
+| T2（N9/Q13） | **P1 紧随 T1** | 新发现未修 | 查清首次启动双 `[scan]`/重复调度 1000 个缩略图任务的原因；对比优雅关闭与强杀后 `athumbs` 与 shard 行/键一致性 |
+| T3（N8 剩余/Q9） | P2 可选/需手工 | N8 吞吐已完成，剩余未测 | 旧碎片迁移耗时/持锁、真实 UI 缓存位置切换；仅在用户需要时安排，不补 15 万张测试 |
+| T4（M4/Q10） | P3 可选 | 延后 | 继续机械拆分 `t_sqlite/file.rs`（5,135 行）/`t_sqlite.rs`（7,230 行）等，单独成步，不与 T1/T2 混做 |
+| T5（M5/Q11） | 阻塞 | 需推送/权限 | 远端 `dependency-watch.yml`、`pr-build.yml`、`fuzz-nightly.yml`、`release.yml` 及 Linux/macOS `scripts/tests` 实跑 |
+| T6（M6/Q12） | 跟踪 | 记录决策 | `chrono`、`paste`、`proc-macro-error`、`glib 0.18.5` 的跟踪/替代评估 |
+
+### 12.3 第十三轮详细修复步骤
+
+> 约束：只改 `C:\Users\Admin\Desktop\lap-dev`；本地 commit 不 push；不新增功能/不改 UI；不做 AB 开关/双写；不重写 FTS/搜索/向量/`athumbs` IPC；真实库与真实配置不在无备份/非隔离条件下操作。
+
+#### T1（P0，对应 N7/Q8）：搜索索引判定去全局化与测试隔离
+
+1. **代码改动**：`src-tauri/src/t_sqlite_query.rs` 将 `build_search_query_parts` 主体（以 `params.search_file_name` 决定 FTS/LIKE 分支的部分）抽为 `pub(crate) fn build_search_query_parts_with_index(params: &QueryParams, search_index: bool)`；原 `build_search_query_parts(params)` 只负责 `let search_index = AFile::search_index_available();` 后委托新函数，生产 SQL 文本与绑定参数顺序保持完全不变；`search_index_available` 缓存逻辑不改。
+2. **测试改动**：`src-tauri/src/t_sqlite.rs` 的 `album_filter_tests::text_search_matches_creator_copyright_and_software` 显式以 `search_index=false` 调用纯函数验证 LIKE 回退（creator/copyright/software 等）；新增纯函数断言：`search_index=true` 生成 `afiles_fts WHERE afiles_fts MATCH ?` 条件且查询词带引号，`false` 不含 FTS 条件。不新增依赖、不改公开命令签名。
+3. **验收**：`cargo test --lib -- --test-threads=1` 全量通过（测试数 ≥ 522，不减少）；在 debug profile 的 `user_version=28` 与迁移到 v31（含 `afiles_fts`）两种状态下该测试均通过；跑齐 §11.4 门禁命令；完成后在报告追加第十三轮执行记录（§12.5），记录提交 hash。
+
+#### T2（P1，对应 N9/Q13）：启动双扫描/重复任务与强杀 shard 一致性
+
+1. **静态定位 + 隔离复现双 `[scan]`**：
+   - 已知现象（§11.5）：release 首次启动同一进程内先出现 `[scan] files=1000 new=1000 ... tasks_scheduled=1000`，约 4.5–6.2 s 后再出现 `[scan] files=0 ... tasks_scheduled=1000`；两次均在同一次 `Content.vue` 运行期间，第二次发生在缩略图 1000 行尚未全部完成时。
+   - 检查 `src-vite/src/components/Content.vue` 的 `loadContent`/`loadFolderContent`（约 L9391–L9485）触发路径：确认是否存在两次并发调用、`pendingFolderSyncs.has(syncKey)` 分支、`lastSyncedAlbumFolder` 重置或父组件 watcher 导致重复进入；必要时在隔离 profile 用临时日志（不提交源码日志）记录调用栈/时间线。
+   - 检查后端 `t_utils.rs` 的 `should_process_synced_file` 与缩略图任务入队处（`t_cmds.rs` / `t_utils.rs`）是否在任务尚未完成时重复 `tasks_scheduled`；确认是否已有按 `thumb_key` 的 pending 去重。
+2. **最小修复（先设计后改）**：若确认是前端重复触发，修调用方避免重复调用 `sync_album_folder_mtimes`；若确认是队列缺少在途去重，在入队处按待处理 `thumb_key` 去重/合并（不改变已完成缩略图判定、不引入双写/AB）。修复须带回归测试（前端若有对应测试则补；后端在 `t_utils`/`t_thumb_store` 补单测）并跑门禁；否则只记录根因与结论，不做防御性改动。
+3. **强杀一致性复核**：隔离 profile 完成一次 1000 张首轮后分别（a）通过窗口正常关闭事件退出、（b）`taskkill /PID /T /F` 强杀，比较 `athumbs` 中 `thumb_key` 集合与各 shard `thumbs.key` 集合、行数；重复至少 3 次。若仅强杀丢失最后未 checkpoint 的 shard 写入，记录为已知边界（不改 `synchronous=NORMAL` 以免吞吐退化）；若优雅关闭也丢失，另立最小修复方案并先测吞吐影响。
+4. **验收**：在 §12.5 记录复现次数、根因、是否修复与证据（隔离 profile/日志/JSON）；若改代码，`cargo test --lib` ≥ 522 passed、clippy 0、unwrap 166、cast 98 保持不变；不改变 N8 的 3×1000 吞吐结果基线。
+
+#### T3（P2，对应 N8 剩余/Q9，条件允许/用户确认后执行）
+
+1. **旧碎片迁移耗时/持锁**：在隔离临时源根构造被 `athumbs` 引用的旧碎片（建议 10k，条件允许 100k）+ `athumbs` 行，以 release 构建触发启动维护，记录 `migrate_legacy_thumbnail_fragments` 总耗时、进度日志条数、`FILE_REFRESH_LIBRARY_LOCK` 持锁期间扫描/导入延迟；只有实测不可接受时另立分批/可中断方案，不预先改批量逻辑。
+2. **真实 UI 缓存位置切换**：隔离 profile 启动应用，在设置页 Storage 完成“旧碎片 + thumbstore 源根”的切换与恢复，覆盖取消迁移、目标根不可用提示；核对新根 shard 可读、旧根清理、旧碎片迁入 shard；记录日志/截图。若补永久端到端测试，必须隔离 `ROOT_CACHE` 全局状态/使用独立进程，避免污染全量单测。
+3. **验收**：把数字/日志/未执行原因写入 §12.5；未测项保持“未测”，不用单测或 debug 12 图数据外推；不再补 15 万张测试（用户已明确）。
+
+#### T4（P3，M4/Q10，可选）：结构拆分第二段
+
+1. 按 §10.3 M4 与 §11.3 M4，把 `t_sqlite/file.rs`（5,135 行）按 `meta/move/search/maintenance` 等边界拆为子模块，必要时再拆 `t_sqlite.rs`（7,230 行）；只做机械移动，保持 `pub(super)`/`pub(crate)` 与测试等价，不与 T1/T2 的功能改动同提交。
+2. 每完成一个模块跑一遍 §11.4 全量门禁并更新报告行数。
+3. 验收：测试数不下降、clippy 0、unwrap 166、cast 98、总行数统计更新。
+
+#### T5（阻塞，M5/Q11）：CI/发布远端验证
+
+1. 维护者推送后依次 `workflow_dispatch`：`dependency-watch.yml`（确认 0 漏洞时正常结束、已知/未知分栏无误报）、`pr-build.yml`、`fuzz-nightly.yml`；发布前 `release.yml` draft 预演（corepack pnpm、frozen lockfile、ffmpeg SHA-256 校验、MSI/绿色包）。
+2. 核对 ubuntu-latest `cargo tree -d` 去重集合与 329 条基线；在 ubuntu/macos 执行 `scripts/tests` 并回填结果；若 Linux 目标出现特有重复项，按实际输出更新基线并记录。
+3. 验收：workflow 绿色或问题有记录并修复；依赖漂移无误报。
+
+#### T6（跟踪，M6/Q12）：审计 warning
+
+1. 评估 `chrono` 维护状态/升级替代路径；`paste`、`proc-macro-error`、`glib 0.18.5` 记录为上游跟踪；不引入大版本替换或新依赖。
+2. 验收：决策写入 §12.5；`cargo audit --no-fetch` 保持 0 vulnerabilities / 4 warnings；功能不变。
+
+### 12.4 验收命令与执行边界
+
+- **每次代码改动后必跑**（当前基线 522 passed / 0 failed / 11 ignored）：
+  - `. C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1; cargo test --lib -- --test-threads=1`（≥ 522，只增不减）；
+  - `cargo clippy --all-targets -- -D warnings`（0）；
+  - `python ..\scripts\count_unwraps.py --check`（166 ≤ 166）；
+  - `cargo clippy --all-targets --message-format=json -- -W clippy::pedantic -W clippy::nursery > $env:TEMP\lap_pedantic.json` + `python ..\scripts\count_casts.py $env:TEMP\lap_pedantic.json`（21/33/44，危险 cast 98）；
+  - `cargo audit --no-fetch`（0 vulnerabilities / 4 warnings）；`cargo tree -d --prefix none --format "{p}" --color never` 去重后与 329 条基线一致；
+  - 如触及前端：补跑 typecheck×3 / `test:component` / `test:all` / `test:locales` / `test:browser` / `build`。
+- **执行边界**：每次只做一个可验证的小步并本地 commit（不 push）；不伪造未实测数据；不在无备份/隔离 profile 下碰真实 `default.db`、`app-config.json`；不使用 AB 开关；不修改测试计数基线向下；T1/T2 的结论与提交 hash 回填到本节下方 `§12.5 第十三轮执行记录`（尚未创建，待执行后补充）。
+
