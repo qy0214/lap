@@ -251,10 +251,46 @@ fn with_shard_result<T>(
     None
 }
 
+fn absolute_canonical(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    };
+    std::fs::canonicalize(&absolute).unwrap_or(absolute)
+}
+
+#[cfg(windows)]
+fn finalize_pool_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    let simplified = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.into_owned()
+    };
+    PathBuf::from(simplified.to_ascii_lowercase())
+}
+
+#[cfg(not(windows))]
+fn finalize_pool_path(path: PathBuf) -> PathBuf {
+    path
+}
+
+fn normalize_for_pool(path: &Path) -> PathBuf {
+    finalize_pool_path(absolute_canonical(path))
+}
+
 /// Close pooled connections under `dir` so the files can be removed on Windows.
+/// Cache migration canonicalizes its roots on Windows (`\\?\C:\...`), while
+/// pooled shard keys use the configured path (`C:\...`); compare normalized
+/// paths so the handles are actually released before deleting the old shards.
 fn drop_pool_under(dir: &Path) {
+    let dir = normalize_for_pool(dir);
     if let Ok(mut map) = pool().lock() {
-        map.retain(|path, _| !path.starts_with(dir));
+        map.retain(|path, _| !normalize_for_pool(path).starts_with(&dir));
     }
 }
 
@@ -966,6 +1002,42 @@ mod tests {
 
         clear(&library).unwrap();
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn close_pool_under_root_releases_connections_for_canonical_paths() {
+        let root =
+            std::env::temp_dir().join(format!("lap-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let shard = root.join("thumb-00.db");
+        let conn = open_shard(&shard).unwrap();
+        return_conn(&shard, conn);
+
+        // On Windows, cache migration canonicalizes roots to `\\?\C:\...` while
+        // pooled shard paths keep the configured spelling. Close the pool via
+        // the canonical root and make sure no pooled handle remains.
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        drop_pool_under(&canonical_root);
+        let canonical_key = canonical_root.join("thumb-00.db");
+        let conn = open_shard(&shard).unwrap();
+        return_conn(&canonical_key, conn);
+        drop_pool_under(&root);
+
+        let normalized_root = normalize_for_pool(&root);
+        let remaining: Vec<PathBuf> = pool()
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|key| normalize_for_pool(key).starts_with(&normalized_root))
+            .cloned()
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "pooled shard connections must be released: {remaining:?}"
+        );
+        remove_shard_files(&shard);
+        assert!(!shard.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

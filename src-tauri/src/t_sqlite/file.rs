@@ -4953,6 +4953,11 @@ impl AFile {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|e| e.to_string())?;
         conn.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
+        // In WAL mode VACUUM rewrites the database into the WAL; without a
+        // second TRUNCATE checkpoint the main file keeps its old size and the
+        // reclaimed space is only recovered when the last connection closes.
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 

@@ -7215,9 +7215,16 @@ mod thumb_store_integration_tests {
             conn.execute("DELETE FROM vacuum_probe", []).unwrap();
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         }
+        let db_path = _fixture.0.join("catalog.db");
+        let size_before = fs::metadata(&db_path).unwrap().len();
         let free_before = AFile::catalog_freelist_bytes().unwrap();
         assert!(free_before > 0, "deleted payload must leave free pages");
         AFile::vacuum_catalog().unwrap();
         assert_eq!(AFile::catalog_freelist_bytes().unwrap(), 0);
+        let size_after = fs::metadata(&db_path).unwrap().len();
+        assert!(
+            size_after < size_before,
+            "VACUUM must shrink the main catalog file in WAL mode: {size_before} -> {size_after}"
+        );
     }
 }
