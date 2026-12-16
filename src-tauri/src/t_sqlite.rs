@@ -861,7 +861,10 @@ impl AFolder {
             rows.filter_map(std::result::Result::ok).collect()
         };
 
+        let library_id = AFile::current_library_id_for_cleanup();
+        let mut thumb_items = Vec::new();
         for folder_id in destination_folder_ids {
+            thumb_items.extend(AFile::thumb_store_items_for_folder_ids(&tx, &[folder_id])?);
             tx.execute(
                 "DELETE FROM afiles WHERE folder_id = ?1",
                 params![folder_id],
@@ -888,6 +891,7 @@ impl AFolder {
             )
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Ok(result)
     }
 
@@ -906,7 +910,10 @@ impl AFolder {
                 .map_err(|e| e.to_string())?;
             rows.filter_map(std::result::Result::ok).collect()
         };
+        let library_id = AFile::current_library_id_for_cleanup();
+        let mut thumb_items = Vec::new();
         for folder_id in destination_folder_ids {
+            thumb_items.extend(AFile::thumb_store_items_for_folder_ids(&tx, &[folder_id])?);
             tx.execute(
                 "DELETE FROM afiles WHERE folder_id = ?1",
                 params![folder_id],
@@ -934,6 +941,7 @@ impl AFolder {
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Self::fetch(folder_path)?
             .ok_or_else(|| format!("Copied folder missing from DB: {folder_path}"))
     }
@@ -958,6 +966,8 @@ impl AFolder {
         };
 
         // Delete all files in those folders
+        let library_id = AFile::current_library_id_for_cleanup();
+        let thumb_items = AFile::thumb_store_items_for_folder_ids(&tx, &folder_ids)?;
         for folder_id in &folder_ids {
             tx.execute(
                 "DELETE FROM afiles WHERE folder_id = ?1",
@@ -976,6 +986,7 @@ impl AFolder {
             .map_err(|e| e.to_string())?;
 
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Ok(result)
     }
 
@@ -3235,12 +3246,64 @@ impl AFile {
         Ok(result)
     }
 
+    fn thumb_store_items_for_file_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<(String, u32)>, String> {
+        let mut items = Vec::new();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT thumb_key, thumb_size FROM athumbs
+             WHERE file_id = ?1 AND thumb_key IS NOT NULL AND thumb_size IS NOT NULL",
+        ) else {
+            return Ok(items);
+        };
+        for id in ids {
+            let row = stmt
+                .query_row(params![id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((key, size)) = row {
+                items.push((key, thumb_tier(size)));
+            }
+        }
+        Ok(items)
+    }
+
+    fn thumb_store_items_for_folder_ids(
+        conn: &Connection,
+        folder_ids: &[i64],
+    ) -> Result<Vec<(String, u32)>, String> {
+        let mut items = Vec::new();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT t.thumb_key, t.thumb_size FROM athumbs t
+             JOIN afiles a ON a.id = t.file_id
+             WHERE a.folder_id = ?1 AND t.thumb_key IS NOT NULL AND t.thumb_size IS NOT NULL",
+        ) else {
+            return Ok(items);
+        };
+        for folder_id in folder_ids {
+            let rows = stmt
+                .query_map(params![folder_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (key, size) = row.map_err(|e| e.to_string())?;
+                items.push((key, thumb_tier(size)));
+            }
+        }
+        Ok(items)
+    }
+
+    fn current_library_id_for_cleanup() -> String {
+        crate::t_config::current_library_id().unwrap_or_default()
+    }
+
     pub fn batch_delete(ids: &[i64]) -> Result<usize, String> {
         if ids.is_empty() {
             return Ok(0);
         }
 
         let mut conn = open_conn()?;
+        let library_id = Self::current_library_id_for_cleanup();
+        let thumb_items = Self::thumb_store_items_for_file_ids(&conn, ids)?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut deleted = 0;
         {
@@ -3261,6 +3324,7 @@ impl AFile {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Ok(deleted)
     }
 
@@ -3279,6 +3343,8 @@ impl AFile {
         replaced_file_ids: &[i64],
         new_folder_id: i64,
     ) -> Result<usize, String> {
+        let library_id = Self::current_library_id_for_cleanup();
+        let thumb_items = Self::thumb_store_items_for_file_ids(conn, replaced_file_ids)?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut updated = 0usize;
 
@@ -3312,6 +3378,7 @@ impl AFile {
         }
 
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Ok(updated)
     }
 
@@ -5281,15 +5348,39 @@ impl AFile {
     /// delete unseen files in an album (database only)
     pub fn delete_unseen_in_album(album_id: i64, current_scan_time: i64) -> Result<usize, String> {
         let mut conn = open_conn()?;
+        let library_id = Self::current_library_id_for_cleanup();
+        let predicate = Self::album_scan_predicate("a");
+        let items_query = format!(
+            "SELECT t.thumb_key, t.thumb_size FROM athumbs t
+             JOIN afiles a ON a.id = t.file_id
+             WHERE a.last_scan_time < ?1
+             AND a.folder_id IN (SELECT id FROM afolders WHERE album_id = ?2)
+             AND t.thumb_key IS NOT NULL AND t.thumb_size IS NOT NULL
+             AND {predicate}"
+        );
+        let thumb_items: Vec<(String, u32)> = {
+            let mut stmt = conn.prepare(&items_query).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![current_scan_time, album_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            rows.map(|row| {
+                row.map(|(key, size)| (key, thumb_tier(size)))
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?
+        };
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let query = format!("DELETE FROM afiles AS a
             WHERE last_scan_time < ?1
             AND folder_id IN (SELECT id FROM afolders WHERE album_id = ?2)
-            AND {}", Self::album_scan_predicate("a"));
+            AND {predicate}");
         let result = tx
             .execute(&query, params![current_scan_time, album_id])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_thumb_store::remove_many(&library_id, &thumb_items);
         Ok(result)
     }
 
@@ -6826,6 +6917,11 @@ impl AFile {
             }
             tx.commit().map_err(|e| e.to_string())?;
         }
+        if !dry_run && !stale.is_empty() {
+            let library_id = Self::current_library_id_for_cleanup();
+            let thumb_items = Self::thumb_store_items_for_file_ids(&conn, &stale)?;
+            crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        }
 
         Ok(PruneReport {
             album_id,
@@ -6943,6 +7039,20 @@ impl AFile {
             .map_err(|e| e.to_string())?;
         conn.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Bytes of free pages currently held inside the catalog file.
+    pub fn catalog_freelist_bytes() -> Result<u64, String> {
+        let conn = open_conn()?;
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let freelist: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(u64::try_from(freelist.max(0))
+            .unwrap_or(0)
+            .saturating_mul(u64::try_from(page_size.max(0)).unwrap_or(0)))
     }
 
     /// Update embedding for a file
@@ -7102,6 +7212,13 @@ impl AFile {
             dot_product / (query_norm * file_norm)
         }
     }
+}
+
+/// Threshold above which startup maintenance runs VACUUM on the catalog file.
+pub(crate) const VACUUM_MIN_FREE_BYTES: u64 = 128 * 1024 * 1024;
+
+fn thumb_tier(size: i64) -> u32 {
+    u32::try_from(size.max(0)).unwrap_or(u32::MAX)
 }
 
 /// Define the album thumbnail struct
@@ -7685,15 +7802,19 @@ impl AThumb {
         // The pixels go to the sharded store outside the catalog. Keeping the
         // catalog metadata-only is what lets list queries stay fast, and it also
         // means dropping the cache never changes catalog state — so clearing the
-        // cache can no longer trigger a rescan.
-        let mut stored_blob: Option<&[u8]> = self.thumb_data.as_deref();
-        if let (Some(key), Some(data)) = (self.thumb_key.as_deref(), self.thumb_data.as_deref()) {
-            let library_id = Self::get_current_library_id();
-            let tier = u32::try_from(self.thumb_size.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
-            if crate::t_thumb_store::put(&library_id, key, tier, data).is_ok() {
-                stored_blob = None;
+        // cache can no longer trigger a rescan. A failed shard write is reported
+        // instead of silently falling back to an inline catalog BLOB.
+        let stored_blob = match (self.thumb_key.as_deref(), self.thumb_data.as_deref()) {
+            (Some(key), Some(data)) => {
+                let library_id = Self::get_current_library_id();
+                let tier = thumb_tier(self.thumb_size.unwrap_or(0));
+                crate::t_thumb_store::put(&library_id, key, tier, data).map_err(|error| {
+                    format!("Failed to store thumbnail in sharded store: {error}")
+                })?;
+                None
             }
-        }
+            (_, data) => data,
+        };
         let result = conn
             .execute(
                 "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at) 
@@ -7831,6 +7952,14 @@ impl AThumb {
         let (Some(album), Some(key)) = (file.album_id, self.thumb_key.as_deref()) else {
             return Ok(false);
         };
+        // New thumbnails live only in the sharded store (thumb_data stays NULL in
+        // athumbs). Check the shard before the legacy per-file cache, otherwise
+        // every rescan treats every shard-backed thumbnail as missing.
+        if let Some(size) = self.thumb_size {
+            if crate::t_thumb_store::contains(library_id, key, thumb_tier(size)) {
+                return Ok(true);
+            }
+        }
         let _access = crate::t_cache_storage::access()?;
         for ext in Self::CACHE_EXTENSIONS {
             let path = Self::get_thumb_cache_path_for_key(library_id, album, key, ext)?;
@@ -8316,13 +8445,26 @@ impl AThumb {
         )
     }
 
+    fn fetch_thumb_identity(file_id: i64) -> Result<Option<(String, Option<i64>)>, String> {
+        let conn = open_conn()?;
+        conn.query_row(
+            "SELECT thumb_key, thumb_size FROM athumbs
+             WHERE file_id = ?1 AND thumb_key IS NOT NULL",
+            params![file_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     /// delete a thumbnail from db
     pub fn delete(file_id: i64) -> Result<usize, String> {
-        if let Ok(Some(key)) = Self::fetch_thumb_key(file_id) {
-            let library_id = Self::get_current_library_id();
+        let library_id = Self::get_current_library_id();
+        let identity = Self::fetch_thumb_identity(file_id).unwrap_or(None);
+        if let Some((key, _)) = identity.as_ref() {
             if let Ok(Some(file)) = AFile::get_file_info(file_id) {
                 if let Some(album_id) = file.album_id {
-                    Self::delete_thumb_cache_for_key(&library_id, album_id, &key);
+                    Self::delete_thumb_cache_for_key(&library_id, album_id, key);
                 }
             }
         }
@@ -8330,6 +8472,10 @@ impl AThumb {
         let result = conn
             .execute("DELETE FROM athumbs WHERE file_id = ?1", params![file_id])
             .map_err(|e| e.to_string())?;
+        drop(conn);
+        if let Some((key, Some(size))) = identity {
+            crate::t_thumb_store::remove(&library_id, &key, thumb_tier(size));
+        }
         Ok(result)
     }
 
@@ -11998,5 +12144,133 @@ mod metadata_pending_warning_tests {
             !take_metadata_pending_warning_slot_with_limit(third, 2),
             "a full slot table must stop the flood instead of growing"
         );
+    }
+}
+
+#[cfg(test)]
+mod thumb_store_integration_tests {
+    use super::scan_test_support::Catalog;
+    use super::*;
+
+    fn catalog_photo(name: &str) -> (Catalog, AFile, i64, PathBuf) {
+        let fixture = Catalog::new();
+        let (_album, root) = fixture.album("thumbs", true);
+        let dir = fixture.0.join("thumbs");
+        let path = dir.join(name);
+        image::RgbImage::new(32, 24).save(&path).unwrap();
+        let file = AFile::new(root.id.unwrap(), path.to_str().unwrap(), 1).unwrap();
+        file.insert().unwrap();
+        let id = AFile::fetch(root.id.unwrap(), path.to_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .id
+            .unwrap();
+        let file = AFile::get_file_info(id).unwrap().unwrap();
+        (fixture, file, id, path)
+    }
+
+    #[test]
+    fn shard_backed_thumbnail_is_not_reported_missing_and_batch_delete_cleans_it() {
+        let (_fixture, file, id, path) = catalog_photo("photo.jpg");
+        let library_id = AThumb::get_current_library_id();
+        let options = RawDisplayOptions::default();
+        let thumb = AThumb::new_for_library(
+            id,
+            path.to_str().unwrap(),
+            1,
+            1,
+            64,
+            options,
+            &library_id,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let key = thumb.thumb_key.clone().unwrap();
+        thumb.insert().unwrap();
+        {
+            let conn = open_conn().unwrap();
+            let inline: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT thumb_data FROM athumbs WHERE file_id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(inline.is_none(), "pixels must live in the shard, not the catalog");
+        }
+        let file = AFile::get_file_info(file.id.unwrap()).unwrap().unwrap();
+        assert!(
+            !AThumb::needs_refresh(&file, 64, options).unwrap(),
+            "a shard-backed thumbnail must not be treated as missing by scan/refresh"
+        );
+        assert_eq!(
+            crate::t_thumb_store::get(&library_id, &key, 64).as_deref(),
+            thumb.thumb_data.as_deref()
+        );
+        AFile::batch_delete(&[id]).unwrap();
+        assert!(
+            !crate::t_thumb_store::contains(&library_id, &key, 64),
+            "batch_delete must remove the shard row too"
+        );
+    }
+
+    #[test]
+    fn inline_blob_migration_moves_pixels_to_shard() {
+        let (_fixture, _file, id, path) = catalog_photo("migrate.jpg");
+        let library_id = AThumb::get_current_library_id();
+        let data = b"inline-thumbnail-payload".to_vec();
+        let key = format!("migrate-inline-{}", uuid::Uuid::new_v4());
+        let mtime = AThumb::get_source_mtime(path.to_str().unwrap());
+        {
+            let conn = open_conn().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO athumbs
+                 (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at)
+                 VALUES (?1, 0, ?2, ?3, ?4, 64, 1)",
+                params![id, &data, &key, mtime],
+            )
+            .unwrap();
+        }
+        let report = AFile::migrate_thumbs_to_store().unwrap();
+        assert_eq!(report.moved, 1);
+        assert_eq!(report.failed, 0);
+        {
+            let conn = open_conn().unwrap();
+            let inline: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT thumb_data FROM athumbs WHERE file_id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(inline.is_none(), "migration must clear the inline BLOB");
+        }
+        assert!(crate::t_thumb_store::contains(&library_id, &key, 64));
+        assert_eq!(
+            crate::t_thumb_store::get(&library_id, &key, 64).as_deref(),
+            Some(&data[..])
+        );
+        crate::t_thumb_store::remove(&library_id, &key, 64);
+    }
+
+    #[test]
+    fn catalog_freelist_bytes_detects_and_vacuum_reclaims_space() {
+        let _fixture = Catalog::new();
+        {
+            let conn = open_conn().unwrap();
+            conn.execute_batch("CREATE TABLE vacuum_probe(payload BLOB);").unwrap();
+            let payload = vec![7u8; 512 * 1024];
+            conn.execute("INSERT INTO vacuum_probe(payload) VALUES (?1)", params![payload])
+                .unwrap();
+            conn.execute("DELETE FROM vacuum_probe", []).unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        }
+        let free_before = AFile::catalog_freelist_bytes().unwrap();
+        assert!(free_before > 0, "deleted payload must leave free pages");
+        AFile::vacuum_catalog().unwrap();
+        assert_eq!(AFile::catalog_freelist_bytes().unwrap(), 0);
     }
 }

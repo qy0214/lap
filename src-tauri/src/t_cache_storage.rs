@@ -233,6 +233,69 @@ fn album_trees(source: &Path, library_ids: &[String]) -> Result<Vec<PathBuf>, St
     Ok(trees)
 }
 
+/// Sharded thumbnail store trees (`thumbstore/<library>`). Disposable cache,
+/// but moved with the rest of the thumbnail cache so changing location does not
+/// throw away every cached thumbnail.
+fn thumbstore_trees(source: &Path, library_ids: &[String]) -> Result<Vec<PathBuf>, String> {
+    let root = source.join("thumbstore");
+    if !root.try_exists().map_err(|e| e.to_string())? {
+        return Ok(Vec::new());
+    }
+    if fs::symlink_metadata(&root)
+        .map_err(|e| e.to_string())?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("Cannot migrate a symlinked thumbnail store directory.".into());
+    }
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut trees = Vec::new();
+    for id in library_ids {
+        if !safe_id(id) {
+            return Err("Invalid library ID".into());
+        }
+        let name = crate::t_thumb_store::safe_library_name(id);
+        let directory = root.join(&name);
+        if !directory.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
+        if fs::symlink_metadata(&directory)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Cannot migrate a symlinked thumbnail store directory.".into());
+        }
+        if directory.is_dir() {
+            trees.push(PathBuf::from("thumbstore").join(name));
+        }
+    }
+    Ok(trees)
+}
+
+/// Every managed per-library cache tree moved by a cache location change.
+fn library_trees(source: &Path, library_ids: &[String]) -> Result<Vec<PathBuf>, String> {
+    let mut trees = album_trees(source, library_ids)?;
+    trees.extend(thumbstore_trees(source, library_ids)?);
+    Ok(trees)
+}
+
+fn is_safe_migration_tree(tree: &Path) -> bool {
+    let parts = tree.components().collect::<Vec<_>>();
+    if parts.len() != 2 || parts.iter().any(|part| !matches!(part, Component::Normal(_))) {
+        return false;
+    }
+    let first = parts[0].as_os_str().to_string_lossy();
+    let second = parts[1].as_os_str().to_string_lossy();
+    if first == "thumbstore" {
+        !second.is_empty() && crate::t_thumb_store::safe_library_name(&second) == second
+    } else {
+        second.parse::<i64>().is_ok()
+    }
+}
+
 fn walk_files(
     directory: &Path,
     mut visit: impl FnMut(&Path) -> Result<(), String>,
@@ -276,7 +339,7 @@ pub(crate) fn migration_file_count() -> Result<u64, CacheChangeError> {
 
 fn count_library_files(source: &Path, ids: &[String]) -> Result<u64, String> {
     let mut total = 0;
-    for tree in album_trees(source, ids)? {
+    for tree in library_trees(source, ids)? {
         walk_files(&source.join(tree), |_| {
             total += 1;
             Ok(())
@@ -362,18 +425,7 @@ fn recover_interrupted(target: &Path, active_root: &Path) -> Result<Vec<String>,
             .stage
             .strip_prefix(".lap-cache-migration-")
             .is_some_and(|id| Uuid::parse_str(id).is_ok())
-        || journal.trees.iter().any(|tree| {
-            let parts = tree.components().collect::<Vec<_>>();
-            parts.len() != 2
-                || parts
-                    .iter()
-                    .any(|part| !matches!(part, Component::Normal(_)))
-                || tree
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.parse::<i64>().ok())
-                    .is_none()
-        })
+        || journal.trees.iter().any(|tree| !is_safe_migration_tree(tree))
     {
         return Err("Unsafe cache migration record; no cache files were removed.".into());
     }
@@ -659,13 +711,21 @@ fn remove_library_cache_from_roots(
     library_id: &str,
     roots: impl IntoIterator<Item = Result<PathBuf, String>>,
 ) -> Vec<String> {
-    roots
-        .into_iter()
-        .filter_map(|root| {
-            root.and_then(|root| remove_cache_directory(&root.join(library_id)))
-                .err()
-        })
-        .collect()
+    let mut warnings = Vec::new();
+    for root in roots {
+        match root {
+            Err(error) => warnings.push(error),
+            Ok(root) => {
+                if let Err(error) = remove_cache_directory(&root.join(library_id)) {
+                    warnings.push(error);
+                }
+                if let Err(error) = crate::t_thumb_store::clear_library_under(&root, library_id) {
+                    warnings.push(error);
+                }
+            }
+        }
+    }
+    warnings
 }
 
 fn remove_cache_directory(directory: &Path) -> Result<(), String> {
@@ -737,6 +797,17 @@ pub fn change(
     if let Some(previous) = previous_root.as_ref() {
         reject_overlap(previous, &target)?;
     }
+    // Release pooled shard handles before copying or deleting files under these roots.
+    for pool_root in [
+        source.as_deref(),
+        previous_root.as_deref(),
+        Some(target.as_path()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        crate::t_thumb_store::close_pool_under_root(pool_root);
+    }
     let active_root = source
         .as_deref()
         .or(previous_root.as_deref())
@@ -767,7 +838,7 @@ pub fn change(
         .collect::<Vec<_>>();
     let trees = source
         .as_ref()
-        .map(|source| album_trees(source, &ids))
+        .map(|source| library_trees(source, &ids))
         .transpose()?
         .unwrap_or_default();
     let custom = selected.is_some();
@@ -867,6 +938,33 @@ mod tests {
             count_library_files(&source.0.join("missing"), &["default".into()]).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn migration_copies_and_counts_sharded_thumbstore() {
+        let source = TestDir::new();
+        let target = TestDir::new();
+        source.put("default/1/ab/abc.jpg", b"thumbnail");
+        source.put("thumbstore/default/thumb-00.db", b"shard-zero");
+        source.put("thumbstore/default/thumb-1f.db-wal", b"shard-wal");
+        source.put("thumbstore/unlisted/thumb-00.db", b"not-a-library");
+        assert_eq!(
+            count_library_files(&source.0, &["default".into()]).unwrap(),
+            3
+        );
+        let trees = library_trees(&source.0, &["default".into()]).unwrap();
+        assert_eq!(trees.len(), 2);
+        transfer(&source.0, &target.0, &trees, |_| {}, || Ok(())).unwrap();
+        assert_eq!(
+            fs::read(target.0.join("thumbstore/default/thumb-00.db")).unwrap(),
+            b"shard-zero"
+        );
+        assert_eq!(
+            fs::read(target.0.join("thumbstore/default/thumb-1f.db-wal")).unwrap(),
+            b"shard-wal"
+        );
+        assert!(!source.0.join("thumbstore/default").exists());
+        assert!(source.0.join("thumbstore/unlisted/thumb-00.db").exists());
     }
 
     #[test]
@@ -1255,20 +1353,31 @@ mod tests {
         let system = TestDir::new();
         custom.put("lap-thumbnail-cache/default/1/ab/abc.jpg", b"thumbnail");
         custom.put("lap-thumbnail-cache/second/2/cd/cde.jpg", b"keep");
+        custom.put("lap-thumbnail-cache/thumbstore/default/thumb-00.db", b"shard");
+        custom.put("lap-thumbnail-cache/thumbstore/second/thumb-00.db", b"keep");
         system.put("default/motion/movie.mp4", b"motion");
         system.put("second/motion/movie.mp4", b"keep");
+        system.put("thumbstore/default/thumb-00.db", b"system-shard");
+        system.put("thumbstore/second/thumb-00.db", b"keep-system");
         let warnings = remove_library_cache_from_roots(
             "default",
             [Ok(custom.0.join(DIRECTORY_NAME)), Ok(system.0.clone())],
         );
         assert!(warnings.is_empty());
         assert!(!custom.0.join("lap-thumbnail-cache/default").exists());
+        assert!(!custom.0.join("lap-thumbnail-cache/thumbstore/default").exists());
         assert!(!system.0.join("default").exists());
+        assert!(!system.0.join("thumbstore/default").exists());
         assert!(custom
             .0
             .join("lap-thumbnail-cache/second/2/cd/cde.jpg")
             .exists());
+        assert!(custom
+            .0
+            .join("lap-thumbnail-cache/thumbstore/second/thumb-00.db")
+            .exists());
         assert!(system.0.join("second/motion/movie.mp4").exists());
+        assert!(system.0.join("thumbstore/second/thumb-00.db").exists());
         // An unavailable thumbnail root must not prevent system-cache cleanup.
         let warnings = remove_library_cache_from_roots(
             "second",

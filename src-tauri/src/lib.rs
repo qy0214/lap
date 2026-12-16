@@ -462,28 +462,46 @@ pub async fn run() {
                 let _exclusive = match guard {
                     Some(guard) => guard,
                     None => {
-                        eprintln!("Skipping catalog maintenance: library is busy");
+                        crate::t_log::lap_warn!("Skipping catalog maintenance: library is busy");
                         return;
                     }
                 };
                 match t_sqlite::AFile::migrate_thumbs_to_store() {
-                    Ok(report) if report.moved > 0 => {
-                        println!(
-                            "Moved {} thumbnails ({:.1} MB) out of the catalog",
-                            report.moved,
-                            report.bytes_moved as f64 / (1024.0 * 1024.0)
-                        );
-                        if let Err(error) = t_sqlite::AFile::vacuum_catalog() {
-                            eprintln!("Catalog VACUUM failed: {error}");
-                        } else {
-                            println!("Catalog VACUUM finished");
+                    Ok(report) => {
+                        if report.moved > 0 {
+                            crate::t_log::lap_info!(
+                                "Moved {} thumbnails ({:.1} MB) out of the catalog",
+                                report.moved,
+                                report.bytes_moved as f64 / (1024.0 * 1024.0)
+                            );
+                        }
+                        if report.failed > 0 {
+                            crate::t_log::lap_warn!(
+                                "{} thumbnails could not be moved out of the catalog",
+                                report.failed
+                            );
                         }
                     }
-                    Ok(report) if report.failed > 0 => {
-                        eprintln!("{} thumbnails could not be moved out of the catalog", report.failed);
+                    Err(error) => {
+                        crate::t_log::lap_warn!("Thumbnail store migration failed: {error}");
+                        return;
+                    }
+                }
+                match t_sqlite::AFile::catalog_freelist_bytes() {
+                    Ok(free) if free >= t_sqlite::VACUUM_MIN_FREE_BYTES => {
+                        crate::t_log::lap_info!(
+                            "Catalog holds {:.1} MB of free pages; running VACUUM",
+                            free as f64 / (1024.0 * 1024.0)
+                        );
+                        match t_sqlite::AFile::vacuum_catalog() {
+                            Ok(()) => crate::t_log::lap_info!("Catalog VACUUM finished"),
+                            Err(error) => crate::t_log::lap_warn!("Catalog VACUUM failed: {error}"),
+                        }
                     }
                     Ok(_) => {}
-                    Err(error) => eprintln!("Thumbnail store migration failed: {error}"),
+                    Err(error) => {
+                        crate::t_log::lap_warn!("Failed to inspect catalog free pages: {error}");
+                    }
                 }
             });
 

@@ -7,8 +7,11 @@
 //! This module keeps the pixels in a separate, disposable, sharded store:
 //!
 //! ```text
-//! %LOCALAPPDATA%\<app>\thumbstore\<library-id>\thumb-00.db ... thumb-1f.db
+//! <thumbnail-cache-root>\thumbstore\<library-id>\thumb-00.db ... thumb-1f.db
 //! ```
+//!
+//! `<thumbnail-cache-root>` is the configured thumbnail cache location
+//! (Settings → Storage) or the app cache directory when no custom location is set.
 //!
 //! * one shard per 1/32 of the key space (`blake3(key)[0] & 31`), so a lookup is
 //!   a single hash plus one point query — no global index;
@@ -22,7 +25,7 @@
 //!
 //! Audit follow-up (N1/N3): shard connections are pooled (opening a SQLite
 //! connection plus five PRAGMAs per thumbnail made a whole-library import crawl),
-//! every connection carries a busy timeout (twelve concurrent workers writing the
+//! every connection carries a busy timeout (twelve concurrent writers writing the
 //! same shard used to fail with SQLITE_BUSY), and the LRU budget is only checked
 //! once the shard has grown past its budget instead of aggregating the whole
 //! shard on every insert.
@@ -38,30 +41,43 @@ pub const SHARDS: usize = 32;
 /// Default per-shard budget in bytes (96 MB → ~3 GB across 32 shards).
 pub const DEFAULT_SHARD_BUDGET: i64 = 96 * 1024 * 1024;
 
+fn cache_access() -> Result<std::sync::RwLockReadGuard<'static, ()>, String> {
+    crate::t_cache_storage::access()
+}
+
 fn store_root() -> Result<PathBuf, String> {
     // The sharded store is the primary pixel storage, so it follows the
-    // user's thumbnail-cache location setting (Settings → Storage) instead
-    // of being pinned next to the app data. Falls back to the app cache dir
-    // when the configured location is unreachable.
-    if let Ok(custom) = crate::t_cache_storage::root() {
-        return Ok(custom.join("thumbstore"));
-    }
-    t_config_cache_dir().map(|dir| dir.join("thumbstore"))
+    // user's thumbnail-cache location setting (Settings → Storage). An
+    // unavailable configured root must fail loudly instead of silently
+    // splitting writes between two roots.
+    let cache_root = crate::t_cache_storage::root()?;
+    Ok(cache_root.join("thumbstore"))
 }
 
-fn t_config_cache_dir() -> Result<PathBuf, String> {
-    crate::t_config::get_app_cache_dir()
-}
-
-/// Directory holding the shards of one library.
-pub fn library_dir(library_id: &str) -> Result<PathBuf, String> {
+/// Directory name for a library inside the store. Kept path-safe.
+pub(crate) fn safe_library_name(library_id: &str) -> String {
     let safe: String = library_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let dir = store_root()?.join(if safe.is_empty() { "default".to_string() } else { safe });
+    if safe.is_empty() { "default".to_string() } else { safe }
+}
+
+fn library_path_unlocked(library_id: &str) -> Result<PathBuf, String> {
+    Ok(store_root()?.join(safe_library_name(library_id)))
+}
+
+fn library_dir_inner(library_id: &str) -> Result<PathBuf, String> {
+    let dir = library_path_unlocked(library_id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create thumb store: {e}"))?;
     Ok(dir)
+}
+
+/// Directory holding the shards of one library.
+#[cfg(test)]
+pub fn library_dir(library_id: &str) -> Result<PathBuf, String> {
+    let _access = cache_access()?;
+    library_dir_inner(library_id)
 }
 
 fn shard_index(key: &str) -> usize {
@@ -73,6 +89,10 @@ fn shard_path(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("thumb-{:02}.db", shard_index(key)))
 }
 
+fn shard_file(dir: &Path, index: usize, suffix: &str) -> PathBuf {
+    dir.join(format!("thumb-{index:02}.db{suffix}"))
+}
+
 fn open_shard(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     // Concurrent workers write the same shard; without a busy timeout a second
@@ -80,12 +100,35 @@ fn open_shard(path: &Path) -> Result<Connection, String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| format!("Failed to set busy timeout on {}: {e}", path.display()))?;
     // 8 KiB pages: a 26 KB thumbnail then spills over two pages instead of seven.
-    // INCREMENTAL auto_vacuum returns space to the filesystem after eviction.
-    let _ = conn.pragma_update(None, "page_size", 8192);
-    let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
-    let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
-    let _ = conn.pragma_update(None, "cache_size", -16384);
+    // auto_vacuum must be set before journal_mode=WAL initializes the database
+    // header; after that the pragma is ignored unless the file is rebuilt with
+    // VACUUM. INCREMENTAL auto_vacuum returns space to the filesystem after
+    // eviction once the ordering below is respected.
+    if let Err(error) = conn.pragma_update(None, "page_size", 8192) {
+        crate::t_log::lap_warn!("Failed to set page_size on {}: {error}", path.display());
+    }
+    if let Err(error) = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL") {
+        crate::t_log::lap_warn!("Failed to set auto_vacuum on {}: {error}", path.display());
+    }
+    if let Err(error) = conn.pragma_update(None, "journal_mode", "WAL") {
+        crate::t_log::lap_warn!("Failed to set journal_mode on {}: {error}", path.display());
+    }
+    if let Err(error) = conn.pragma_update(None, "synchronous", "NORMAL") {
+        crate::t_log::lap_warn!("Failed to set synchronous on {}: {error}", path.display());
+    }
+    if let Err(error) = conn.pragma_update(None, "cache_size", -16384) {
+        crate::t_log::lap_warn!("Failed to set cache_size on {}: {error}", path.display());
+    }
+    // Shards created by older builds were opened in the wrong pragma order and
+    // have auto_vacuum=0; convert them once so eviction can return pages.
+    let auto_vacuum: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+        .unwrap_or(0);
+    if auto_vacuum != 2 {
+        if let Err(error) = conn.execute_batch("VACUUM;") {
+            crate::t_log::lap_warn!("Failed to convert {} to incremental auto_vacuum: {error}", path.display());
+        }
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS thumbs(
             key TEXT PRIMARY KEY,
@@ -134,15 +177,51 @@ fn drop_pool_under(dir: &Path) {
     }
 }
 
+/// Close pooled shard connections under `root` before a cache location migration.
+/// The caller must hold the cache write lock so no shard operation is in flight.
+pub(crate) fn close_pool_under_root(root: &Path) {
+    drop_pool_under(root);
+}
+
 fn now_ts() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()))
 }
 
+/// Filesystem bytes used by a shard directory, including the WAL sidecars.
+fn used_bytes_in_dir(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    for index in 0..SHARDS {
+        for suffix in ["", "-wal", "-shm"] {
+            if let Ok(meta) = std::fs::metadata(shard_file(dir, index, suffix)) {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn shard_disk_bytes(conn: &Connection, path: &Path) -> i64 {
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap_or(0);
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap_or(0);
+    let mut bytes = page_count.saturating_mul(page_size);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let len = std::fs::metadata(PathBuf::from(sidecar))
+            .map_or(0, |m| crate::t_utils::sql_i64(m.len()));
+        bytes = bytes.saturating_add(len);
+    }
+    bytes
+}
+
 /// Read one cached thumbnail. `tier` is the pixel size it was built for.
 pub fn get(library_id: &str, key: &str, tier: u32) -> Option<Vec<u8>> {
-    let dir = library_dir(library_id).ok()?;
+    let Ok(_access) = cache_access() else {
+        return None;
+    };
+    let dir = library_dir_inner(library_id).ok()?;
     let path = shard_path(&dir, key);
     if !path.is_file() {
         return None;
@@ -171,10 +250,37 @@ pub fn get(library_id: &str, key: &str, tier: u32) -> Option<Vec<u8>> {
     })?
 }
 
+/// Whether a shard row exists for this key/tier. Used by scan/refresh checks so
+/// thumbnails stored only in shards are not considered missing.
+pub fn contains(library_id: &str, key: &str, tier: u32) -> bool {
+    let Ok(_access) = cache_access() else {
+        return false;
+    };
+    let Ok(dir) = library_path_unlocked(library_id) else {
+        return false;
+    };
+    let path = shard_path(&dir, key);
+    if !path.is_file() {
+        return false;
+    }
+    with_shard(&path, |conn| {
+        conn.query_row(
+            "SELECT 1 FROM thumbs WHERE key = ?1 AND tier = ?2 LIMIT 1",
+            params![key, tier as i64],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+    })
+    .unwrap_or(false)
+}
+
 /// Insert or replace one thumbnail; trims the shard only when it is over budget.
 pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), String> {
-    let dir = library_dir(library_id)?;
-    let dir_for_check = dir.clone();
+    let _access = cache_access()?;
+    let dir = library_dir_inner(library_id)?;
     let path = shard_path(&dir, key);
     let outcome = with_shard(&path, |conn| -> Result<(), String> {
         conn.execute(
@@ -182,22 +288,24 @@ pub fn put(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), St
             params![key, tier as i64, now_ts(), data],
         )
         .map_err(|e| format!("Failed to cache thumbnail: {e}"))?;
-        // Checking the file size is one syscall; the old code aggregated the whole
-        // shard on every insert.
-        let bytes = std::fs::metadata(&path).map_or(0, |m| crate::t_utils::sql_i64(m.len()));
+        // Checking the size is a couple of pragmas plus sidecar metadata; the
+        // old code aggregated the whole shard on every insert.
+        let bytes = shard_disk_bytes(conn, &path);
         if bytes > DEFAULT_SHARD_BUDGET + DEFAULT_SHARD_BUDGET / 4 {
             trim_shard(conn, DEFAULT_SHARD_BUDGET);
         }
         Ok(())
     });
-    outcome.unwrap_or_else(|| Err("Failed to cache thumbnail: shard unavailable".to_string()))?;
-    let _ = dir_for_check;
-    Ok(())
+    outcome.unwrap_or_else(|| Err("Failed to cache thumbnail: shard unavailable".to_string()))
 }
 
 /// Remove one cached thumbnail (used when the photo itself is deleted).
 pub fn remove(library_id: &str, key: &str, tier: u32) {
-    let Ok(dir) = library_dir(library_id) else {
+    let Ok(_access) = cache_access() else {
+        crate::t_log::lap_warn!("thumbnail cache lock unavailable while removing {key}");
+        return;
+    };
+    let Ok(dir) = library_dir_inner(library_id) else {
         return;
     };
     let path = shard_path(&dir, key);
@@ -216,6 +324,51 @@ pub fn remove(library_id: &str, key: &str, tier: u32) {
         }
         None => {
             crate::t_log::lap_warn!("thumbnail shard unavailable while removing {key} (tier {tier})");
+        }
+    }
+}
+
+/// Remove many cached thumbnails in grouped shard transactions (bulk deletes).
+pub fn remove_many(library_id: &str, items: &[(String, u32)]) {
+    if items.is_empty() {
+        return;
+    }
+    let Ok(_access) = cache_access() else {
+        crate::t_log::lap_warn!("thumbnail cache lock unavailable while removing {} rows", items.len());
+        return;
+    };
+    let Ok(dir) = library_path_unlocked(library_id) else {
+        return;
+    };
+    let mut by_shard: HashMap<PathBuf, Vec<&(String, u32)>> = HashMap::new();
+    for item in items {
+        let path = shard_path(&dir, &item.0);
+        if path.is_file() {
+            by_shard.entry(path).or_default().push(item);
+        }
+    }
+    for (path, group) in by_shard {
+        let outcome = with_shard(&path, |conn| -> Result<(), String> {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            {
+                let mut stmt = tx
+                    .prepare_cached("DELETE FROM thumbs WHERE key = ?1 AND tier = ?2")
+                    .map_err(|e| e.to_string())?;
+                for (key, tier) in &group {
+                    stmt.execute(params![key, *tier as i64])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())
+        });
+        match outcome {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                crate::t_log::lap_warn!("thumbnail rows not removed from {}: {error}", path.display());
+            }
+            None => {
+                crate::t_log::lap_warn!("thumbnail shard unavailable while removing {}", path.display());
+            }
         }
     }
 }
@@ -256,40 +409,65 @@ fn trim_shard(conn: &Connection, budget: i64) {
             }
         }
     }
-    let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
+    if let Err(error) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+        crate::t_log::lap_warn!("thumbnail shard incremental_vacuum failed: {error}");
+    }
 }
 
-/// Total bytes currently stored for one library (all shards).
+/// Total bytes currently stored for one library (all shards, including WAL sidecars).
 pub fn used_bytes(library_id: &str) -> u64 {
-    let Ok(dir) = library_dir(library_id) else {
+    let Ok(_access) = cache_access() else {
         return 0;
     };
-    let mut total = 0u64;
-    for index in 0..SHARDS {
-        let path = dir.join(format!("thumb-{index:02}.db"));
-        if let Ok(meta) = std::fs::metadata(&path) {
-            total += meta.len();
-        }
-    }
-    total
+    let Ok(dir) = library_path_unlocked(library_id) else {
+        return 0;
+    };
+    used_bytes_in_dir(&dir)
 }
 
-/// Drop every shard of one library. The catalog is untouched, so this never
-/// triggers a rescan.
-pub fn clear(library_id: &str) -> Result<u64, String> {
-    let dir = library_dir(library_id)?;
-    let before = used_bytes(library_id);
+fn clear_dir(dir: &Path) -> Result<(), String> {
     // Windows refuses to delete a file with an open handle.
-    drop_pool_under(&dir);
+    drop_pool_under(dir);
     for index in 0..SHARDS {
         for suffix in ["", "-wal", "-shm"] {
-            let path = dir.join(format!("thumb-{index:02}.db{suffix}"));
+            let path = shard_file(dir, index, suffix);
             if path.exists() {
                 std::fs::remove_file(&path)
                     .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
             }
         }
     }
+    Ok(())
+}
+
+/// Drop every shard of one library. The catalog is untouched, so this never
+/// triggers a rescan.
+pub fn clear(library_id: &str) -> Result<u64, String> {
+    let _access = cache_access()?;
+    let dir = library_dir_inner(library_id)?;
+    let before = used_bytes_in_dir(&dir);
+    clear_dir(&dir)?;
+    Ok(before)
+}
+
+/// Drop every shard of `library_id` under an explicit cache root (no lock
+/// acquisition; callers must already hold the cache I/O guard or the write lock).
+pub(crate) fn clear_library_under(root: &Path, library_id: &str) -> Result<u64, String> {
+    let dir = root.join("thumbstore").join(safe_library_name(library_id));
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "Refusing to clear symlinked thumbnail store: {}",
+                dir.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.to_string()),
+    }
+    let before = used_bytes_in_dir(&dir);
+    clear_dir(&dir)?;
+    let _ = std::fs::remove_dir(&dir);
     Ok(before)
 }
 
@@ -304,8 +482,11 @@ mod tests {
         put(&library, key, 512, b"hello-thumb").unwrap();
         assert_eq!(get(&library, key, 512).as_deref(), Some(&b"hello-thumb"[..]));
         assert_eq!(get(&library, key, 320), None, "tiers must not alias");
+        assert!(contains(&library, key, 512));
+        assert!(!contains(&library, key, 320));
         clear(&library).unwrap();
         assert_eq!(get(&library, key, 512), None);
+        assert!(!contains(&library, key, 512));
     }
 
     #[test]
@@ -338,6 +519,116 @@ mod tests {
             handle.join().unwrap();
         }
         assert_eq!(get(&library, "key-0", 512).as_deref(), Some(&b"payload"[..]));
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn shards_get_incremental_auto_vacuum_before_wal() {
+        let library = format!("test-pragma-{}", std::process::id());
+        let key = "pragma-key";
+        put(&library, key, 512, b"payload").unwrap();
+        let dir = library_dir(&library).unwrap();
+        let path = shard_path(&dir, key);
+        let (auto_vacuum, page_size, journal_mode) = with_shard(&path, |conn| {
+            (
+                conn.query_row("PRAGMA auto_vacuum", [], |row| row.get::<_, i64>(0)).unwrap(),
+                conn.query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0)).unwrap(),
+                conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(),
+            )
+        })
+        .unwrap();
+        assert_eq!(auto_vacuum, 2, "new shards must use INCREMENTAL auto_vacuum");
+        assert_eq!(page_size, 8192);
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn existing_zero_auto_vacuum_shards_are_converted_once() {
+        let library = format!("test-legacy-shard-{}", std::process::id());
+        let dir = library_dir(&library).unwrap();
+        let path = shard_path(&dir, "legacy-key");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Reproduce the old pragma order that left auto_vacuum at 0.
+            conn.execute_batch(
+                "PRAGMA page_size=8192;
+                 PRAGMA journal_mode=WAL;
+                 PRAGMA auto_vacuum=INCREMENTAL;
+                 CREATE TABLE thumbs(key TEXT PRIMARY KEY, tier INTEGER NOT NULL,
+                     last_used INTEGER NOT NULL, data BLOB NOT NULL);
+                 CREATE INDEX thumbs_lru ON thumbs(last_used);",
+            )
+            .unwrap();
+            let before: i64 = conn
+                .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(before, 0);
+        }
+        let converted = with_shard(&path, |conn| {
+            conn.query_row("PRAGMA auto_vacuum", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        })
+        .unwrap();
+        assert_eq!(converted, 2);
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn trim_evicts_least_recently_used_rows_within_budget() {
+        let library = format!("test-trim-{}", std::process::id());
+        let dir = library_dir(&library).unwrap();
+        let path = shard_path(&dir, "trim-seed");
+        with_shard(&path, |conn| {
+            let payload = vec![9u8; 64 * 1024];
+            for index in 0..20i64 {
+                conn.execute(
+                    "INSERT INTO thumbs (key, tier, last_used, data) VALUES (?1, ?2, ?3, ?4)",
+                    params![format!("k{index}"), 512, index, &payload],
+                )
+                .unwrap();
+            }
+            let before: i64 = conn
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM thumbs", [], |row| row.get(0))
+                .unwrap();
+            assert!(before > 1_000_000);
+            trim_shard(conn, 200_000);
+            let after: i64 = conn
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM thumbs", [], |row| row.get(0))
+                .unwrap();
+            assert!(after <= 200_000, "used bytes after trim: {after}");
+            let newest: i64 = conn
+                .query_row("SELECT COUNT(*) FROM thumbs WHERE key='k19'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(newest, 1, "newest rows must survive LRU eviction");
+        })
+        .unwrap();
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn remove_many_removes_rows_across_shards() {
+        let library = format!("test-remove-many-{}", std::process::id());
+        put(&library, "multi-a", 512, b"a").unwrap();
+        put(&library, "multi-b", 320, b"b").unwrap();
+        remove_many(
+            &library,
+            &[("multi-a".to_string(), 512), ("multi-b".to_string(), 320)],
+        );
+        assert!(!contains(&library, "multi-a", 512));
+        assert!(!contains(&library, "multi-b", 320));
+        clear(&library).unwrap();
+    }
+
+    #[test]
+    fn used_bytes_includes_wal_and_shm_sidecars() {
+        let library = format!("test-used-bytes-{}", std::process::id());
+        put(&library, "walsize", 512, b"payload").unwrap();
+        let dir = library_dir(&library).unwrap();
+        let base = used_bytes(&library);
+        std::fs::write(shard_file(&dir, 0, "-wal"), vec![0u8; 1024]).unwrap();
+        std::fs::write(shard_file(&dir, 0, "-shm"), vec![0u8; 512]).unwrap();
+        assert!(used_bytes(&library) >= base + 1536);
         clear(&library).unwrap();
     }
 }
