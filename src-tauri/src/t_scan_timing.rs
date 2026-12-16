@@ -42,12 +42,18 @@ pub static TASK_STATS: LazyLock<TaskStats> = LazyLock::new(|| TaskStats {
 
 const REPORT_EVERY: u64 = 500;
 
+#[cfg(not(test))]
 fn log_path() -> PathBuf {
     std::env::var("LOCALAPPDATA").map_or_else(|_| PathBuf::from("lap-scan-timing.log"), |base| {
             PathBuf::from(base)
                 .join("com.julyx10.lap")
                 .join("scan-timing.log")
         })
+}
+
+#[cfg(test)]
+fn log_path() -> PathBuf {
+    crate::t_config::test_runtime_root().join("scan-timing.log")
 }
 
 fn append_line(text: &str) {

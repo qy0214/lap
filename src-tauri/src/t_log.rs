@@ -16,8 +16,14 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(not(test))]
 fn log_path() -> PathBuf {
     std::env::var("LOCALAPPDATA").map_or_else(|_| PathBuf::from(FILE_NAME), |base| PathBuf::from(base).join("com.julyx10.lap").join(FILE_NAME))
+}
+
+#[cfg(test)]
+fn log_path() -> PathBuf {
+    crate::t_config::test_runtime_root().join(FILE_NAME)
 }
 
 fn rotate_if_needed(path: &Path) {

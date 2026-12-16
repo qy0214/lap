@@ -420,8 +420,28 @@ impl Default for AppConfig {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_runtime_root() -> PathBuf {
+    static TEST_ROOT: OnceLock<PathBuf> = OnceLock::new();
+    TEST_ROOT
+        .get_or_init(|| {
+            let root = std::env::temp_dir().join(format!(
+                "lap-test-runtime-{}-{}",
+                std::process::id(),
+                Uuid::new_v4().simple()
+            ));
+            let _ = fs::create_dir_all(&root);
+            root
+        })
+        .clone()
+}
+
 /// Get the AppData directory for app
 pub fn get_app_data_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if APP_IDENTIFIER.get().is_none() {
+        return Ok(test_runtime_root().join("profile"));
+    }
     let app_dir_name = get_app_data_folder_name();
     dirs::data_local_dir()
         .ok_or_else(|| "Failed to get the local AppData directory".to_string())
@@ -446,6 +466,10 @@ fn get_app_data_folder_name() -> String {
 /// windows: C:\Users\<username>\AppData\Local\com.julyx10.lap\cache
 /// linux: ~/.cache/com.julyx10.lap
 pub fn get_app_cache_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if APP_IDENTIFIER.get().is_none() {
+        return Ok(test_runtime_root().join("cache"));
+    }
     let app_dir_name = get_app_data_folder_name();
     dirs::cache_dir()
         .ok_or_else(|| "Failed to get the local cache directory".to_string())
