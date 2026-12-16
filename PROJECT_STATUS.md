@@ -1,8 +1,8 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-16（第六轮阶段 D 完成后 HEAD `c55d0d64`，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
-> **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，下一轮计划见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
+> 最近更新：2026-12-16（第七轮 T18–T24 完成后 HEAD `b09c32e3`，版本号 0.0.4，**未推送、未发布 0.0.4 包**）
+> **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，第七轮执行结果见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
 
@@ -14,7 +14,7 @@
 
 ## 2. 当前状态（一句话）
 
-性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页、只读查询、人物/人脸三块（还剩 12,748 行），组件测试与全部 69 个前端测试文件/用例已进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五、六轮审计与修复已完成**（0 阻断；第六轮阶段 A–D 的 T2/T3/T6/T7/T8/T10–T13/T15/T17 全部落地，仅 T9 cargo-fuzz 阻塞，第六轮复审见 `AUDIT_REPORT.md` §1d，第七轮计划见 §11）。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
+性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页、只读查询、人物/人脸、相册四块（还剩 12,002 行），组件测试 9 文件 / 34 用例与全部 72 个前端测试文件/用例已进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五、六、七轮审计与修复已落地**（0 阻断；T18–T24 全部完成：依赖漂移分栏、拆 `src/lib.rs` 解锁 fuzz、cast 208→98、`impl Album` 搬出、组件用例 6→9 文件；T20 的 Linux CI 首跑待推送后触发，T9 阻塞在前置完成后待首跑验证；第六轮复审见 `AUDIT_REPORT.md` §1d，第七轮执行结果见 §11）。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
 
 ## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
 
@@ -115,11 +115,11 @@
 > 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
 > 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（现 825 行；`t_sqlite.rs` 13,507→**12,766**，T11 后 12,748）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
 > 第六轮阶段 D：✅ T11 pedantic 机械修（4,843→**3,052** 原始口径 / 2,428→**1,508** 去重；`uninlined_format_args` 1,345→0）、✅ T10 `pnpm run test:browser`（playwright-core 1.66.0 + 系统 Edge，1 passed）+ CI 独立 job `browser-tests`、✅ T12 每周依赖漂移 workflow（`dependency-watch.yml`）+ `scripts/cargo_tree_duplicates.baseline.txt`（333 条）、✅ T13 `opt-level="s"` 体积实验（只测量，见 §10）；⛔ **T9（cargo-fuzz）阻塞**：cargo-fuzz 未安装/无 nightly、官方不支持 Windows、且 `Lap` 只有二进制目标无法被 fuzz crate 依赖（需先拆 lib 目标 + 有 Linux 环境）。
-> 第七轮（§11）待办：T18 修 `dependency-watch` 首跑分栏（已知公告 vs 新公告）；T19→T20 拆 lib target 解锁 cargo-fuzz；T21/T22 cast 下一档落在 `t_utils.rs`(17)、`t_sqlite.rs`+`person.rs`(26)、`t_video.rs`(8)、`t_ai.rs`(6) 等**生产**热点（第六轮 43 处里只有 8 处是生产代码）；T23 `impl Album` 第三刀；T24 组件用例 6→9 文件。
+> 第七轮已落地（`c55d0d64`→`b09c32e3`）：✅ T18 `dependency-watch.yml` 已知公告（RUSTSEC-2026-0194/0195）与新公告分栏（离线 known=2/new=0；远程 `workflow_dispatch` 待推送后首跑）；✅ T19 拆 `src/lib.rs` + `main.rs` 9 行、CI 改 `cargo test --lib`、`build.rs` 用 `app-manifest.xml` 给 lib 测试补 manifest；🟡 T20 fuzz crate 3 targets + `fuzz-nightly.yml`（Linux CI 首跑待触发）；✅ T21/T22 cast **21/33/44**（总计 98，基线同步）；✅ T23 `impl Album` → `t_sqlite/album.rs`（`t_sqlite.rs` 12,002 行）；✅ T24 组件用例 **9 文件 / 34 用例**（`DedupPane` 桩超 200 行退化为 `AlbumEdit`）。详见 `AUDIT_REPORT.md` §11 执行结果。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
-3. **M6 继续拆 `t_sqlite.rs`**（当前 12,748 行，占 Rust 70,556 行的 18.1%；第一个测试模块起于 9,606 行、约 3,142 行测试插在生产代码之间；单块最大 `impl AFile` L2,857–L7,882 约 5,026 行）：`Person`/`Face` 已在第六轮搬到 `t_sqlite/person.rs`（825 行），下一刀见 §11 T23：`impl Album`（L288–L1,040，753 行）→ `search_similar_images`/`cosine_similarity_blob`（L7,745–L7,825）→ `impl AThumb` → `impl AFile`。
+3. **M6 继续拆 `t_sqlite.rs`**（当前 12,002 行，占 Rust 70,641 行的 17.0%；第一个 `#[cfg(test)] mod` 起于 9,556 行；单块最大 `impl AFile` L2,110–L7,105 约 4,996 行）：`Person`/`Face` 已在 `t_sqlite/person.rs`（830 行）、`impl Album` 已在 `t_sqlite/album.rs`（759 行）；下一刀：`impl AFile` 内的 `search_similar_images`/`cosine_similarity_blob`（L6,998–L7,105，约 108 行）→ `impl AThumb`（L7,137–L8,366，约 1,230 行）→ `impl AFile` 其余部分。
 4. **N6 清理**：门禁口径 166 处生产 `unwrap/expect`（`count_unwraps.py --check`，只降不升），按 §10 逐步清理。
 5. **M3 更真实语料**：heif / libraw 需要真实 HEIC / RAW 样本（本机暂无）。
 6. **CUDA 真机验收**：需装 1.1 GB 加速包；已知 GPU 探测在本机从未超过 20% 提速门槛。
@@ -130,10 +130,10 @@
 # 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
 . C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
 cargo check --all-targets
-cargo test --bin Lap -- --test-threads=1   # 495 通过 / 0 失败 / 11 ignored（30.05 s）
+cargo test --lib -- --test-threads=1       # 495 通过 / 0 失败 / 11 ignored（29.53 s；模块测试已随 lib 目标）
 cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
 python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
-python ..\scripts\count_casts.py <pedantic.json> # 78 / 58 / 72（只降不升）
+python ..\scripts\count_casts.py <pedantic.json> # 21 / 33 / 44（只降不升）
 
 # 前端（pnpm 经 corepack）
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
@@ -141,7 +141,7 @@ cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:js   # 0（基线 0）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:vue  # 0（基线 0，8.9 s）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 559 / 61 文件
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 19 / 6 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 34 / 9 文件
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:browser   # 1 passed（playwright-core + 系统 Edge；CI 独立 job）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run build          # Home chunk 42.42 KB，Content 懒加载 433 KB
@@ -165,6 +165,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **“0.0.4”目录里的 exe 可能是 0.0.3 代码**：版本号在编译时固化进 exe；目录名是打包时人工标的。改动版本号（Cargo.toml）之后**必须重新构建**，并且用 PowerShell 验证 exe 的 `VersionInfo.FileVersion`，不能信目录名/文件名。
 - **缩略图三层存储（12-15 定稿）**：读取链 athumbs 内联 BLOB（老版本）→ thumbstore 分片库（32 个 SQLite，blake3 分片）→ 磁盘 jpg（hash 命名碎片）。**曾误判主从关系**：实际上生成路径只写磁盘 jpg（物化后置 None，绕过了 insert 的 store 写入），thumbstore 长期为空——磁盘 jpg 就是主存储。`f77ee4b9` 已把写入切到 thumbstore（store_root 跟随 thumbnail_cache_dir 设置），读取链不变（旧 jpg 渐进迁移，无需搬家）；磁盘层的写路径已删，读/删/清保留为 legacy 兼容。
 - **两层存储分清楚**：thumbstore（缩略图像素）是 blake3 分片哈希文件库（32 片，点查询）；目录库 afiles 是 SQLite 关系表（50 列宽表 + 4 JOIN 的 fetch 很重，存在性判断应走 `(folder_id, name)` 点查询）。
+- **Windows 上 lib 单测必须带 Common Controls 6 manifest**：拆出 `src/lib.rs` 后 `cargo test --lib` 的测试 exe 曾以 `0xC0000139`（`STATUS_ENTRYPOINT_NOT_FOUND`）退出——`tauri-build` 只把 Windows 资源/manifest 链进 bins，lib 测试链接了同样的 windows crate，缺 manifest 时加载的是 comctl32 v5，没有 `TaskDialogIndirect`。现由 `build.rs` 调 `tauri_build::try_build(Attributes::new().windows_attributes(WindowsAttributes::new_without_app_manifest()))`，并用 `cargo:rustc-link-arg=/MANIFEST:EMBED` + `/MANIFESTINPUT:app-manifest.xml` 给所有 Windows 链接目标补 manifest（与 Tauri 默认 manifest 同内容；不要只对单目标加，否则 bins 会因 resource.lib 重复报 CVT1100/LNK1123）。
 - **`tauri.conf.json` 不能用 PowerShell `Set-Content` 写**：会加 UTF-8 BOM，Tauri 报 `expected value at line 1 column 1`，而报错发生在 `build.rs` 最后的 `tauri_build::build()`，日志尾部全是 libheif 的 cmake 输出 → 曾误判成 CMake 问题。改 JSON 用 edit 工具或 Python `json.dump`。
 - **`io.open(p,'w').write(io.open(p).read())` 会把文件清空**：`open(...,'w')` 先截断。改文件必须先读入变量再写（本会话曾因此清空 `t_sqlite.rs` 与 `t_migration.rs`，靠 `git checkout` 救回）。
 - **Windows 下 `PATH` 里没有 `pnpm`**：`tauri build` 的 `beforeBuildCommand` 会失败，需按上面第 6 节绕。
