@@ -1,0 +1,38 @@
+[package]
+name = "lap-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.lap]
+path = ".."
+
+[[bin]]
+name = "heif_parse"
+path = "fuzz_targets/heif_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "libraw_parse"
+path = "fuzz_targets/libraw_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_truncate"
+path = "fuzz_targets/jpeg_truncate.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
