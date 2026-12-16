@@ -31,6 +31,40 @@ use walkdir::WalkDir; // https://docs.rs/walkdir/2.5.0/walkdir/
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Saturating non-negative float-to-integer conversions.
+///
+/// Rust's `as` casts saturate and map NaN to zero; these helpers make the
+/// boundary explicit without scattering unchecked casts through the callers.
+pub(crate) fn f32_to_u32(value: f32) -> u32 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        value as u32
+    }
+}
+
+pub(crate) fn f64_to_u64(value: f64) -> u64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        value as u64
+    }
+}
+
+pub(crate) fn f64_to_i64(value: f64) -> i64 {
+    if !value.is_finite() {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        value as i64
+    }
+}
+
 pub fn path_exists(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
@@ -292,7 +326,7 @@ impl ReverseGeocoder {
             let r: GeoRecord = row.expect("malformed cities.csv row");
             points.push(CityPoint {
                 xyz: lat_lon_to_xyz(r.lat, r.lon),
-                idx: records.len() as u32,
+                idx: u32::try_from(records.len()).unwrap_or(u32::MAX),
             });
             records.push(r);
         }
@@ -1921,7 +1955,7 @@ fn import_files_equal(left: &Path, right: &Path, cancelled: &impl Fn() -> bool) 
     let mut b = [0u8; 65536];
     while remaining > 0 {
         if cancelled() { return Ok(false); }
-        let len = remaining.min(a.len() as u64) as usize;
+        let len = usize::try_from(remaining).unwrap_or(usize::MAX).min(a.len());
         left.read_exact(&mut a[..len])?;
         right.read_exact(&mut b[..len])?;
         if a[..len] != b[..len] { return Ok(false); }
@@ -2754,7 +2788,7 @@ pub fn get_folder_files(
     files.retain(|file| album.allows_file_type(file.file_type.unwrap_or_default()));
     files.retain(|file| {
         if file.file_type == Some(2) { return true; }
-        let threshold = album.small_image_filter as u32;
+        let threshold = u32::try_from(album.small_image_filter).unwrap_or(u32::MAX);
         let width = file.width.unwrap_or(0);
         let height = file.height.unwrap_or(0);
         width == 0 || height == 0 || width >= threshold || height >= threshold
@@ -3121,7 +3155,7 @@ fn sync_dirty_folders_by_mtime(
         dirty_folder_count += 1;
 
         let child_scan = scan_new_child_folders(folder.album_id, &folder.path, false, &mut folder_path_migrations)?;
-        new_folder_count += child_scan.folders.len() as u32;
+        new_folder_count = new_folder_count.saturating_add(u32::try_from(child_scan.folders.len()).unwrap_or(u32::MAX));
         deleted_folder_count += child_scan.deleted_folder_count;
         if !deferred_albums.contains(&folder.album_id) {
             for child in child_scan.folders {
@@ -3240,7 +3274,8 @@ fn scan_new_child_folders(
     // missing paths. Avoid loading every album path once per dirty folder;
     // reconciliation is needed only for an explicit subfolder refresh.
     let deleted_folder_count = if reconcile_removed_children {
-        AFolder::delete_unseen_direct_children(album_id, folder_path, &seen_paths)? as u32
+        let deleted = AFolder::delete_unseen_direct_children(album_id, folder_path, &seen_paths)?;
+        u32::try_from(deleted).unwrap_or(u32::MAX)
     } else {
         0
     };
@@ -3403,7 +3438,7 @@ fn sync_folder_direct_files(
                     } else {
                         AFile::update_path(db_id, file_path_str, scan_time)
                     };
-                    catalog_us += t.elapsed().as_micros() as u64;
+                    catalog_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
                     r
                 };
                 let updated_file = match renamed_file {
@@ -3441,7 +3476,7 @@ fn sync_folder_direct_files(
                 let res = {
                     let t = Instant::now();
                     let r = AFile::add_to_db(folder_id, file_path_str, ftype, scan_time);
-                    catalog_us += t.elapsed().as_micros() as u64;
+                    catalog_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
                     r
                 }; match res {
                     Ok((file, status)) => {
@@ -3519,7 +3554,7 @@ fn sync_folder_direct_files(
                 }
                 match AFile::delete(id) {
                     Ok(deleted) => {
-                        count += deleted as u32;
+                        count = count.saturating_add(u32::try_from(deleted).unwrap_or(u32::MAX));
                         if is_live_photo_candidate_name(&file.name) {
                             live_photo_affected_names.insert(file.name);
                         }
@@ -3578,7 +3613,7 @@ fn sync_folder_direct_files(
 
     if let Some(report) = on_progress { report(current, current); }
     counts.failed_count = failed_file_count as u64;
-    let walk_total_ms = walk_start.elapsed().as_millis() as u64;
+    let walk_total_ms = u64::try_from(walk_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let folder_label = std::path::Path::new(folder_path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -3818,7 +3853,7 @@ pub fn sync_single_folder(
     let mut result = FolderMtimeSyncResult::default();
     let sync = (|| -> Result<(), String> {
         let child_scan = scan_new_child_folders(album_id, folder_path, refresh_tree && !relink_protected, &mut result.folder_path_migrations)?;
-        result.new_folder_count = child_scan.folders.len() as u32;
+        result.new_folder_count = u32::try_from(child_scan.folders.len()).unwrap_or(u32::MAX);
         result.deleted_folder_count = child_scan.deleted_folder_count;
         if refresh_tree {
             let mut pending = child_scan.child_paths;
@@ -3826,7 +3861,7 @@ pub fn sync_single_folder(
             let tree_scan = (|| -> Result<(), String> {
                 while let Some(path) = pending.pop() {
                     let scan = scan_new_child_folders(album_id, &path, !relink_protected, &mut result.folder_path_migrations)?;
-                    result.new_folder_count += scan.folders.len() as u32;
+                    result.new_folder_count = result.new_folder_count.saturating_add(u32::try_from(scan.folders.len()).unwrap_or(u32::MAX));
                     result.deleted_folder_count += scan.deleted_folder_count;
                     subfolder_flags.push((path, scan.has_subfolders));
                     pending.extend(scan.child_paths);
@@ -4157,7 +4192,7 @@ where
 static SYNC_TASK_PERMITS: Lazy<Arc<Semaphore>> = Lazy::new(|| {
     let cores = std::thread::available_parallelism()
         .map_or(4, std::num::NonZero::get);
-    let permits = ((cores as f64) * 0.7).floor().max(2.0) as usize;
+    let permits = (cores.saturating_mul(7) / 10).max(2);
     Arc::new(Semaphore::new(permits))
 });
 
@@ -4204,7 +4239,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                         }
                     }
                     crate::t_scan_timing::add_lock_us(
-                        lock_start.elapsed().as_micros() as u64,
+                        u64::try_from(lock_start.elapsed().as_micros()).unwrap_or(u64::MAX),
                     );
                     let thumb_start = Instant::now();
                     let thumb_result = AThumb::get_or_create_thumb(
@@ -4213,7 +4248,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
                         false, None, None, false,
                     );
                     crate::t_scan_timing::add_thumb_us(
-                        thumb_start.elapsed().as_micros() as u64,
+                        u64::try_from(thumb_start.elapsed().as_micros()).unwrap_or(u64::MAX),
                     );
                     thumb_result.map(LibraryWork::Ready)
                 }).await.map_err(|e| e.to_string())?
@@ -4274,8 +4309,9 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
 }
 
 fn dimensions_excluded(file_type: i64, width: u32, height: u32, threshold: i64) -> bool {
+    let threshold = u32::try_from(threshold).unwrap_or(0);
     matches!(threshold, 160 | 320 | 640) && matches!(file_type, 1 | 3)
-        && width > 0 && height > 0 && width < threshold as u32 && height < threshold as u32
+        && width > 0 && height > 0 && width < threshold && height < threshold
 }
 
 #[derive(Clone)]
@@ -4349,7 +4385,7 @@ fn skip_excluded_image(album: &Album, path: &str, file_type: i64) -> Result<Opti
         // Do not insert new excluded files. For previously indexed files, retain
         // ratings/tags and update dimensions so the query exclusion stays accurate.
         let updated = AFile::retain_excluded_image(album.id.ok_or("Album has no id")?, path, width, height)?;
-        return Ok(Some(updated as u32));
+        return Ok(Some(u32::try_from(updated).unwrap_or(u32::MAX)));
     }
     Ok(None)
 }
@@ -4941,7 +4977,7 @@ impl ProcessingBudget {
     fn new() -> Self {
         let logical_cores = std::thread::available_parallelism()
             .map_or(4, std::num::NonZero::get);
-        let total_budget = ((logical_cores as f64) * 0.7).floor().max(1.0) as usize;
+        let total_budget = (logical_cores.saturating_mul(7) / 10).max(1);
         let heavy_budget = if logical_cores <= 8 { 1 } else { 2 }.min(total_budget);
         let normal_budget = total_budget.saturating_sub(heavy_budget).max(1);
         Self {

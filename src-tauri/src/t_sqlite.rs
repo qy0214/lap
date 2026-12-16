@@ -3970,7 +3970,7 @@ impl AFile {
             .map_err(|e| e.to_string())?;
         if let Some((Some(key), Some(size))) = cached {
             let library_id = crate::t_config::current_library_id().unwrap_or_default();
-            crate::t_thumb_store::remove(&library_id, &key, size.max(0) as u32);
+            crate::t_thumb_store::remove(&library_id, &key, u32::try_from(size.max(0)).unwrap_or(u32::MAX));
         }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM athumbs WHERE file_id = ?1", params![id])
@@ -4558,14 +4558,14 @@ impl AFile {
         };
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::Fetch,
-            fetch_start.elapsed().as_micros() as u64,
+            u64::try_from(fetch_start.elapsed().as_micros()).unwrap_or(u64::MAX),
         );
         // Opening an online-only file downloads it: decide from its attributes first.
         let meta_start = Instant::now();
         let metadata = std::fs::metadata(file_path).map_err(|e| e.to_string())?;
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::FsMeta,
-            meta_start.elapsed().as_micros() as u64,
+            u64::try_from(meta_start.elapsed().as_micros()).unwrap_or(u64::MAX),
         );
         // Re-establish identity by the matched path after Relink, even for unchanged files.
         if let Some(file) = existing_file.as_mut().filter(|file| file.inode.is_none()) {
@@ -4742,7 +4742,7 @@ impl AFile {
         let inserted = new_file_struct.insert()?;
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::ConstructInsert,
-            construct_start.elapsed().as_micros() as u64,
+            u64::try_from(construct_start.elapsed().as_micros()).unwrap_or(u64::MAX),
         );
 
         // A concurrent folder sync or album scan may have inserted the same
@@ -4761,7 +4761,7 @@ impl AFile {
         let new_file_id = Self::fetch_file_id(folder_id, file_path)?;
         crate::t_scan_timing::add_catalog_phase(
             crate::t_scan_timing::CatalogPhase::Readback,
-            readback_start.elapsed().as_micros() as u64,
+            u64::try_from(readback_start.elapsed().as_micros()).unwrap_or(u64::MAX),
         );
         let new_file = match new_file_id {
             Some(file_id) => {
@@ -4783,7 +4783,7 @@ impl AFile {
                     );
                     crate::t_scan_timing::add_catalog_phase(
                         crate::t_scan_timing::CatalogPhase::Xmp,
-                        xmp_start.elapsed().as_micros() as u64,
+                        u64::try_from(xmp_start.elapsed().as_micros()).unwrap_or(u64::MAX),
                     );
                 }
                 new_file_struct.id = Some(file_id);
@@ -5171,7 +5171,7 @@ impl AFile {
                         if attempt + 1 < MAX_ATTEMPTS
                             && Self::is_transient_metadata_read_error(&err) =>
                     {
-                        std::thread::sleep(retry_delay.saturating_mul(attempt as u32 + 1));
+                        std::thread::sleep(retry_delay.saturating_mul(u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1)));
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -5183,7 +5183,7 @@ impl AFile {
                     Ok(_) => "Source changed during metadata extraction".into(),
                 });
             }
-            std::thread::sleep(retry_delay.saturating_mul(attempt as u32 + 1));
+            std::thread::sleep(retry_delay.saturating_mul(u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1)));
         }
         unreachable!()
     }
@@ -7629,7 +7629,7 @@ impl AFile {
                         if crate::t_thumb_store::put(
                             &library_id,
                             key,
-                            size.unwrap_or(0).max(0) as u32,
+                            u32::try_from(size.unwrap_or(0).max(0)).unwrap_or(u32::MAX),
                             data,
                         )
                         .is_ok()
@@ -8435,7 +8435,7 @@ impl AThumb {
         let mut stored_blob: Option<&[u8]> = self.thumb_data.as_deref();
         if let (Some(key), Some(data)) = (self.thumb_key.as_deref(), self.thumb_data.as_deref()) {
             let library_id = Self::get_current_library_id();
-            let tier = self.thumb_size.unwrap_or(0).max(0) as u32;
+            let tier = u32::try_from(self.thumb_size.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
             if crate::t_thumb_store::put(&library_id, key, tier, data).is_ok() {
                 stored_blob = None;
             }
@@ -8673,7 +8673,7 @@ impl AThumb {
                 if thumb.thumb_data.is_none() && thumb.error_code == 0 {
                     if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
                         thumb.thumb_data =
-                            crate::t_thumb_store::get(library_id, &key, size.max(0) as u32);
+                            crate::t_thumb_store::get(library_id, &key, u32::try_from(size.max(0)).unwrap_or(u32::MAX));
                     }
                 }
                 Self::hydrate_output_bytes_for_library(thumb, library_id)
@@ -8727,7 +8727,7 @@ impl AThumb {
             if thumb.thumb_data.is_none() && thumb.error_code == 0 {
                 if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
                     thumb.thumb_data =
-                        crate::t_thumb_store::get(library_id, &key, size.max(0) as u32);
+                        crate::t_thumb_store::get(library_id, &key, u32::try_from(size.max(0)).unwrap_or(u32::MAX));
                 }
             }
             let thumb = Self::hydrate_output_bytes_for_library(thumb, library_id)?;
@@ -8743,7 +8743,7 @@ impl AThumb {
         // Preserve offline-library thumbnails; regenerate once the source returns.
         if !std::path::Path::new(file_path).is_file() { return false; }
         let key = Self::build_thumb_key(&Self::get_current_library_id(), self.file_id,
-            self.thumb_size.unwrap_or(512).max(1) as u32, Self::get_source_mtime(file_path),
+            u32::try_from(self.thumb_size.unwrap_or(512).max(1)).unwrap_or(u32::MAX), Self::get_source_mtime(file_path),
             orientation, Some(options));
         self.thumb_key.as_deref() != Some(key.as_str())
     }
@@ -12319,7 +12319,7 @@ mod capture_date_tests {
                 let jpeg = fs::read(&path).unwrap();
                 let mut output = jpeg[..2].to_vec();
                 output.extend_from_slice(&[0xff, 0xe1]);
-                output.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+                output.extend_from_slice(&u16::try_from(tiff.len() + 8).unwrap_or(u16::MAX).to_be_bytes());
                 output.extend_from_slice(b"Exif\0\0");
                 output.extend_from_slice(&tiff);
                 output.extend_from_slice(&jpeg[2..]);

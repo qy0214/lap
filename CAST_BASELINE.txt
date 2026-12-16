@@ -1,10 +1,12 @@
-# Dangerous `as` casts (clippy pedantic), measured on 2026-12-16 after the
-# upstream sync. See scripts/count_casts.py; a change may lower a number but
-# never raise it, so new risky conversions are caught in review.
+# Dangerous `as` casts (clippy pedantic). See scripts/count_casts.py; a change
+# may lower a number but never raise it, so new risky conversions are caught
+# during review.
 #
 # Counts are deduplicated across targets: `--all-targets` reports every finding
-# once for the bin and once for the test target, so the raw stream says 204 /
-# 116 / 138 while a single logical finding is counted once here.
-cast_possible_truncation=78
-cast_sign_loss=58
+# once for the bin and once for the test target, so a single logical finding is
+# counted once here. Seventh-round T21 replaced the truncation hotspots
+# (t_utils / t_sqlite / person / t_video / t_ai) with try_from or saturating
+# helpers, which also lowered sign_loss on the same integer conversions.
+cast_possible_truncation=21
+cast_sign_loss=33
 cast_possible_wrap=72

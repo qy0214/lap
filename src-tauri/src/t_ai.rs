@@ -417,8 +417,9 @@ impl AiEngine {
                 .last()
                 .copied()
                 .filter(|dim| *dim > 0)
-                .ok_or_else(|| format!("Invalid text embedding shape: {shape}"))?
-                as usize;
+                .ok_or_else(|| format!("Invalid text embedding shape: {shape}"))?;
+            let hidden_size = usize::try_from(hidden_size)
+                .map_err(|_| format!("Invalid text embedding shape: {shape}"))?;
             if embedding_data.len() < hidden_size {
                 return Err(format!(
                     "Text embedding data is shorter than shape {shape}"
@@ -484,7 +485,7 @@ impl AiEngine {
         let (shape, embedding_data) = embedding
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract tensor: {e}"))?;
-        let dim = shape.last().copied().unwrap_or(0) as usize;
+        let dim = usize::try_from(shape.last().copied().unwrap_or(0)).unwrap_or(0);
         if dim == 0 || embedding_data.len() < batch * dim {
             return Err(format!(
                 "Unexpected vision embedding shape {shape:?} for batch {batch}"
@@ -904,9 +905,9 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
                 0.0
             };
             let progress = if expected_total > 0 {
-                ((downloaded_total as f64 / expected_total as f64).min(1.0) * 100.0).round() as i64
+                crate::t_utils::f64_to_i64(((downloaded_total as f64 / expected_total as f64).min(1.0) * 100.0).round())
             } else {
-                (((index as f64 + file_progress) / total_files) * 100.0).round() as i64
+                crate::t_utils::f64_to_i64((((index as f64 + file_progress) / total_files) * 100.0).round())
             };
             let _ = app.emit(
                 "image_search_model_download_progress",
@@ -937,9 +938,9 @@ pub async fn download_multilingual_text_model(app: AppHandle) -> Result<(), Stri
         })?;
 
         let progress = if expected_total > 0 {
-            ((downloaded_total as f64 / expected_total as f64).min(1.0) * 100.0).round() as i64
+            crate::t_utils::f64_to_i64(((downloaded_total as f64 / expected_total as f64).min(1.0) * 100.0).round())
         } else {
-            ((((index + 1) as f64) / total_files) * 100.0).round() as i64
+            crate::t_utils::f64_to_i64(((((index + 1) as f64) / total_files) * 100.0).round())
         };
         let _ = app.emit(
             "image_search_model_download_progress",

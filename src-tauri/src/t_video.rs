@@ -33,7 +33,7 @@ const INDEX_PROBE_TIMEOUT_SECS: u64 = 20;
 const PROBE_SIZE_BYTES: &str = "5000000";
 const ANALYZE_DURATION_MICROSECONDS: &str = "5000000";
 #[cfg(debug_assertions)]
-const FFMPEG_DEBUG_STDERR_LIMIT_BYTES: u64 = 64 * 1024;
+const FFMPEG_DEBUG_STDERR_LIMIT_BYTES: usize = 64 * 1024;
 const EXTERNAL_PLAYER_REQUIRED_ERROR: &str = "video_requires_external_player";
 
 fn thumbnail_ffmpeg_threads() -> usize {
@@ -298,10 +298,12 @@ async fn probe_json_for_video_request(
 #[allow(dead_code)]
 pub async fn get_video_duration(file_path: &str) -> Result<u64, String> {
     let json = probe_json_with_timeout(file_path, INDEX_PROBE_TIMEOUT_SECS).await?;
-    Ok(json["format"]["duration"]
-        .as_str()
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0) as u64)
+    Ok(t_utils::f64_to_u64(
+        json["format"]["duration"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0),
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -525,11 +527,13 @@ pub async fn get_video_thumbnail(
     let duration = if let Some(d) = known_duration {
         d
     } else {
-        probe
-            .as_ref()
-            .and_then(|json| json["format"]["duration"].as_str())
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(0.0) as u64
+        t_utils::f64_to_u64(
+            probe
+                .as_ref()
+                .and_then(|json| json["format"]["duration"].as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0),
+        )
     };
     let seek_time = if duration > 10 {
         let percent = seek_percent.unwrap_or(10).clamp(1, 99) as u64;
@@ -629,8 +633,8 @@ pub struct VideoMetadata {
 }
 
 fn video_dimensions(video: &Value) -> (u32, u32) {
-    let mut w = video["width"].as_u64().unwrap_or(0) as u32;
-    let mut h = video["height"].as_u64().unwrap_or(0) as u32;
+    let mut w = u32::try_from(video["width"].as_u64().unwrap_or(0)).unwrap_or(0);
+    let mut h = u32::try_from(video["height"].as_u64().unwrap_or(0)).unwrap_or(0);
 
     // Handle rotation
     let mut rotation = 0;
@@ -687,10 +691,12 @@ pub async fn get_video_metadata_async(file_path: &str) -> Result<VideoMetadata, 
     let (w, h) = video_dimensions(video);
 
     // Extract duration
-    let duration = json["format"]["duration"]
-        .as_str()
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0) as u64;
+    let duration = t_utils::f64_to_u64(
+        json["format"]["duration"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0),
+    );
 
     // Extract tags
     let meta = if let Some(tags) = json["format"]["tags"].as_object() {
@@ -863,7 +869,8 @@ async fn is_moov_at_start_async(file_path: &str) -> Result<bool, String> {
             if pos + 16 > n {
                 break;
             }
-            u64::from_be_bytes(buf[pos + 8..pos + 16].try_into().unwrap_or([0; 8])) as usize
+            usize::try_from(u64::from_be_bytes(buf[pos + 8..pos + 16].try_into().unwrap_or([0; 8])))
+                .unwrap_or(usize::MAX)
         } else if size32 < 8 {
             break;
         } else {
@@ -1309,8 +1316,8 @@ pub async fn prepare_video(
                         break;
                     }
                     tail.extend_from_slice(&buf[..n]);
-                    if tail.len() > FFMPEG_DEBUG_STDERR_LIMIT_BYTES as usize {
-                        let overflow = tail.len() - FFMPEG_DEBUG_STDERR_LIMIT_BYTES as usize;
+                    if tail.len() > FFMPEG_DEBUG_STDERR_LIMIT_BYTES {
+                        let overflow = tail.len() - FFMPEG_DEBUG_STDERR_LIMIT_BYTES;
                         tail.drain(..overflow);
                     }
                 }

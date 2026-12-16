@@ -166,16 +166,16 @@ impl Person {
             .map_err(|e| e.to_string())?;
         let visible_total = if request.refresh_summary.is_some() {
             if search.is_empty() {
-                Some(total as usize)
+                Some(usize::try_from(total).unwrap_or(0))
             } else {
-                Some(
-                    conn.query_row(
+                let count = conn
+                    .query_row(
                         &format!("SELECT COUNT(*) FROM persons p WHERE {visible_person_condition}"),
                         [],
                         |row| row.get::<_, i64>(0),
                     )
-                    .map_err(|e| e.to_string())? as usize,
-                )
+                    .map_err(|e| e.to_string())?;
+                Some(usize::try_from(count).unwrap_or(0))
             }
         } else {
             None
@@ -239,7 +239,7 @@ impl Person {
         Ok(PersonPage {
             persons,
             has_more,
-            total: total as usize,
+            total: usize::try_from(total).unwrap_or(0),
             visible_total,
             selected_person_visible,
         })
@@ -406,12 +406,14 @@ impl Person {
         let face_w = transformed_bbox.width * scale_x;
         let face_h = transformed_bbox.height * scale_y;
 
-        let crop_x = (face_x - face_w * expansion).max(0.0) as u32;
-        let crop_y = (face_y - face_h * expansion).max(0.0) as u32;
-        let crop_w =
-            (face_w * (1.0 + 2.0 * expansion)).min((img_w.saturating_sub(crop_x)) as f32) as u32;
-        let crop_h =
-            (face_h * (1.0 + 2.0 * expansion)).min((img_h.saturating_sub(crop_y)) as f32) as u32;
+        let crop_x = t_utils::f32_to_u32((face_x - face_w * expansion).max(0.0));
+        let crop_y = t_utils::f32_to_u32((face_y - face_h * expansion).max(0.0));
+        let crop_w = t_utils::f32_to_u32(
+            (face_w * (1.0 + 2.0 * expansion)).min((img_w.saturating_sub(crop_x)) as f32),
+        );
+        let crop_h = t_utils::f32_to_u32(
+            (face_h * (1.0 + 2.0 * expansion)).min((img_h.saturating_sub(crop_y)) as f32),
+        );
 
         if crop_w > 0 && crop_h > 0 && crop_x < img_w && crop_y < img_h {
             // Use crop() for DynamicImage type consistency
@@ -775,7 +777,10 @@ impl Face {
             .query_row("SELECT COUNT(*) FROM faces", [], |row| row.get(0))
             .unwrap_or(0);
 
-        Ok((processed as usize, faces as usize))
+        Ok((
+            usize::try_from(processed).unwrap_or(0),
+            usize::try_from(faces).unwrap_or(0),
+        ))
     }
 
     /// Get full statistics for face indexing
@@ -816,10 +821,10 @@ impl Face {
         let unprocessed = total - processed;
 
         Ok((
-            total as usize,
-            processed as usize,
-            unprocessed as usize,
-            faces as usize,
+            usize::try_from(total).unwrap_or(0),
+            usize::try_from(processed).unwrap_or(0),
+            usize::try_from(unprocessed).unwrap_or(0),
+            usize::try_from(faces).unwrap_or(0),
         ))
     }
 }
