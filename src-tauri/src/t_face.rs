@@ -647,7 +647,7 @@ fn gpu_runtime_failed() -> bool {
 fn note_gpu_runtime_failure(reason: &str) {
     if !GPU_RUNTIME_FAILED.swap(true, Ordering::Relaxed) {
         eprintln!(
-            "[face-index] DirectML failed at inference time ({reason}); falling back to the CPU pool for the rest of this session"
+            "[face-index] GPU inference failed at runtime ({reason}); falling back to the CPU pool for the rest of this session"
         );
     }
 }
@@ -892,7 +892,8 @@ fn build_session_cuda(
         .with_execution_providers([
             ort::execution_providers::CUDAExecutionProvider::default()
                 .with_device_id(device_id)
-                .build(),
+                .build()
+                .error_on_failure(),
         ])
         .map_err(|e| e.to_string())?
         .commit_from_file(path)
@@ -927,12 +928,22 @@ pub(crate) fn probe_provider(
         return Err("provider registration failed".to_string());
     }
     let array = Array::<f32, _>::zeros((1, 3, 640usize, 640usize));
-    let input = Value::from_array(array).map_err(|e| e.to_string())?;
-    let start = Instant::now();
+    // Warm up once so CUDA context/cuDNN initialization is not counted in the
+    // measured latency (otherwise a working GPU loses to CPU on the first run).
+    let warmup = Value::from_array(array.clone()).map_err(|e| e.to_string())?;
     session
-        .run(inputs!["input.1" => input])
+        .run(inputs!["input.1" => warmup])
         .map_err(|e| format!("inference failed: {e}"))?;
-    Ok(start.elapsed().as_secs_f64() * 1000.0)
+    let mut best_ms = f64::INFINITY;
+    for _ in 0..3 {
+        let input = Value::from_array(array.clone()).map_err(|e| e.to_string())?;
+        let start = Instant::now();
+        session
+            .run(inputs!["input.1" => input])
+            .map_err(|e| format!("inference failed: {e}"))?;
+        best_ms = best_ms.min(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    Ok(best_ms)
 }
 
 /// Dummy-inference timing probe over DirectML device ids. DirectML is only
@@ -1136,17 +1147,17 @@ impl FaceEngine {
         }
     }
 
-    /// Load models with an optional DirectML EP (Windows). Registration
-    /// failure falls back to a plain CPU session so any machine keeps working.
-    /// `device_id` selects the DXGI adapter when `enable_gpu` is set (the
-    /// probe layer decides which id won).
-    pub fn load_models_from_dir_with_gpu(
+    /// Load models with an explicit execution provider. GPU providers are
+    /// strict: if the provider cannot be initialized the call fails so the
+    /// worker can fall back to CPU instead of silently running a CPU session.
+    pub fn load_models_from_dir_with_ep(
         &mut self,
         model_dir: &std::path::Path,
         intra_threads: usize,
-        enable_gpu: bool,
+        ep: crate::t_ep::EpKind,
         device_id: i32,
     ) -> Result<(), String> {
+        use crate::t_ep::EpKind;
         if self.detection_model.is_some() {
             return Ok(());
         }
@@ -1154,7 +1165,6 @@ impl FaceEngine {
         let detection_model_path = detect_model_path(model_dir);
         let embedding_model_path = model_dir.join(t_common::EMBEDDING_MODEL);
 
-        // Check if models exist
         if !detection_model_path.exists() {
             return Err(format!(
                 "Detection model not found at {detection_model_path:?}"
@@ -1166,21 +1176,40 @@ impl FaceEngine {
             ));
         }
 
-        // Load Detection Model (RetinaFace)
-        let (detection_model, _) =
-            build_session(&detection_model_path, intra_threads, enable_gpu, device_id)?;
-        self.detection_model = Some(detection_model);
+        let load_session = |path: &std::path::Path| -> Result<Session, String> {
+            match ep {
+                EpKind::Cpu => build_session(path, intra_threads, false, 0).map(|(session, _)| session),
+                EpKind::DirectMl => {
+                    let (session, registered) = build_session(path, intra_threads, true, device_id)?;
+                    if !registered {
+                        return Err("DirectML session init failed".to_string());
+                    }
+                    Ok(session)
+                }
+                EpKind::Cuda => build_session_cuda(path, intra_threads, device_id),
+            }
+        };
 
-        // Load Embedding Model (MobileFaceNet)
-        let (embedding_model, _) =
-            build_session(&embedding_model_path, intra_threads, enable_gpu, device_id)?;
-        self.embedding_model = Some(embedding_model);
-
-        // Registration success alone is not proof of GPU use (ORT may
-        // silently fall back to CPU); the dummy-inference probe in
-        // `probe_directml` decides at the indexing layer.
-
+        self.detection_model = Some(load_session(&detection_model_path)?);
+        self.embedding_model = Some(load_session(&embedding_model_path)?);
         Ok(())
+    }
+
+    /// Compatibility wrapper for callers that only distinguish CPU vs DirectML
+    /// (bench/eval keep using the CPU path).
+    pub fn load_models_from_dir_with_gpu(
+        &mut self,
+        model_dir: &std::path::Path,
+        intra_threads: usize,
+        enable_gpu: bool,
+        device_id: i32,
+    ) -> Result<(), String> {
+        let ep = if enable_gpu {
+            crate::t_ep::EpKind::DirectMl
+        } else {
+            crate::t_ep::EpKind::Cpu
+        };
+        self.load_models_from_dir_with_ep(model_dir, intra_threads, ep, device_id)
     }
 
     /// Detect faces implementation (from DynamicImage)
@@ -1728,6 +1757,7 @@ pub fn run_face_indexing(
     cluster_epsilon: Option<f32>,
     acceleration: Option<String>,
 ) -> Result<(), String> {
+    use crate::t_ep::EpKind;
     let cancel_token = cancel_token_struct.0.clone();
     let status_token = status_token_struct.0.clone();
     let progress_token = progress_token_struct.0.clone();
@@ -1848,41 +1878,108 @@ pub fn run_face_indexing(
 
         let mut pending_writes: Vec<PendingFaceWrite> = Vec::new();
 
-        // Probe GPU once per indexing run. Hardware-agnostic: any failure
-        // (no DX12 device, no device meaningfully faster than CPU, env
-        // opt-out) silently keeps the M2 CPU pool behavior. The probe also
-        // picks the winning DXGI adapter id, since device 0 is often the
-        // iGPU on hybrid-GPU laptops. A DirectML failure at inference time
-        // permanently disables the EP for this process (P2-3).
+        // Pick an execution provider once per indexing run. CUDA is preferred
+        // when the optional accelerator pack is active; otherwise fall back to
+        // the DirectML probe and finally the CPU pool. Every provider is probed
+        // in a child process first (a broken driver must not take the app down).
         let model_dir = app_handle
             .path()
             .resolve("models", tauri::path::BaseDirectory::Resource)
             .ok();
-        let gpu_probe = if accel_mode.allows_gpu() && !lap_face_gpu_disabled() && cfg!(windows) {
-            model_dir
-                .as_deref()
-                .map(|dir| probe_directml(dir, 3, !accel_mode.requires_gpu()))
-        } else {
-            None
-        };
-        let mut gpu_device = gpu_probe.as_ref().and_then(|probe| probe.device);
+        let mut chosen_ep = EpKind::Cpu;
+        let mut gpu_device: Option<i32> = None;
+        let mut probe_cpu_ms: Option<f64> = None;
+        let mut probe_gpu_ms: Option<f64> = None;
         let mut accel_note: Option<String> = None;
-        if accel_mode.requires_gpu() && gpu_device.is_none() {
-            accel_note = Some(
-                "GPU was requested but no usable DirectML device won the probe; using the CPU pool"
-                    .to_string(),
-            );
+        if accel_mode.allows_gpu() && !lap_face_gpu_disabled() && cfg!(windows) {
+            if let Some(dir) = model_dir.as_deref() {
+                let runtime = crate::t_ort::ensure();
+                let pack_runtime = matches!(&runtime, Ok(lib) if lib.from_pack);
+                if pack_runtime {
+                    let cpu_probe = crate::t_ep::probe_in_child(
+                        EpKind::Cpu,
+                        None,
+                        std::time::Duration::from_secs(60),
+                    );
+                    probe_cpu_ms = cpu_probe.latency_ms;
+                    for dev in [0i32, 1] {
+                        let p = crate::t_ep::probe_in_child(
+                            EpKind::Cuda,
+                            Some(dev),
+                            std::time::Duration::from_secs(45),
+                        );
+                        let acceptable = p.ok
+                            && (accel_mode.requires_gpu()
+                                || crate::t_ep::is_worthwhile(
+                                    p.latency_ms,
+                                    cpu_probe.latency_ms,
+                                ));
+                        if acceptable {
+                            chosen_ep = EpKind::Cuda;
+                            gpu_device = Some(dev);
+                            probe_gpu_ms = p.latency_ms;
+                            eprintln!(
+                                "[face-index] CUDA selected device {dev} (gpu {:?} ms vs cpu {:?} ms)",
+                                p.latency_ms, cpu_probe.latency_ms
+                            );
+                            break;
+                        }
+                        let reason = if let Some(reason) = p.reason {
+                            reason
+                        } else {
+                            match (p.latency_ms, cpu_probe.latency_ms) {
+                                (Some(g), Some(c)) => {
+                                    format!("no speedup over CPU ({g:.1} ms vs {c:.1} ms)")
+                                }
+                                _ => "probe failed".to_string(),
+                            }
+                        };
+                        eprintln!("[face-index] CUDA device {dev} rejected: {reason}");
+                    }
+                } else if crate::t_gpu_pack::bin_dir().is_some()
+                    && crate::t_gpu_pack::status().is_some()
+                {
+                    accel_note = Some(
+                        "CUDA 加速包已安装，但当前进程仍在使用内置 CPU 运行时；请重启应用后重新索引"
+                            .to_string(),
+                    );
+                }
+                if chosen_ep == EpKind::Cpu {
+                    let dm = probe_directml(dir, 3, !accel_mode.requires_gpu());
+                    if let Some(device) = dm.device {
+                        chosen_ep = EpKind::DirectMl;
+                        gpu_device = Some(device);
+                        probe_gpu_ms = dm.gpu_ms;
+                    }
+                    if probe_cpu_ms.is_none() {
+                        probe_cpu_ms = Some(dm.cpu_ms);
+                        if probe_gpu_ms.is_none() {
+                            probe_gpu_ms = dm.gpu_ms;
+                        }
+                    }
+                }
+            }
+        } else if accel_mode.requires_gpu() && lap_face_gpu_disabled() {
+            accel_note =
+                Some("GPU acceleration is disabled via LAP_FACE_GPU=0; using the CPU pool".to_string());
         }
         if gpu_runtime_failed() {
+            chosen_ep = EpKind::Cpu;
             gpu_device = None;
+            accel_note =
+                Some("GPU failed earlier in this session; using the CPU pool".to_string());
+        }
+        if accel_mode.requires_gpu() && chosen_ep == EpKind::Cpu && accel_note.is_none() {
             accel_note = Some(
-                "DirectML failed earlier in this session; using the CPU pool".to_string(),
+                "GPU was requested but no usable provider won the probe; using the CPU pool"
+                    .to_string(),
             );
         }
         if let Some(device) = gpu_device {
             eprintln!(
-                "[face-index] GPU mode: {} DirectML workers on device {device}",
-                face_gpu_worker_count()
+                "[face-index] GPU mode: {} {:?} workers on device {device}",
+                face_gpu_worker_count(),
+                chosen_ep
             );
         }
 
@@ -1894,16 +1991,16 @@ pub fn run_face_indexing(
         let intra_threads = face_worker_intra_threads(worker_count);
         record_accel_state(FaceAccelInfo {
             requested: accel_mode.as_str().to_string(),
-            effective: if gpu_device.is_some() {
-                "directml".to_string()
-            } else {
-                "cpu".to_string()
+            effective: match chosen_ep {
+                EpKind::Cuda => "cuda".to_string(),
+                EpKind::DirectMl => "directml".to_string(),
+                EpKind::Cpu => "cpu".to_string(),
             },
             device: gpu_device,
             workers: worker_count,
             intra_threads,
-            cpu_ms: gpu_probe.as_ref().map(|probe| probe.cpu_ms),
-            gpu_ms: gpu_probe.as_ref().and_then(|probe| probe.gpu_ms),
+            cpu_ms: probe_cpu_ms,
+            gpu_ms: probe_gpu_ms,
             note: accel_note.clone(),
         });
 
@@ -1941,7 +2038,8 @@ pub fn run_face_indexing(
                 };
                 let mut engine = FaceEngine::new();
                 let mut loaded = false;
-                let mut use_gpu = gpu_device.is_some();
+                let mut worker_ep = chosen_ep;
+                let mut worker_device = gpu_device.unwrap_or(0);
                 while let Some(task) = queue.pop() {
                     // Keep cancel response fast: skip remaining work promptly.
                     if *worker_cancel.lock().unwrap() {
@@ -1949,27 +2047,28 @@ pub fn run_face_indexing(
                     }
                     if !loaded {
                         let load_result = match worker_model_dir.as_deref() {
-                            Some(dir) => engine.load_models_from_dir_with_gpu(
+                            Some(dir) => engine.load_models_from_dir_with_ep(
                                 dir,
                                 intra_threads,
-                                use_gpu,
-                                gpu_device.unwrap_or(0),
+                                worker_ep,
+                                worker_device,
                             ),
                             None => Err("models resource directory unavailable".to_string()),
                         };
                         match load_result {
                             Ok(()) => loaded = true,
-                            Err(e) if use_gpu => {
+                            Err(e) if worker_ep != EpKind::Cpu => {
                                 // A GPU session that cannot even be created is
                                 // not fatal: drop to CPU and keep working.
                                 note_gpu_runtime_failure(&e);
-                                use_gpu = false;
+                                worker_ep = EpKind::Cpu;
+                                worker_device = 0;
                                 engine = FaceEngine::new();
                                 if let Some(dir) = worker_model_dir.as_deref() {
-                                    if let Err(cpu_err) = engine.load_models_from_dir_with_gpu(
+                                    if let Err(cpu_err) = engine.load_models_from_dir_with_ep(
                                         dir,
                                         intra_threads,
-                                        false,
+                                        EpKind::Cpu,
                                         0,
                                     ) {
                                         eprintln!(
@@ -2005,20 +2104,21 @@ pub fn run_face_indexing(
                     let mut process_result = process_once(&mut engine);
                     // A GPU inference error (OOM, driver reset) must not fail
                     // image after image: retry this one on CPU and stick to it.
-                    if use_gpu
+                    if worker_ep != EpKind::Cpu
                         && matches!(&process_result, Ok(Err(_)))
                     {
                         let reason = match &process_result {
                             Ok(Err(e)) => e.clone(),
-                            _ => "unknown DirectML error".to_string(),
+                            _ => "unknown GPU error".to_string(),
                         };
                         note_gpu_runtime_failure(&reason);
-                        use_gpu = false;
+                        worker_ep = EpKind::Cpu;
+                        worker_device = 0;
                         engine = FaceEngine::new();
                         loaded = false;
                         if let Some(dir) = worker_model_dir.as_deref()
                             && engine
-                                .load_models_from_dir_with_gpu(dir, intra_threads, false, 0)
+                                .load_models_from_dir_with_ep(dir, intra_threads, EpKind::Cpu, 0)
                                 .is_ok()
                         {
                             loaded = true;

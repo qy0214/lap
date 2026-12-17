@@ -18,6 +18,7 @@
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -112,7 +113,9 @@ pub fn probe_in_child(ep: EpKind, device: Option<i32>, timeout: Duration) -> EpP
     if let Some(device) = device {
         command.arg("--device").arg(device.to_string());
     }
-    command.stdin(std::process::Stdio::null());
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
 
     let started = std::time::Instant::now();
     let mut child = match command.spawn() {
@@ -133,21 +136,49 @@ pub fn probe_in_child(ep: EpKind, device: Option<i32>, timeout: Duration) -> EpP
         match child.try_wait() {
             Ok(Some(status)) => {
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                let ok = status.success();
+                // The child prints one JSON line with the measured inference time;
+                // process wall time includes startup and model loading and must
+                // not be compared against CPU latency.
+                let mut stdout = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                let parsed: Option<serde_json::Value> = stdout
+                    .lines()
+                    .rev()
+                    .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok());
+                let reported_ok = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("ok"))
+                    .and_then(serde_json::Value::as_bool);
+                let ok = status.success() && reported_ok.unwrap_or(true);
+                let latency_ms = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("latency_ms"))
+                    .and_then(serde_json::Value::as_f64)
+                    .or(Some(elapsed));
+                let reason = if ok {
+                    None
+                } else {
+                    parsed
+                        .as_ref()
+                        .and_then(|value| value.get("reason"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            Some(match status.code() {
+                                Some(code) => format!("probe exited with code {code:#x}"),
+                                None => "probe terminated abnormally".to_string(),
+                            })
+                        })
+                };
                 return EpProbe {
                     ep,
                     device,
                     adapter: None,
-                    latency_ms: Some(elapsed),
+                    latency_ms,
                     ok,
-                    reason: if ok {
-                        None
-                    } else {
-                        Some(match status.code() {
-                            Some(code) => format!("probe exited with code {code:#x}"),
-                            None => "probe terminated abnormally".to_string(),
-                        })
-                    },
+                    reason,
                 };
             }
             Ok(None) => {
@@ -194,7 +225,7 @@ pub fn plan_for(requested: &str) -> Vec<EpKind> {
 /// DirectML on this host registers, runs, and reports the same latency as the
 /// CPU because the work happens on the CPU. Requiring a real margin removes that
 /// false positive.
-fn is_worthwhile(gpu_ms: Option<f64>, cpu_ms: Option<f64>) -> bool {
+pub(crate) fn is_worthwhile(gpu_ms: Option<f64>, cpu_ms: Option<f64>) -> bool {
     match (gpu_ms, cpu_ms) {
         (Some(gpu), Some(cpu)) if cpu > 0.0 => gpu <= cpu * 0.8,
         _ => false,

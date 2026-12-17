@@ -184,11 +184,14 @@ pub fn plan() -> Result<PackPlan, String> {
         CUDNN_REDIST_BASES[0]
     };
 
-    // Runtime + cuBLAS (contains cublasLt) + cuDNN 9 for CUDA 12.
+    // Runtime + cuBLAS (contains cublasLt) + cuFFT + cuDNN 9 for CUDA 12.
+    // cuFFT is loaded dynamically by onnxruntime_providers_cuda.dll; without it
+    // the provider fails to load (the session then has no CUDA EP).
     let mut components = Vec::new();
     for (manifest, key, extra, base) in [
         (&cuda_manifest, "cuda_cudart", None, cuda_base),
         (&cuda_manifest, "libcublas", None, cuda_base),
+        (&cuda_manifest, "libcufft", None, cuda_base),
         (&cudnn_manifest, "cudnn", Some("cuda12"), cudnn_base),
     ] {
         let component = component_from(manifest, key, "windows-x86_64", extra)
@@ -517,10 +520,29 @@ pub fn install<F: FnMut(&str, u64, u64)>(mut progress: F) -> Result<InstalledPac
     Ok(installed)
 }
 
+/// DLLs the CUDA execution provider needs at runtime. A pack that predates
+/// cuFFT inclusion (or a partially extracted one) is treated as not installed so
+/// the UI offers the download again instead of silently falling back to CPU.
+const REQUIRED_PACK_DLLS: [&str; 9] = [
+    "onnxruntime.dll",
+    "onnxruntime_providers_cuda.dll",
+    "cudart64_12.dll",
+    "cublas64_12.dll",
+    "cublasLt64_12.dll",
+    "cufft64_11.dll",
+    "cudnn64_9.dll",
+    "cudnn_ops64_9.dll",
+    "cudnn_cnn64_9.dll",
+];
+
+fn pack_bin_ready(dir: &Path) -> bool {
+    dir.is_dir() && REQUIRED_PACK_DLLS.iter().all(|name| dir.join(name).is_file())
+}
+
 /// Directory holding the installed pack DLLs (CUDA, cuDNN, ONNX Runtime GPU).
 pub fn bin_dir() -> Option<PathBuf> {
     let dir = pack_dir()?.join("bin");
-    dir.is_dir().then_some(dir)
+    pack_bin_ready(&dir).then_some(dir)
 }
 
 /// Make the pack DLLs discoverable by the loader before any inference session is
@@ -573,7 +595,8 @@ pub fn ort_library_candidates(bundled: Option<&Path>) -> Vec<(bool, PathBuf)> {
 pub fn status() -> Option<InstalledPack> {
     let root = pack_dir()?;
     let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
-    serde_json::from_str(&text).ok()
+    let pack: InstalledPack = serde_json::from_str(&text).ok()?;
+    pack_bin_ready(&root.join("bin")).then_some(pack)
 }
 
 pub fn remove() -> Result<(), String> {

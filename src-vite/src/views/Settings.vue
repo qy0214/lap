@@ -1512,6 +1512,12 @@ const faceAccelSummary = computed(() => {
   const info = faceAccelInfo.value;
   if (!info) return '';
   const workers = info.workers ?? 0;
+  if (info.effective === 'cuda') {
+    return t('settings.face_recognition.accel_effective_cuda', {
+      device: info.device ?? 0,
+      workers,
+    });
+  }
   if (info.effective === 'directml') {
     return t('settings.face_recognition.accel_effective_gpu', {
       device: info.device ?? 0,

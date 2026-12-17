@@ -1902,6 +1902,7 @@
       "cuda_pack_failed": "CUDA 加速包安裝失敗",
       "accel_effective_cpu": "上次執行：CPU，{workers} 個工作執行緒",
       "accel_effective_gpu": "上次執行：DirectML 裝置 {device}，{workers} 個工作執行緒",
+      "accel_effective_cuda": "上次執行：CUDA 裝置 {device}，{workers} 個工作執行緒",
       "cluster_threshold_options": [
         "非常高（嚴格）",
         "高",
