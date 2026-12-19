@@ -330,7 +330,7 @@ impl Person {
 
         let orientation = orientation_opt.unwrap_or(1); // Default to Normal
 
-        // 3. Load Image (Original or Thumbnail)
+        // 3. Load Image (prefer the stored thumbnail, then the original)
         let full_path = std::path::Path::new(&folder_path).join(&file_name);
 
         // Helper to load and rotate original image
@@ -355,7 +355,11 @@ impl Person {
             Some((img, w, h))
         };
 
-        let (mut img, img_w, img_h) = match load_original().or_else(load_thumbnail) {
+        // Decoding the original full-resolution file for every person was the
+        // dominant cost of clustering post-processing (hundreds of ms per large
+        // JPEG). The stored thumbnail is already small and sufficient for a
+        // 200px person avatar; fall back to the original only when it is missing.
+        let (mut img, img_w, img_h) = match load_thumbnail().or_else(load_original) {
             Some(res) => res,
             None => return Ok(None),
         };
@@ -474,32 +478,73 @@ impl Person {
         Ok(())
     }
 
-    /// Update thumbnails for all persons (called after clustering)
+    /// Update thumbnails for all persons (called after clustering).
+    ///
+    /// Thumbnail generation is CPU-bound (decode + crop + resize + JPEG encode),
+    /// so run it on a small worker pool; SQLite writes are then applied in one
+    /// transaction on the main connection. This turns minutes of sequential work
+    /// on a large cluster result into a few seconds.
     pub fn update_all_thumbnails() -> Result<(), String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let conn = open_conn()?;
+        let persons: Vec<(i64, Option<i64>)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, cover_face_id FROM persons")
+                .map_err(|e| e.to_string())?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        if persons.is_empty() {
+            return Ok(());
+        }
 
-        // Get all person IDs and their cover_face_ids
-        let mut stmt = conn
-            .prepare("SELECT id, cover_face_id FROM persons")
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(2, 8)
+            .min(persons.len());
+        let next = AtomicUsize::new(0);
+        let results = std::sync::Mutex::new(Vec::<(i64, Vec<u8>)>::with_capacity(persons.len()));
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let Ok(worker_conn) = open_conn() else {
+                        return;
+                    };
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= persons.len() {
+                            break;
+                        }
+                        let (person_id, cover_face_id) = persons[index];
+                        if let Ok(Some(thumbnail)) =
+                            Self::generate_thumbnail(&worker_conn, person_id, cover_face_id)
+                            && let Ok(mut guard) = results.lock()
+                        {
+                            guard.push((person_id, thumbnail));
+                        }
+                    }
+                });
+            }
+        });
+
+        let updates = results
+            .into_inner()
+            .map_err(|_| "person thumbnail result lock poisoned".to_string())?;
+        conn.execute("BEGIN IMMEDIATE", [])
             .map_err(|e| e.to_string())?;
-
-        let persons: Vec<(i64, Option<i64>)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        // Generate and update thumbnail for each person
-        for (person_id, cover_face_id) in persons {
-            if let Ok(Some(thumbnail)) = Self::generate_thumbnail(&conn, person_id, cover_face_id) {
-                if let Err(error) = conn.execute(
-                    "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
-                    params![thumbnail, person_id],
-                ) {
-                    crate::t_log::lap_warn!("person thumbnail not stored for {person_id}: {error}");
-                }
+        for (person_id, thumbnail) in updates {
+            if let Err(error) = conn.execute(
+                "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
+                params![thumbnail, person_id],
+            ) {
+                crate::t_log::lap_warn!("person thumbnail not stored for {person_id}: {error}");
             }
         }
+        conn.execute("COMMIT", []).map_err(|e| e.to_string())?;
 
         Ok(())
     }
@@ -534,9 +579,8 @@ impl Person {
         Ok(result)
     }
 
-    /// Create a new person (usually from face clustering)
-    pub fn create(name: Option<&str>) -> Result<i64, String> {
-        let conn = open_conn()?;
+    /// Create a person inside an existing connection/transaction.
+    pub fn create_with_conn(conn: &Connection, name: Option<&str>) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -705,9 +749,12 @@ impl Face {
         Ok(())
     }
 
-    /// Assign a face to a person
-    pub fn assign_to_person(face_id: i64, person_id: i64) -> Result<usize, String> {
-        let conn = open_conn()?;
+    /// Assign a face inside an existing connection/transaction.
+    pub fn assign_to_person_with_conn(
+        conn: &Connection,
+        face_id: i64,
+        person_id: i64,
+    ) -> Result<usize, String> {
         let result = conn
             .execute(
                 "UPDATE faces SET person_id = ?1 WHERE id = ?2",

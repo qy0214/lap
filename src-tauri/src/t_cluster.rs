@@ -256,27 +256,47 @@ where
 
     let total_clusters = valid_clusters.len();
 
-    // 8. Assign faces to persons
-    let mut total_assigned = 0;
+    // 8. Assign faces to persons in one transaction. Previously every person
+    // and every face ran as its own autocommit statement (thousands of fsyncs
+    // on a large result); batching keeps this phase sub-second.
+    let total_assigned;
+    {
+        let conn = crate::t_sqlite::open_conn()?;
+        conn.execute("BEGIN IMMEDIATE", [])
+            .map_err(|e| e.to_string())?;
+        let mut assigned = 0usize;
+        for (cluster_idx, (_, cluster_face_indices)) in valid_clusters.into_iter().enumerate() {
+            if is_cancelled_fn() {
+                break;
+            }
 
-    for (cluster_idx, (_, cluster_face_indices)) in valid_clusters.into_iter().enumerate() {
-        if is_cancelled_fn() {
-            return Ok(total_assigned);
+            progress_fn(ClusterProgress {
+                phase: "assign".to_string(),
+                current: cluster_idx + 1,
+                total: total_clusters,
+            });
+
+            let person_name = format!("Person {}", cluster_idx + 1);
+            let person_id = match Person::create_with_conn(&conn, Some(&person_name)) {
+                Ok(id) => id,
+                Err(error) => {
+                    let _ = conn.execute("ROLLBACK", []);
+                    return Err(error);
+                }
+            };
+
+            for face_idx in cluster_face_indices {
+                if let Err(error) =
+                    Face::assign_to_person_with_conn(&conn, slim_faces[face_idx].0, person_id)
+                {
+                    let _ = conn.execute("ROLLBACK", []);
+                    return Err(error);
+                }
+                assigned += 1;
+            }
         }
-
-        progress_fn(ClusterProgress {
-            phase: "assign".to_string(),
-            current: cluster_idx + 1,
-            total: total_clusters,
-        });
-
-        let person_name = format!("Person {}", cluster_idx + 1);
-        let person_id = Person::create(Some(&person_name))?;
-
-        for face_idx in cluster_face_indices {
-            Face::assign_to_person(slim_faces[face_idx].0, person_id)?;
-            total_assigned += 1;
-        }
+        conn.execute("COMMIT", []).map_err(|e| e.to_string())?;
+        total_assigned = assigned;
     }
 
     drop(slim_faces);

@@ -112,8 +112,24 @@ fn pack_dir() -> Option<PathBuf> {
         .map(|dir| dir.join("ep").join("cuda"))
 }
 
+/// Shared HTTP agent for manifests and component downloads.
+///
+/// Explicit connect/read timeouts are required here: without them a server that
+/// accepts the TCP connection but stalls mid-body (seen with PyPI's CDN here)
+/// leaves the download stuck forever at 0%. With these timeouts the transfer is
+/// interrupted and `download_component` resumes from the `.part` file.
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(20))
+        .timeout_write(std::time::Duration::from_secs(20))
+        .user_agent(concat!("Lap/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
-    let response = ureq::get(url)
+    let response = http_agent()
+        .get(url)
         .call()
         .map_err(|e| format!("GET {url} failed: {e}"))?;
     let mut body = Vec::new();
@@ -282,6 +298,7 @@ pub fn download_component<F: FnMut(u64, u64)>(
     }
 
     const MAX_ATTEMPTS: usize = 4;
+    let agent = http_agent();
     for attempt in 1..=MAX_ATTEMPTS {
         let partial_len = std::fs::metadata(&partial).map_or(0, |m| m.len());
         let offset = resume_offset(partial_len, component.size);
@@ -289,7 +306,7 @@ pub fn download_component<F: FnMut(u64, u64)>(
             let _ = std::fs::remove_file(&partial);
         }
 
-        let mut request = ureq::get(&component.url);
+        let mut request = agent.get(&component.url);
         if offset > 0 {
             request = request.set("Range", &format!("bytes={offset}-"));
         }
