@@ -4185,20 +4185,24 @@ where
 }
 
 fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFileTask) {
-    crate::t_thumb_queue::enqueue(
-        &app_handle,
-        crate::t_thumb_queue::ThumbnailJob {
-            library_id: task.library_id,
-            album_id: task.album_id,
-            file_id: task.file_id,
-            file_path: task.file_path,
-            file_type: task.file_type,
-            invalidate: task.invalidate_thumbnail,
-            kind: crate::t_thumb_queue::ThumbnailJobKind::FolderSync {
-                orientation: task.orientation,
-            },
+    let job = crate::t_thumb_queue::ThumbnailJob {
+        library_id: task.library_id,
+        album_id: task.album_id,
+        file_id: task.file_id,
+        file_path: task.file_path,
+        file_type: task.file_type,
+        invalidate: task.invalidate_thumbnail,
+        kind: crate::t_thumb_queue::ThumbnailJobKind::FolderSync {
+            orientation: task.orientation,
         },
-    );
+    };
+    if let crate::t_thumb_queue::EnqueueResult::Full(job) =
+        crate::t_thumb_queue::enqueue(&app_handle, job)
+    {
+        if let Err(error) = crate::t_thumb_queue::persist_backlog(&[job]) {
+            eprintln!("Failed to persist thumbnail backfill job: {error}");
+        }
+    }
 }
 
 fn dimensions_excluded(file_type: i64, width: u32, height: u32, threshold: i64) -> bool {
@@ -5208,6 +5212,7 @@ pub async fn index_album_worker(
     let mut directory_counts = HashMap::<String, crate::t_sqlite::FolderScanCounts>::new();
     let mut completed_dirs = crate::t_sqlite::AlbumScanCheckpoint::load(album_id).unwrap_or_default();
     let mut pending_dirs: Vec<(PathBuf, Option<usize>)> = vec![(PathBuf::from(&album.path), None)];
+    let mut backlog_jobs: Vec<crate::t_thumb_queue::ThumbnailJob> = Vec::new();
     while let Some((directory, parent_index)) = pending_dirs.pop() {
         if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)) {
             println!("Indexing cancelled for album {album_id}");
@@ -5408,7 +5413,21 @@ pub async fn index_album_worker(
                         continue;
                     }
                     if let Some(task) = outcome.task {
-                        crate::t_thumb_queue::enqueue(app_handle, task);
+                        if let crate::t_thumb_queue::EnqueueResult::Full(job) =
+                            crate::t_thumb_queue::enqueue(app_handle, task)
+                        {
+                            backlog_jobs.push(job);
+                            if backlog_jobs.len() >= 512 {
+                                if let Err(error) =
+                                    crate::t_thumb_queue::persist_backlog(&backlog_jobs)
+                                {
+                                    eprintln!(
+                                        "Failed to persist thumbnail backfill queue: {error}"
+                                    );
+                                }
+                                backlog_jobs.clear();
+                            }
+                        }
                     }
                     with_progress_tracker(&tracker, |tracker| {
                         tracker.modify(|snapshot| {
@@ -5465,6 +5484,13 @@ pub async fn index_album_worker(
                 }
             }
         }
+    }
+
+    if !backlog_jobs.is_empty() {
+        if let Err(error) = crate::t_thumb_queue::persist_backlog(&backlog_jobs) {
+            eprintln!("Failed to persist thumbnail backfill queue: {error}");
+        }
+        backlog_jobs.clear();
     }
 
     with_progress_tracker(&tracker, ProgressTracker::emit_now);

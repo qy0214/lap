@@ -1375,6 +1375,116 @@ impl AlbumScanCheckpoint {
     }
 }
 
+/// One queued thumbnail backfill job. Kept in the catalog so overflow work
+/// survives app restarts instead of being dropped by the bounded in-memory queue.
+#[derive(Debug, Clone)]
+pub struct ThumbBackfillRow {
+    pub library_id: String,
+    pub file_id: i64,
+    pub album_id: i64,
+    pub kind: i64,
+    pub thumbnail_size: u32,
+    pub raw_mode: i64,
+    pub prefer_pair: bool,
+    pub auto_bright: bool,
+    pub orientation: i32,
+    pub invalidate: bool,
+}
+
+pub struct ThumbBackfill;
+
+impl ThumbBackfill {
+    pub fn insert_batch(rows: &[ThumbBackfillRow]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let conn = open_conn()?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO thumb_backfill_queue
+                     (library_id, file_id, album_id, kind, thumbnail_size, raw_mode,
+                      prefer_pair, auto_bright, orientation, invalidate, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now().timestamp_millis();
+            for row in rows {
+                stmt.execute(params![
+                    row.library_id,
+                    row.file_id,
+                    row.album_id,
+                    row.kind,
+                    row.thumbnail_size,
+                    row.raw_mode,
+                    row.prefer_pair,
+                    row.auto_bright,
+                    row.orientation,
+                    row.invalidate,
+                    now,
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn take_batch(library_id: &str, limit: usize) -> Result<Vec<ThumbBackfillRow>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = open_conn()?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT file_id, album_id, kind, thumbnail_size, raw_mode,
+                            prefer_pair, auto_bright, orientation, invalidate
+                     FROM thumb_backfill_queue
+                     WHERE library_id = ?1
+                     ORDER BY created_at ASC, file_id ASC
+                     LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map(params![library_id, limit as i64], |row| {
+                    Ok(ThumbBackfillRow {
+                        library_id: library_id.to_string(),
+                        file_id: row.get(0)?,
+                        album_id: row.get(1)?,
+                        kind: row.get(2)?,
+                        thumbnail_size: row.get::<_, i64>(3)?.max(0) as u32,
+                        raw_mode: row.get(4)?,
+                        prefer_pair: row.get::<_, i64>(5)? != 0,
+                        auto_bright: row.get::<_, i64>(6)? != 0,
+                        orientation: row.get(7)?,
+                        invalidate: row.get::<_, i64>(8)? != 0,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            let mut rows = Vec::new();
+            for row in mapped {
+                rows.push(row.map_err(|e| e.to_string())?);
+            }
+            rows
+        };
+        if !rows.is_empty() {
+            let mut delete = tx
+                .prepare("DELETE FROM thumb_backfill_queue WHERE library_id = ?1 AND file_id = ?2")
+                .map_err(|e| e.to_string())?;
+            for row in &rows {
+                delete
+                    .execute(params![library_id, row.file_id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+}
+
 pub(crate) type FileGps = (Option<f64>, Option<f64>, Option<f64>);
 
 /// Define the album file struct
@@ -6918,7 +7028,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 33);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 34);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));
@@ -7011,6 +7121,34 @@ mod directory_scan_tests {
 
         AlbumScanCheckpoint::clear(id).unwrap();
         assert!(AlbumScanCheckpoint::load(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn thumb_backfill_roundtrips_batches_per_library() {
+        let _fixture = Catalog::new();
+        let row = |library_id: &str, file_id: i64| ThumbBackfillRow {
+            library_id: library_id.to_string(),
+            file_id,
+            album_id: 1,
+            kind: 0,
+            thumbnail_size: 512,
+            raw_mode: 0,
+            prefer_pair: false,
+            auto_bright: false,
+            orientation: 1,
+            invalidate: false,
+        };
+        ThumbBackfill::insert_batch(&[
+            row("default", 11),
+            row("default", 12),
+            row("other", 13),
+        ])
+        .unwrap();
+        assert_eq!(ThumbBackfill::take_batch("default", 1).unwrap().len(), 1);
+        let remaining = ThumbBackfill::take_batch("default", 10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(ThumbBackfill::take_batch("default", 10).unwrap().is_empty());
+        assert_eq!(ThumbBackfill::take_batch("other", 10).unwrap().len(), 1);
     }
 
     #[test]

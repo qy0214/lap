@@ -2164,49 +2164,152 @@ pub fn run_face_indexing(
         // the input side.
         let producer_queue = Arc::clone(&queue);
         let producer_cancel = cancel_token.clone();
+        let producer_app = app_handle.clone();
+        let producer_library_id = crate::t_config::current_library_id().unwrap_or_default();
         let producer = std::thread::spawn(move || {
             // Closes the queue even if this thread panics, so workers (and thus
             // the consumer) never wait forever for more tasks.
             let _guard = ProducerGuard {
                 queue: Arc::clone(&producer_queue),
             };
+            const PREWARM_CHUNK: usize = 128;
+            const PREWARM_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
             let mut cancelled_by_producer = false;
-            for (file_id, file_path, width, height) in files {
+            let mut index = 0usize;
+            'chunks: while index < files.len() {
                 if *producer_cancel.lock().unwrap() {
                     cancelled_by_producer = true;
                     break;
                 }
-
-            // Prefer the stored thumbnail; workers should not wait on disk IO.
-            let thumb = t_sqlite::AThumb::fetch(file_id);
-            // Reading the online-only original would download it; retry once it is local.
-            if !matches!(&thumb, Ok(Some(t)) if t.thumb_data.is_some())
-                && crate::t_utils::is_cloud_only_path(&file_path)
-            {
-                continue;
-            }
-
-            let source = match thumb {
-                Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
-                    FaceImageSource::Bytes(thumb.thumb_data.unwrap())
-                }
-                _ => {
-                    if !crate::t_utils::content_readable(&file_path) {
+                let end = (index + PREWARM_CHUNK).min(files.len());
+                let mut missing: Vec<usize> = Vec::new();
+                for (i, (file_id, file_path, width, height)) in
+                    files.iter().enumerate().take(end).skip(index)
+                {
+                    if *producer_cancel.lock().unwrap() {
+                        cancelled_by_producer = true;
+                        break;
+                    }
+                    let thumb = t_sqlite::AThumb::fetch(*file_id);
+                    if let Ok(Some(thumb)) = &thumb {
+                        if let Some(bytes) = &thumb.thumb_data {
+                            if !producer_queue.push(FaceTask {
+                                file_id: *file_id,
+                                original_width: *width,
+                                original_height: *height,
+                                source: FaceImageSource::Bytes(bytes.clone()),
+                            }) {
+                                eprintln!("Face task queue closed; stopping production");
+                                break 'chunks;
+                            }
+                            continue;
+                        }
+                        // A cached failure (error_code 1) cannot be regenerated;
+                        // decode the original instead of waiting.
+                        if thumb.error_code == 1 {
+                            if crate::t_utils::content_readable(file_path)
+                                && !producer_queue.push(FaceTask {
+                                    file_id: *file_id,
+                                    original_width: *width,
+                                    original_height: *height,
+                                    source: FaceImageSource::Path(file_path.clone()),
+                                })
+                            {
+                                eprintln!("Face task queue closed; stopping production");
+                                break 'chunks;
+                            }
+                            continue;
+                        }
+                    }
+                    // Reading the online-only original would download it; retry once it is local.
+                    if crate::t_utils::is_cloud_only_path(file_path) {
                         continue;
                     }
-                    FaceImageSource::Path(file_path.clone())
+                    // Generate missing previews in parallel on the thumbnail
+                    // pool instead of making two face workers decode originals.
+                    let thumbnail_size = match &thumb {
+                        Ok(Some(thumb)) => thumb
+                            .thumb_size
+                            .and_then(|size| u32::try_from(size).ok())
+                            .filter(|size| (64..=4096).contains(size))
+                            .unwrap_or(512),
+                        _ => 512,
+                    };
+                    crate::t_thumb_queue::enqueue_priority(
+                        &producer_app,
+                        crate::t_thumb_queue::ThumbnailJob {
+                            library_id: producer_library_id.clone(),
+                            album_id: 0,
+                            file_id: *file_id,
+                            file_path: file_path.clone(),
+                            file_type: 0,
+                            invalidate: false,
+                            kind: crate::t_thumb_queue::ThumbnailJobKind::FacePrewarm {
+                                thumbnail_size,
+                            },
+                        },
+                    );
+                    missing.push(i);
                 }
-            };
-
-            if !producer_queue.push(FaceTask {
-                file_id,
-                original_width: width,
-                original_height: height,
-                source,
-            }) {
-                eprintln!("Face task queue closed; stopping production");
-                break;
-            }
+                if cancelled_by_producer {
+                    break;
+                }
+                for i in missing {
+                    if *producer_cancel.lock().unwrap() {
+                        cancelled_by_producer = true;
+                        break;
+                    }
+                    let (file_id, file_path, width, height) = &files[i];
+                    let wait_start = Instant::now();
+                    let mut bytes: Option<Vec<u8>> = None;
+                    loop {
+                        if *producer_cancel.lock().unwrap() {
+                            cancelled_by_producer = true;
+                            break;
+                        }
+                        match t_sqlite::AThumb::fetch(*file_id) {
+                            Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
+                                bytes = thumb.thumb_data;
+                                break;
+                            }
+                            Ok(Some(thumb)) if thumb.error_code == 1 => break,
+                            _ => {}
+                        }
+                        if crate::t_thumb_queue::prewarm_failed(*file_id) {
+                            break;
+                        }
+                        if wait_start.elapsed() >= PREWARM_WAIT {
+                            eprintln!(
+                                "Face thumbnail prewarm timed out for {file_path}; decoding original"
+                            );
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    if cancelled_by_producer {
+                        break;
+                    }
+                    let source = match bytes {
+                        Some(bytes) => Some(FaceImageSource::Bytes(bytes)),
+                        None if crate::t_utils::content_readable(file_path) => {
+                            Some(FaceImageSource::Path(file_path.clone()))
+                        }
+                        None => None,
+                    };
+                    let Some(source) = source else {
+                        continue;
+                    };
+                    if !producer_queue.push(FaceTask {
+                        file_id: *file_id,
+                        original_width: *width,
+                        original_height: *height,
+                        source,
+                    }) {
+                        eprintln!("Face task queue closed; stopping production");
+                        break 'chunks;
+                    }
+                }
+                index = end;
             }
             cancelled_by_producer
         });
