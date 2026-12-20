@@ -6230,7 +6230,7 @@ const topProgressPercent = computed(() => {
   if (phase === 'preparing_search') {
     return 91 + Math.round(ratio(searchReady, searchTotal) * 8);
   }
-  return Math.max(1, Math.round(ratio(discovered, total) * 45));
+  return Math.min(99, Math.max(1, Math.round(ratio(discovered, total) * 100)));
 });
 
 const showTopProgressBar = computed(() =>

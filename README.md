@@ -1,11 +1,11 @@
-> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.6**。改动可能不稳定，仅供试验测试。
+> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.7**。改动可能不稳定，仅供试验测试。
 
 ## 🪟 只提供 Windows 版本
 
 本分支只做 Windows x64，且只出两种形态，其它平台不构建、不适配（需要 macOS / Linux 请用上游 [julyx10/lap](https://github.com/julyx10/lap)）：
 
-- **安装包**：`LAP Performance Experiment_0.0.6_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；默认按“所有用户”（per-machine）安装，需要管理员权限（会触发 UAC），无管理员权限请使用绿色包；
-- **免安装绿色包**：`LAP-Performance-Experiment-0.0.6-win-x64-portable.zip` — 解压即用，无需管理员权限；库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
+- **安装包**：`LAP Performance Experiment_0.0.7_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；默认按“所有用户”（per-machine）安装，需要管理员权限（会触发 UAC），无管理员权限请使用绿色包；
+- **免安装绿色包**：`LAP-Performance-Experiment-0.0.7-win-x64-portable.zip` — 解压即用，无需管理员权限；库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
 
 要求：Windows 10/11 x64 + WebView2 运行时（Win11 自带；老 Win10 装一次 Evergreen 运行时）。
 
@@ -16,7 +16,7 @@
 >
 > 默认选实验版，因此不会再莫名其妙提示"上游有新版本"；需要回到官方版时切到上游通道即可。
 
-## 🧭 版本迭代说明（v0.0.1–v0.0.6）
+## 🧭 版本迭代说明（v0.0.1–v0.0.7）
 
 | 版本 | 定位 | 功能实现 | 性能优化（实测） |
 | --- | --- | --- | --- |
@@ -26,8 +26,9 @@
 | **v0.0.4** | 大库性能、存储与稳定性 | 缩略图像素迁入 32 分片 SQLite 存储并支持旧碎片自动迁移；缓存位置/目录库位置迁移 UI（进度、取消、恢复默认）；失效记录清理、清缓存不碰目录库；运行日志 `lap.log` / 崩溃日志与诊断；同步上游（IPTC 位置字段与 Edit Location、dedup 忽略 JPEG 元数据、视图焦点与滚动记忆、多语言对齐等）；CSP/路径安全加固与原图 Quick View 修复 | 缩略图像素迁出目录库并启动迁移/VACUUM；CLIP 嵌入与 XMP 导入移出写入热路径、入库 12.6 → 28.5 张/秒（2.26x）；406k 行深翻页 `OFFSET 300000` 3274 → 15.4 ms；FTS5 trigram 搜索索引与排序复合索引；图像搜索请求批处理、聚类改用 HNSW kNN；10k 旧碎片迁移实测约 1.03 ms/文件 |
 | **v0.0.5** | CUDA 真机可用修复 | 人脸索引正式接入 CUDA 执行器（子进程探测、严格 provider 校验、运行失败本进程回落 CPU）；CUDA 加速包补齐 cuFFT 依赖并校验必需 DLL，旧不完整包会识别为未安装并可重新下载；设置页显示上次运行 CUDA 设备与线程数 | 同一检测输入下 CUDA 探测 10.38 ms vs CPU 76.48 ms（debug 实测，约 7.4x）；避免 CUDA provider 缺失时静默回退 CPU |
 | **v0.0.6** | 下载稳定性与聚类后处理 | CUDA 加速包下载器增加连接/读写超时与断点续传重试，修复下载 `onnxruntime-gpu` 时 TCP 连接挂起、进度一直停在 0% 的问题；人物聚类后处理改为优先使用已存缩略图并多线程生成人物头像，人物与人脸分配合并为单事务写库 | 避免单个组件下载卡死；不再逐人解码原图（此前 412 人缩略图阶段数分钟未完成），人物/人脸写库由 N 次事务降为 1 次 |
+| **v0.0.7** | 大库扫描续扫与解耦 | 整库扫描按目录保存断点（新增 `album_scan_checkpoints`），中断后重扫跳过未变化的已完成目录；单个目录/目录项读取失败只计失败并继续，出现遍历错误时跳过失效记录清理；扫描完成不再等待全部缩略图与嵌入，改为有界后台缩略图队列（按图库+文件去重，前台扫描与启动目录同步共用），缩略图完成后再投递嵌入队列 | 中断扫描不再从相册根目录重走；目录入库完成即可标记扫描完成，避免十几万张缩略图阻塞整次扫描；本次为代码级修复与单测验证，尚未在真实大库重新计时 |
 
-> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.5 的逐条更新说明可在对应 Release 页面查看。
+> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.6 的逐条更新说明可在对应 Release 页面查看。
 
 详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
 

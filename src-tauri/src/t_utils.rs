@@ -6,7 +6,7 @@
  */
 use crate::t_common;
 use crate::metadata::apple_sidecar;
-use crate::t_sqlite::{AFile, AFolder, AThumb, Album, FolderScanState, FolderSubfolderState};
+use crate::t_sqlite::{AFile, AFolder, Album, FolderScanState, FolderSubfolderState};
 use crate::t_raw_display::RawDisplayOptions;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use once_cell::sync::Lazy;
@@ -23,9 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, Manager, State};
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
+use tauri::{Emitter, Manager};
 use walkdir::WalkDir; // https://docs.rs/walkdir/2.5.0/walkdir/
 
 #[cfg(target_os = "windows")]
@@ -2869,7 +2867,7 @@ struct FolderSyncOutcome {
     tasks: Vec<SyncedFileTask>,
 }
 
-const FOLDER_SYNC_THUMBNAIL_SIZE: u32 = 512;
+pub(crate) const FOLDER_SYNC_THUMBNAIL_SIZE: u32 = 512;
 
 fn is_path_not_found(err: &str) -> bool {
     err.contains("No such file or directory")
@@ -2962,7 +2960,7 @@ impl Drop for AlbumRemovalGuard {
     }
 }
 
-fn album_removal_pending(album_id: i64) -> bool {
+pub(crate) fn album_removal_pending(album_id: i64) -> bool {
     REMOVING_ALBUMS.lock().unwrap().contains_key(&album_id)
 }
 
@@ -4162,12 +4160,14 @@ mod folder_refresh_tests {
     }
 }
 
+#[cfg(test)]
 enum LibraryWork<T> {
     Busy,
     Ready(T),
 }
 
 // Only lock contention retries. Errors and stale-library tasks finish normally.
+#[cfg(test)]
 async fn retry_busy_library_work<T, F, Fut>(mut attempt: F) -> Result<T, String>
 where
     F: FnMut() -> Fut,
@@ -4184,131 +4184,21 @@ where
     }
 }
 
-/// Caps how many synced files are processed at once.
-///
-/// `schedule_synced_file_processing` used to spawn one unbounded task per file.
-/// tokio's blocking pool then grew towards its 512-thread ceiling (a live scan
-/// was sampled with 584 threads and an 845MB working set), each thread holding
-/// its own SQLite connection and a 128KB header buffer — enough to exhaust
-/// memory/handles on a large library. The permit is taken before the blocking
-/// work starts, so the queue depth is bounded instead of the thread count.
-static SYNC_TASK_PERMITS: Lazy<Arc<Semaphore>> = Lazy::new(|| {
-    let cores = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZero::get);
-    let permits = (cores.saturating_mul(7) / 10).max(2);
-    Arc::new(Semaphore::new(permits))
-});
-
 fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFileTask) {
-    tauri::async_runtime::spawn(async move {
-        // Wait for a slot before touching the filesystem or the catalog. Without
-        // this the work still ran "in parallel", just with hundreds of threads.
-        let permit_wait_start = Instant::now();
-        let permit = SYNC_TASK_PERMITS.clone().acquire_owned().await;
-        let _permit = match permit {
-            Ok(permit) => permit,
-            Err(_) => return,
-        };
-        let thumb_result = retry_busy_library_work(|| {
-            let task = task.clone();
-            async move {
-                tauri::async_runtime::spawn_blocking(move || {
-                    // Hold the album lock only for the *decision*, then release it
-                    // before the expensive decode. Holding it across the ~15ms
-                    // thumbnail build serialised every file of the album, which
-                    // is why re-adding a large library crawled. The existing code
-                    // already re-checks album removal after the build, so the
-                    // result is never used for an album that is going away.
-                    let lock_start = Instant::now();
-                    {
-                        let album_sync_lock = album_sync_lock(task.album_id);
-                        let _album_sync_guard =
-                            album_sync_lock.lock().map_err(|e| e.to_string())?;
-                        let _library_guard =
-                            match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
-                                Ok(guard) => guard,
-                                Err(std::sync::TryLockError::WouldBlock) => {
-                                    return Ok(LibraryWork::Busy);
-                                }
-                                Err(error) => return Err(error.to_string()),
-                            };
-                        if crate::t_config::current_library_id().as_deref()
-                            != Ok(task.library_id.as_str())
-                            || album_removal_pending(task.album_id)
-                            || Album::get_album_by_id(task.album_id).is_err()
-                            || !AFile::is_album_visible(task.file_id)?
-                        {
-                            return Ok(LibraryWork::Ready(None));
-                        }
-                    }
-                    crate::t_scan_timing::add_lock_us(
-                        u64::try_from(lock_start.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    );
-                    let thumb_start = Instant::now();
-                    let thumb_result = AThumb::get_or_create_thumb(
-                        task.file_id, &task.file_path, task.file_type, task.orientation,
-                        FOLDER_SYNC_THUMBNAIL_SIZE, RawDisplayOptions::rendered_bright(),
-                        false, None, None, false,
-                    );
-                    crate::t_scan_timing::add_thumb_us(
-                        u64::try_from(thumb_start.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    );
-                    thumb_result.map(LibraryWork::Ready)
-                }).await.map_err(|e| e.to_string())?
-            }
-        }).await;
-        if !matches!(thumb_result, Ok(Some(_))) || album_removal_pending(task.album_id) {
-            return;
-        }
-        let _ = app_handle.emit("thumbnail_ready", serde_json::json!({
-            "library_id": task.library_id, "album_id": task.album_id,
-            "file_ids": [task.file_id], "invalidate": task.invalidate_thumbnail,
-        }));
-        crate::t_scan_timing::record_task_done(permit_wait_start);
-        if !matches!(task.file_type, 1 | 3) { return; }
-
-        let result = retry_busy_library_work(|| {
-            let task = task.clone();
-            let app_handle = app_handle.clone();
-            async move {
-                tauri::async_runtime::spawn_blocking(move || {
-                    // Same split as the thumbnail path: decide under the album
-                    // lock, then release it before model loading / inference,
-                    // which can take seconds on the first file.
-                    {
-                        let album_sync_lock = album_sync_lock(task.album_id);
-                        let _album_sync_guard =
-                            album_sync_lock.lock().map_err(|e| e.to_string())?;
-                        let _library_guard =
-                            match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
-                                Ok(guard) => guard,
-                                Err(std::sync::TryLockError::WouldBlock) => {
-                                    return Ok(LibraryWork::Busy);
-                                }
-                                Err(error) => return Err(error.to_string()),
-                            };
-                        if crate::t_config::current_library_id().as_deref()
-                            != Ok(task.library_id.as_str())
-                            || album_removal_pending(task.album_id)
-                            || Album::get_album_by_id(task.album_id).is_err()
-                            || !AFile::is_album_visible(task.file_id)?
-                        {
-                            return Ok(LibraryWork::Ready(()));
-                        }
-                    }
-                    // CLIP embedding is ~0.39 CPU-seconds per photo (25x the
-                    // thumbnail build), so it no longer runs inside the scan task:
-                    // the library becomes visible right away and the search index
-                    // catches up through the background queue.
-                    crate::t_embed_queue::enqueue(&app_handle, &task.library_id, task.file_id);
-                    Ok(LibraryWork::Ready(()))
-                }).await.map_err(|e| e.to_string())?
-            }
-        }).await;
-        if let Err(error) = result {
-            eprintln!("Failed to generate embedding for {}: {}", task.file_path, error);
-        }
-    });
+    crate::t_thumb_queue::enqueue(
+        &app_handle,
+        crate::t_thumb_queue::ThumbnailJob {
+            library_id: task.library_id,
+            album_id: task.album_id,
+            file_id: task.file_id,
+            file_path: task.file_path,
+            file_type: task.file_type,
+            invalidate: task.invalidate_thumbnail,
+            kind: crate::t_thumb_queue::ThumbnailJobKind::FolderSync {
+                orientation: task.orientation,
+            },
+        },
+    );
 }
 
 fn dimensions_excluded(file_type: i64, width: u32, height: u32, threshold: i64) -> bool {
@@ -4837,14 +4727,6 @@ struct FinishedPayload {
     metadata_failed: u64,
 }
 
-#[derive(serde::Serialize, Clone)]
-struct ThumbnailReadyPayload {
-    library_id: String,
-    album_id: i64,
-    file_ids: Vec<i64>,
-    invalidate: bool,
-}
-
 pub fn file_accessible(path: &str) -> bool {
     // Opening a cloud-only file downloads it; its metadata is enough here.
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && (is_cloud_only(&m) || std::fs::File::open(path).is_ok()))
@@ -4948,47 +4830,10 @@ pub(crate) fn clear_active_index_markers_on_exit() {
     }
 }
 
-#[derive(Clone)]
-struct ThumbnailTask {
-    library_id: String,
-    file_id: i64,
-    file_path: String,
-    file_type: i64,
-    thumbnail_size: u32,
-    prefer_embedded_raw_thumbnail: RawDisplayOptions,
-    file_size: u64,
-    is_heavy: bool,
-    processed_already_ready: bool,
-    force_regenerate: bool,
-}
-
 struct FileIndexOutcome {
     excluded: bool,
-    task: Option<ThumbnailTask>,
-    processed_immediately: bool,
+    task: Option<crate::t_thumb_queue::ThumbnailJob>,
     search_ready_immediately: bool,
-}
-
-#[derive(Clone)]
-struct ProcessingBudget {
-    normal_thumb: Arc<Semaphore>,
-    heavy_thumb: Arc<Semaphore>,
-    embedding: Arc<Semaphore>,
-}
-
-impl ProcessingBudget {
-    fn new() -> Self {
-        let logical_cores = std::thread::available_parallelism()
-            .map_or(4, std::num::NonZero::get);
-        let total_budget = (logical_cores.saturating_mul(7) / 10).max(1);
-        let heavy_budget = if logical_cores <= 8 { 1 } else { 2 }.min(total_budget);
-        let normal_budget = total_budget.saturating_sub(heavy_budget).max(1);
-        Self {
-            normal_thumb: Arc::new(Semaphore::new(normal_budget)),
-            heavy_thumb: Arc::new(Semaphore::new(heavy_budget)),
-            embedding: Arc::new(Semaphore::new(1)),
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -5009,12 +4854,10 @@ struct ProgressSnapshot {
 
 impl ProgressSnapshot {
     fn phase(&self) -> &'static str {
+        // Previews and embeddings drain in the background, so a scan completes
+        // once the catalog walk has seen every file.
         if self.discovered < self.total {
             "discovering"
-        } else if self.processed < self.total {
-            "preparing_previews"
-        } else if self.search_ready < self.search_total {
-            "preparing_search"
         } else {
             "complete"
         }
@@ -5124,39 +4967,6 @@ where
     update(&mut guard)
 }
 
-fn should_use_heavy_lane(
-    file_type: i64,
-    file_path: &str,
-    file_size: u64,
-    width: u32,
-    height: u32,
-) -> bool {
-    if file_type == 2 || file_type == 3 {
-        return true;
-    }
-
-    if crate::t_image::is_ffmpeg_backed_image_path(file_path) {
-        return true;
-    }
-
-    if let Some(ext) = Path::new(file_path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-    {
-        return matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "heic" | "heif" | "tif" | "tiff" | "jxl"
-        );
-    }
-
-    if file_size >= 50 * 1024 * 1024 {
-        return true;
-    }
-
-    let pixel_count = (width as u64).saturating_mul(height as u64);
-    pixel_count >= 40_000_000 || width >= 8000 || height >= 8000
-}
-
 /// Folder id per (album, parent path) seen during a scan.
 ///
 /// `index_single_file` runs once per file, and every call used to hit the catalog
@@ -5230,7 +5040,7 @@ fn index_single_file(
                 if let Ok((file, _)) = added {
                     if dimensions_excluded(ftype, file.width.unwrap_or(0), file.height.unwrap_or(0), small_image_filter) {
                         return Some(FileIndexOutcome { excluded: true, task: None,
-                            processed_immediately: false, search_ready_immediately: false });
+                            search_ready_immediately: false });
                     }
                     if let Some(file_id) = file.id {
                         let has_thumbnail = file.has_thumbnail.unwrap_or(false);
@@ -5239,44 +5049,36 @@ fn index_single_file(
                         ).unwrap_or(true);
                         let thumbnail_ready = has_thumbnail && !needs_thumbnail_regeneration;
                         let has_embedding = file.has_embedding.unwrap_or(false);
-                        let processed_immediately = thumbnail_ready;
                         let search_ready_immediately = match ftype {
                             1 | 3 => thumbnail_ready && has_embedding,
                             _ => false,
                         };
                         let fully_indexed = match ftype {
                             1 | 3 => search_ready_immediately,
-                            2 => processed_immediately,
+                            2 => thumbnail_ready,
                             _ => false,
                         };
 
                         let task = if fully_indexed || file.cloud_only {
                             None
                         } else {
-                            Some(ThumbnailTask {
+                            Some(crate::t_thumb_queue::ThumbnailJob {
                                 library_id: crate::t_config::current_library_id().unwrap_or_default(),
+                                album_id,
                                 file_id,
                                 file_path: path_str.to_string(),
                                 file_type: ftype,
-                                thumbnail_size,
-                                prefer_embedded_raw_thumbnail,
-                                file_size: file.size.max(0) as u64,
-                                is_heavy: should_use_heavy_lane(
-                                    ftype,
-                                    path_str,
-                                    file.size.max(0) as u64,
-                                    file.width.unwrap_or(0),
-                                    file.height.unwrap_or(0),
-                                ),
-                                processed_already_ready: thumbnail_ready,
-                                force_regenerate: needs_thumbnail_regeneration,
+                                invalidate: needs_thumbnail_regeneration,
+                                kind: crate::t_thumb_queue::ThumbnailJobKind::ScanRefresh {
+                                    thumbnail_size,
+                                    options: prefer_embedded_raw_thumbnail,
+                                },
                             })
                         };
 
                         return Some(FileIndexOutcome {
                             excluded: false,
                             task,
-                            processed_immediately,
                             search_ready_immediately,
                         });
                     } else {
@@ -5297,117 +5099,6 @@ fn index_single_file(
             eprintln!("Panic while indexing file, skipping: {path_str}");
             None
         }
-    }
-}
-
-async fn process_thumbnail_task(
-    app_handle: tauri::AppHandle,
-    task: ThumbnailTask,
-    budget: ProcessingBudget,
-    tracker: Arc<Mutex<ProgressTracker>>,
-) -> Result<bool, String> {
-    let thumb_semaphore = if task.is_heavy {
-        budget.heavy_thumb.clone()
-    } else {
-        budget.normal_thumb.clone()
-    };
-
-    let _thumb_permit = thumb_semaphore
-        .acquire()
-        .await
-        .map_err(|e| format!("Failed to acquire thumbnail permit: {e}"))?;
-
-    let _global_thumb_permit = crate::t_sqlite::thumb_background_generation_permits().acquire_owned().await
-        .map_err(|e| e.to_string())?;
-    let task_for_thumb = task.clone();
-    let thumb_ok = tauri::async_runtime::spawn_blocking(move || {
-        let generated = crate::t_cmds::with_current_library(&task_for_thumb.library_id, || {
-            crate::t_sqlite::AThumb::refresh_file_and_thumbnail(task_for_thumb.file_id,
-                task_for_thumb.thumbnail_size, task_for_thumb.prefer_embedded_raw_thumbnail, false)
-        });
-        match generated {
-            Ok((refresh, None)) => !refresh.skipped,
-            Ok((_, Some(error))) | Err(error) => {
-                eprintln!("Failed to generate thumb for {}: {error}", task_for_thumb.file_path);
-                false
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("Thumbnail task failed: {e}"))?;
-
-    drop(_global_thumb_permit);
-    drop(_thumb_permit);
-    if !thumb_ok {
-        // The file record was created successfully. A preview failure must not
-        // be counted as a scan failure, otherwise it overlaps with Indexed.
-        return Ok(false);
-    }
-
-    let _ = app_handle.emit(
-        "thumbnail_ready",
-        ThumbnailReadyPayload {
-            library_id: task.library_id.clone(),
-            album_id: with_progress_tracker(&tracker, |tracker| tracker.album_id),
-            file_ids: vec![task.file_id],
-            invalidate: task.force_regenerate,
-        },
-    );
-
-    if !task.processed_already_ready {
-        with_progress_tracker(&tracker, |tracker| {
-            tracker.modify(|snapshot| {
-                snapshot.processed += 1;
-            });
-            tracker.maybe_emit();
-        });
-    }
-
-    if !matches!(task.file_type, 1 | 3) {
-        return Ok(true);
-    }
-
-    let _embedding_permit = budget
-        .embedding
-        .acquire()
-        .await
-        .map_err(|e| format!("Failed to acquire embedding permit: {e}"))?;
-
-    let app_handle_for_embedding = app_handle.clone();
-    let file_id = task.file_id;
-    let file_path = task.file_path.clone();
-    let embedding_ok = tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = crate::t_startup::ensure_ai(&app_handle_for_embedding, None) {
-            eprintln!("Failed to initialize AI for embedding: {error}");
-            return false;
-        }
-        let ai_state: State<crate::t_ai::AiState> = app_handle_for_embedding.state();
-        match crate::t_sqlite::AFile::generate_embedding(
-            &app_handle_for_embedding,
-            &ai_state,
-            file_id,
-        ) {
-            Ok(_) => true,
-            Err(e) => {
-                eprintln!("Failed to generate embedding for {file_path}: {e}");
-                false
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("Embedding task failed: {e}"))?;
-
-    if embedding_ok {
-        with_progress_tracker(&tracker, |tracker| {
-            tracker.modify(|snapshot| {
-                snapshot.search_ready += 1;
-            });
-            tracker.maybe_emit();
-        });
-        Ok(true)
-    } else {
-        // Embedding is supplementary; the file remains indexed and visible.
-        Ok(false)
     }
 }
 
@@ -5443,7 +5134,6 @@ pub async fn index_album_worker(
     let scan_start = std::time::Instant::now();
     // Generate a unique scan time for this session (current timestamp)
     let current_scan_time = Utc::now().timestamp_millis();
-    let processing_budget = ProcessingBudget::new();
     let previous_indexed = album.indexed.unwrap_or(0);
     let previous_total = album.total.unwrap_or(0);
     if !directory_accessible(&album.path) {
@@ -5510,92 +5200,172 @@ pub async fn index_album_worker(
     )));
     with_progress_tracker(&tracker, ProgressTracker::emit_now);
 
-    // 4. Traverse and index
+    // 4. Traverse and index. Each finished directory is checkpointed so an
+    // interrupted scan resumes instead of walking the album from the root.
     let mut is_cancelled = false;
-    let mut traversal_failed = false;
-    // WalkDir already visits every directory during indexing.  Record the
-    // direct-parent relationship here so the sidebar never needs to rescan an
-    // unchanged directory just to decide whether to show its expand arrow.
+    let mut traversal_errors = false;
     let mut folder_subfolder_states: Vec<FolderSubfolderState> = Vec::new();
-    let mut directory_state_stack: Vec<usize> = Vec::new();
     let mut directory_counts = HashMap::<String, crate::t_sqlite::FolderScanCounts>::new();
-    let mut thumbnail_join_set: JoinSet<Result<bool, String>> = JoinSet::new();
-    for entry in WalkDir::new(&album.path)
-        .into_iter()
-        .filter_entry(|entry| is_visible_or_root(entry) && !album.excludes_path(entry.path()))
-    {
-        // Check cancellation
-        if let Some(&true) = cancellation_token.lock().unwrap().get(&album_id) {
+    let mut completed_dirs = crate::t_sqlite::AlbumScanCheckpoint::load(album_id).unwrap_or_default();
+    let mut pending_dirs: Vec<(PathBuf, Option<usize>)> = vec![(PathBuf::from(&album.path), None)];
+    while let Some((directory, parent_index)) = pending_dirs.pop() {
+        if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)) {
             println!("Indexing cancelled for album {album_id}");
             is_cancelled = true;
-            thumbnail_join_set.abort_all();
             break;
         }
-
-        let entry = match entry {
-            Ok(entry) => entry,
+        let directory_path = directory.to_string_lossy().to_string();
+        let metadata = fs::metadata(&directory).ok();
+        let modified_at = metadata
+            .as_ref()
+            .and_then(|metadata| systemtime_to_timestamp(metadata.modified().ok()));
+        let created_at = metadata
+            .as_ref()
+            .and_then(|metadata| systemtime_to_timestamp(metadata.created().ok()));
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            metadata
+                .as_ref()
+                .map(|metadata| metadata.ino() as i64)
+                .filter(|inode| *inode != 0)
+        };
+        #[cfg(windows)]
+        let inode = FileInfo::new(&directory_path)
+            .ok()
+            .map(|info| info.inode as i64)
+            .filter(|inode| *inode != 0);
+        if let Err(error) = AFolder::migrate_path_by_inode(album_id, &directory_path, inode) {
+            eprintln!("Failed to migrate folder path for album {album_id}: {error}");
+        }
+        let directory_index = folder_subfolder_states.len();
+        if let Some(parent) = parent_index.and_then(|index| folder_subfolder_states.get_mut(index)) {
+            parent.has_subfolders = true;
+        }
+        folder_subfolder_states.push(FolderSubfolderState {
+            path: directory_path.clone(),
+            created_at,
+            modified_at,
+            inode,
+            has_subfolders: false,
+        });
+        let dir_modified = modified_at.unwrap_or(0);
+        let already_completed = completed_dirs
+            .get(&directory_path)
+            .is_some_and(|saved| *saved == dir_modified);
+        directory_counts.entry(directory_path.clone()).or_default();
+        if already_completed {
+            if let Err(error) = crate::t_sqlite::AlbumScanCheckpoint::touch_folder_files(
+                album_id,
+                &directory_path,
+                current_scan_time,
+            ) {
+                eprintln!("Failed to keep scanned files in album {album_id}: {error}");
+            }
+        }
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
             Err(error) => {
-                eprintln!("Album traversal failed for {}: {}", album.path, error);
-                traversal_failed = true;
-                thumbnail_join_set.abort_all();
-                break;
+                eprintln!("Album directory unreadable for {}: {}", directory_path, error);
+                traversal_errors = true;
+                let counts = directory_counts.entry(directory_path.clone()).or_default();
+                counts.failed_count += 1;
+                with_progress_tracker(&tracker, |tracker| {
+                    tracker.modify(|snapshot| {
+                        snapshot.failed += 1;
+                    });
+                    tracker.maybe_emit();
+                });
+                continue;
             }
         };
-
-        if entry.file_type().is_dir() {
-            let directory_path = entry.path().to_string_lossy().to_string();
-            directory_counts.entry(directory_path.clone()).or_default();
-            let metadata = entry.metadata().ok();
-            let modified_at = metadata
-                .as_ref()
-                .and_then(|metadata| systemtime_to_timestamp(metadata.modified().ok()));
-            let created_at = metadata
-                .as_ref()
-                .and_then(|metadata| systemtime_to_timestamp(metadata.created().ok()));
-            #[cfg(unix)]
-            let inode = {
-                use std::os::unix::fs::MetadataExt;
-                metadata
-                    .as_ref()
-                    .map(|metadata| metadata.ino() as i64)
-                    .filter(|inode| *inode != 0)
-            };
-            #[cfg(windows)]
-            let inode = FileInfo::new(&directory_path)
-                .ok()
-                .map(|info| info.inode as i64)
-                .filter(|inode| *inode != 0);
-            AFolder::migrate_path_by_inode(album_id, &directory_path, inode)?;
-            let depth = entry.depth();
-            directory_state_stack.truncate(depth);
-            if let Some(&parent_index) = directory_state_stack.last() {
-                folder_subfolder_states[parent_index].has_subfolders = true;
+        let mut child_dirs: Vec<PathBuf> = Vec::new();
+        for entry_result in entries {
+            if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)) {
+                println!("Indexing cancelled for album {album_id}");
+                is_cancelled = true;
+                break;
             }
-            directory_state_stack.push(folder_subfolder_states.len());
-            folder_subfolder_states.push(FolderSubfolderState {
-                path: directory_path,
-                created_at,
-                modified_at,
-                inode,
-                has_subfolders: false,
-            });
-        }
-
-        if entry.file_type().is_file() {
-            let path_str = entry.path().to_string_lossy().to_string();
-            let parent_path = entry.path().parent().unwrap_or(Path::new(&album.path)).to_string_lossy().to_string();
+            let entry = match entry_result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    eprintln!("Album entry unreadable in {}: {}", directory_path, error);
+                    traversal_errors = true;
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
+                    counts.failed_count += 1;
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.failed += 1;
+                        });
+                        tracker.maybe_emit();
+                    });
+                    continue;
+                }
+            };
+            let entry_path = entry.path();
+            if is_fs_entry_hidden(&entry)
+                || is_own_cache_directory(&entry_path)
+                || album.excludes_path(&entry_path)
+            {
+                continue;
+            }
+            let entry_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    eprintln!("Album entry type unreadable in {}: {}", directory_path, error);
+                    traversal_errors = true;
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
+                    counts.failed_count += 1;
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.failed += 1;
+                        });
+                        tracker.maybe_emit();
+                    });
+                    continue;
+                }
+            };
+            if entry_type.is_dir() {
+                child_dirs.push(entry_path);
+                continue;
+            }
+            if !entry_type.is_file() {
+                continue;
+            }
+            let path_str = entry_path.to_string_lossy().to_string();
+            let file_size = entry.metadata().map_or(0, |metadata| metadata.len());
             if let Some(ftype) = get_file_type(&path_str) {
-                if !album.allows_file_type(ftype) || skip_excluded_image(&album, &path_str, ftype)?.is_some() { continue; }
+                if !album.allows_file_type(ftype) {
+                    continue;
+                }
+                if already_completed {
+                    if excluded_image_dimensions(&path_str, ftype, album.small_image_filter).is_some() {
+                        continue;
+                    }
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.discovered += 1;
+                            snapshot.processed += 1;
+                            snapshot.current_size += file_size;
+                            if matches!(ftype, 1 | 3) {
+                                snapshot.search_ready += 1;
+                            }
+                        });
+                        tracker.maybe_emit();
+                    });
+                    continue;
+                }
+                if skip_excluded_image(&album, &path_str, ftype)?.is_some() {
+                    continue;
+                }
                 if skip_file_path.as_deref() == Some(path_str.as_str()) {
                     eprintln!(
                         "Skipping suspected problematic file during recovered indexing: {path_str}"
                     );
-                    if let Err(error) = AFile::retain_skipped_scan_file(album_id, entry.path(), current_scan_time) {
+                    if let Err(error) = AFile::retain_skipped_scan_file(album_id, &entry_path, current_scan_time) {
                         eprintln!("Failed to retain skipped file in index: {error}");
-                        traversal_failed = true;
                     }
-                    let file_size = std::fs::metadata(&path_str).map_or(0, |m| m.len());
-                    let counts = directory_counts.entry(parent_path.clone()).or_default();
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
                     counts.failed_count += 1;
                     counts.failed_size += file_size;
                     with_progress_tracker(&tracker, |tracker| {
@@ -5623,11 +5393,6 @@ pub async fn index_album_worker(
                     current_scan_time,
                     album.small_image_filter,
                 ) {
-                    let file_size = outcome
-                        .task
-                        .as_ref().map_or_else(|| {
-                            std::fs::metadata(&path_str).map_or(0, |m| m.len())
-                        }, |task| task.file_size);
                     if outcome.excluded {
                         // Some formats reveal dimensions only during metadata reading.
                         // Remove those candidates from all progress totals consistently.
@@ -5643,20 +5408,13 @@ pub async fn index_album_worker(
                         continue;
                     }
                     if let Some(task) = outcome.task {
-                        thumbnail_join_set.spawn(process_thumbnail_task(
-                            app_handle.clone(),
-                            task,
-                            processing_budget.clone(),
-                            tracker.clone(),
-                        ));
+                        crate::t_thumb_queue::enqueue(app_handle, task);
                     }
                     with_progress_tracker(&tracker, |tracker| {
                         tracker.modify(|snapshot| {
                             snapshot.discovered += 1;
+                            snapshot.processed += 1;
                             snapshot.current_size += file_size;
-                            if outcome.processed_immediately {
-                                snapshot.processed += 1;
-                            }
                             if outcome.search_ready_immediately {
                                 snapshot.search_ready += 1;
                             }
@@ -5664,8 +5422,7 @@ pub async fn index_album_worker(
                         tracker.maybe_emit();
                     });
                 } else {
-                    let file_size = std::fs::metadata(&path_str).map_or(0, |m| m.len());
-                    let counts = directory_counts.entry(parent_path.clone()).or_default();
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
                     counts.failed_count += 1;
                     counts.failed_size += file_size;
                     with_progress_tracker(&tracker, |tracker| {
@@ -5678,10 +5435,8 @@ pub async fn index_album_worker(
                         tracker.maybe_emit();
                     });
                 }
-
-            } else if !is_ignored_scan_sidecar(entry.path()) {
-                let file_size = entry.metadata().map_or(0, |metadata| metadata.len());
-                let counts = directory_counts.entry(parent_path).or_default();
+            } else if !is_ignored_scan_sidecar(&entry_path) {
+                let counts = directory_counts.entry(directory_path.clone()).or_default();
                 counts.skipped_count += 1;
                 counts.skipped_size += file_size;
                 with_progress_tracker(&tracker, |tracker| {
@@ -5694,17 +5449,19 @@ pub async fn index_album_worker(
                 });
             }
         }
-    }
-
-    while let Some(result) = thumbnail_join_set.join_next().await {
-        match result {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                eprintln!("Processing task failed: {e}");
-            }
-            Err(e) => {
-                if !e.is_cancelled() {
-                    eprintln!("Processing task join failed: {e}");
+        if is_cancelled {
+            break;
+        }
+        for child in child_dirs {
+            pending_dirs.push((child, Some(directory_index)));
+        }
+        if !already_completed {
+            match crate::t_sqlite::AlbumScanCheckpoint::mark(album_id, &directory_path, dir_modified) {
+                Ok(()) => {
+                    completed_dirs.insert(directory_path, dir_modified);
+                }
+                Err(error) => {
+                    eprintln!("Failed to save scan checkpoint for album {album_id}: {error}");
                 }
             }
         }
@@ -5712,8 +5469,7 @@ pub async fn index_album_worker(
 
     with_progress_tracker(&tracker, ProgressTracker::emit_now);
     let mut final_snapshot = with_progress_tracker(&tracker, |tracker| tracker.snapshot());
-    let scan_failed = traversal_failed || !directory_accessible(&album.path);
-    // Cancellation can arrive after traversal while the last tasks are draining.
+    let scan_failed = !directory_accessible(&album.path);
     is_cancelled |= cancellation_token
         .lock()
         .map_or(true, |flags| flags.get(&album_id) == Some(&true));
@@ -5727,12 +5483,19 @@ pub async fn index_album_worker(
 
     // Delete files that are in DB but not in file system (Mark-and-Sweep)
     if scan_complete {
+        if let Err(error) = crate::t_sqlite::AlbumScanCheckpoint::clear(album_id) {
+            eprintln!("Failed to clear scan checkpoint for album {album_id}: {error}");
+        }
         if let Err(error) = AFolder::ensure_subfolder_states(album_id, &folder_subfolder_states) {
             eprintln!(
                 "Failed to persist folder subfolder states for album {album_id}: {error}"
             );
         }
-        if let Err(error) = AFolder::delete_unseen_in_album(
+        if traversal_errors {
+            // An unreadable directory was not traversed: keep its folders/files
+            // so a transient permission or I/O error cannot delete catalog rows.
+            println!("Skipping stale-record cleanup for album {album_id}: traversal errors");
+        } else if let Err(error) = AFolder::delete_unseen_in_album(
             album_id,
             &folder_subfolder_states,
         ) {
@@ -5745,10 +5508,12 @@ pub async fn index_album_worker(
             eprintln!("Failed to save directory scan counts for album {album_id}: {error}");
         }
 
-        println!("Cleaning up removed files from DB for album {album_id}");
-        let deleted_count = AFile::delete_unseen_in_album(album_id, current_scan_time).unwrap_or(0);
-        if deleted_count > 0 {
-            println!("Deleted {deleted_count} stale records from DB.");
+        if !traversal_errors {
+            println!("Cleaning up removed files from DB for album {album_id}");
+            let deleted_count = AFile::delete_unseen_in_album(album_id, current_scan_time).unwrap_or(0);
+            if deleted_count > 0 {
+                println!("Deleted {deleted_count} stale records from DB.");
+            }
         }
 
         if let Err(error) = pair_live_photos_after_album_index(album_id) {
@@ -5831,7 +5596,11 @@ pub async fn index_album_worker(
                 library_id: scan_library_id,
                 metadata_failed: metadata_failures.count(),
                 album_id,
-                phase: final_snapshot.phase().to_string(),
+                phase: if scan_complete {
+                    "complete".to_string()
+                } else {
+                    final_snapshot.phase().to_string()
+                },
                 indexed: if scan_failed {
                     previous_indexed
                 } else {

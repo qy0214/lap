@@ -1317,6 +1317,64 @@ impl FolderScanState {
     }
 }
 
+/// Per-directory progress for an interrupted full album scan.
+///
+/// A complete scan writes one row after each directory finishes and clears the
+/// rows when the whole traversal succeeds. A resumed scan skips directories
+/// whose mtime still matches the saved value.
+pub struct AlbumScanCheckpoint;
+
+impl AlbumScanCheckpoint {
+    pub fn load(album_id: i64) -> Result<HashMap<String, i64>, String> {
+        let conn = open_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT folder_path, modified_at FROM album_scan_checkpoints WHERE album_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([album_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut completed = HashMap::new();
+        for row in rows {
+            let (path, modified_at) = row.map_err(|e| e.to_string())?;
+            completed.insert(path, modified_at);
+        }
+        Ok(completed)
+    }
+
+    pub fn mark(album_id: i64, folder_path: &str, modified_at: i64) -> Result<(), String> {
+        let conn = open_conn()?;
+        conn.execute(
+            "INSERT INTO album_scan_checkpoints (album_id, folder_path, modified_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(album_id, folder_path) DO UPDATE SET
+                modified_at = excluded.modified_at,
+                updated_at = excluded.updated_at",
+            params![album_id, folder_path, modified_at, chrono::Utc::now().timestamp_millis()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear(album_id: i64) -> Result<(), String> {
+        let conn = open_conn()?;
+        conn.execute("DELETE FROM album_scan_checkpoints WHERE album_id = ?1", params![album_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Keep files from already-completed directories seen by this resumed scan
+    /// so the final mark-and-sweep does not delete them.
+    pub fn touch_folder_files(album_id: i64, folder_path: &str, last_scan_time: i64) -> Result<usize, String> {
+        let conn = open_conn()?;
+        conn.execute(
+            "UPDATE afiles SET last_scan_time = ?1
+             WHERE folder_id IN (SELECT id FROM afolders WHERE album_id = ?2 AND path = ?3)",
+            params![last_scan_time, album_id, folder_path],
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
 pub(crate) type FileGps = (Option<f64>, Option<f64>, Option<f64>);
 
 /// Define the album file struct
@@ -6860,7 +6918,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 32);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 33);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));
@@ -6918,6 +6976,41 @@ mod directory_scan_tests {
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped.get(&first.id.unwrap()), Some(&2));
         assert!(Album::get_visible_counts(Some(i64::MAX)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn album_scan_checkpoint_roundtrips_and_keeps_completed_directories_seen() {
+        let fixture = Catalog::new();
+        let (album, root) = fixture.album("resume", true);
+        let id = album.id.unwrap();
+        let folder_id = root.id.unwrap();
+        let root_path = root.path.clone();
+        let conn = open_conn().unwrap();
+        conn.execute(
+            "INSERT INTO afiles(folder_id,name,size,file_type,last_scan_time) VALUES(?1,'a.jpg',10,1,0)",
+            params![folder_id],
+        )
+        .unwrap();
+        drop(conn);
+
+        AlbumScanCheckpoint::mark(id, &root_path, 1234).unwrap();
+        assert_eq!(AlbumScanCheckpoint::load(id).unwrap().get(&root_path), Some(&1234));
+        assert_eq!(
+            AlbumScanCheckpoint::touch_folder_files(id, &root_path, 5678).unwrap(),
+            1
+        );
+        let conn = open_conn().unwrap();
+        assert_eq!(
+            conn.query_row("SELECT last_scan_time FROM afiles WHERE folder_id=?1", [folder_id], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            5678
+        );
+        drop(conn);
+
+        AlbumScanCheckpoint::clear(id).unwrap();
+        assert!(AlbumScanCheckpoint::load(id).unwrap().is_empty());
     }
 
     #[test]

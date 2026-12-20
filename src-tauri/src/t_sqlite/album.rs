@@ -198,6 +198,8 @@ impl Album {
         )").map_err(|e| e.to_string())?;
         tx.execute("INSERT OR IGNORE INTO album_relink_protection VALUES (?1)", [album_id])
             .map_err(|e| e.to_string())?;
+        // A resumed scan must not reuse folder paths from the old root.
+        let _ = tx.execute("DELETE FROM album_scan_checkpoints WHERE album_id=?1", [album_id]);
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -303,6 +305,9 @@ impl Album {
                 WHERE companion.id=a.live_photo_video_id AND NOT ({})))",
             AFile::album_scan_predicate("a"), AFile::album_scan_predicate("companion")), params![id])
             .map_err(|e| e.to_string())?;
+        // Filters may have changed; an old scan checkpoint would skip files that
+        // the new scope must re-evaluate.
+        let _ = tx.execute("DELETE FROM album_scan_checkpoints WHERE album_id=?1", [id]);
         tx.commit().map_err(|e| e.to_string())?;
         Ok(changed)
     }
@@ -451,6 +456,7 @@ impl Album {
     /// delete an album from the db
     pub fn delete_from_db(id: i64) -> Result<usize, String> {
         let conn = open_conn()?;
+        let _ = conn.execute("DELETE FROM album_scan_checkpoints WHERE album_id = ?1", params![id]);
         let result = conn
             .execute("DELETE FROM albums WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
