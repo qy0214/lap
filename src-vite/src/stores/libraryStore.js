@@ -292,8 +292,10 @@ export const useLibraryStore = defineStore('libraryStore', {
 
           const payload = JSON.stringify(stateToSave);
           if (lastSavedPayloads.get(libraryId) === payload) return;
-          await saveLibraryState(libraryId, stateToSave);
-          lastSavedPayloads.set(libraryId, payload);
+          const saved = await saveLibraryState(libraryId, stateToSave);
+          if (saved === true) {
+            lastSavedPayloads.set(libraryId, payload);
+          }
         } catch (error) {
           console.error('Failed to save library state:', error);
         }

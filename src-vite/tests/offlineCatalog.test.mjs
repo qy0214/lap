@@ -549,6 +549,48 @@ test('library reload clears stale album, folder and file availability when retur
   });
 });
 
+test('failed library state saves are not cached as successful', async () => {
+  const store = fs.readFileSync(new URL('../src/stores/libraryStore.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = store.indexOf('async save() {');
+  let attempts = 0;
+  const context = {
+    _libraryId: 'lib-1',
+    _initialized: true,
+    library: { counts: {}, activateTick: 0 },
+    album: { counts: {}, activateTick: 0 },
+    collection: { counts: {}, activateTick: 0 },
+    tag: { counts: {}, activateTick: 0, recentIds: [] },
+    smartAlbum: {},
+    smartAlbums: [],
+    dedupPreferredFolderIds: [],
+    rating: {},
+    culling: {},
+    calendar: {},
+    camera: {},
+    location: {},
+    search: {},
+    destFolder: null,
+    person: {},
+  };
+  const lastSavedPayloads = new Map();
+  let succeed = false;
+  const trackedSave = new Function('lastSavedPayloads', 'saveLibraryState', 'return ({' +
+    store.slice(start, store.indexOf('\n    },', start) + 6) + '}).save;'
+  )(lastSavedPayloads, async () => {
+    attempts += 1;
+    return succeed;
+  });
+  await trackedSave.call(context);
+  assert.equal(attempts, 1);
+  assert.equal(lastSavedPayloads.size, 0);
+  succeed = true;
+  await trackedSave.call(context);
+  assert.equal(attempts, 2);
+  assert.equal(lastSavedPayloads.size, 1);
+  await trackedSave.call(context);
+  assert.equal(attempts, 2);
+});
+
 test('opening dedup checks only the active group rather than all duplicate files', async () => {
   const checked = [];
   const groups = Array.from({ length: 100 }, (_, index) => ({

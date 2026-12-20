@@ -2675,12 +2675,14 @@ pub fn get_drag_payload() -> DragPayload {
     }
 }
 
+const MAX_URL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
 async fn import_url_inner(
     url: &str,
     folder_id: i64,
     folder_path: String,
 ) -> Result<Option<AFile>, String> {
-    let response = reqwest::get(url)
+    let mut response = reqwest::get(url)
         .await
         .map_err(|e| format!("Failed to download image: {e}"))?;
 
@@ -2692,6 +2694,14 @@ async fn import_url_inner(
             status.as_u16(),
             status.canonical_reason().unwrap_or("")
         ));
+    }
+    if let Some(length) = response.content_length() {
+        if length > MAX_URL_IMAGE_BYTES as u64 {
+            return Err(format!(
+                "Image download exceeds the {} MiB limit",
+                MAX_URL_IMAGE_BYTES / (1024 * 1024)
+            ));
+        }
     }
 
     // Require a supported image content type — validate via the shared
@@ -2714,10 +2724,20 @@ async fn import_url_inner(
         .or_else(|| filename_from_url(response.url().as_str()))
         .or_else(|| filename_from_url(url));
 
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| format!("Failed to read response: {e}"))?;
+        .map_err(|e| format!("Failed to read response: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_URL_IMAGE_BYTES {
+            return Err(format!(
+                "Image download exceeds the {} MiB limit",
+                MAX_URL_IMAGE_BYTES / (1024 * 1024)
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     let dest_folder = folder_path.clone();
     tauri::async_runtime::spawn_blocking(move || {

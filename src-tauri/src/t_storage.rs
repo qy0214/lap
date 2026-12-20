@@ -329,7 +329,13 @@ pub struct BackupResult {
 pub struct BackupMetaLibrary {
     pub name: String,
     pub db_size: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
+
+const MAX_BACKUP_METADATA_BYTES: u64 = 1024 * 1024;
+const MAX_RESTORE_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_RESTORE_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +383,131 @@ pub fn get_db_storage_info() -> Result<Vec<DbStorageInfo>, String> {
     Ok(results)
 }
 
+fn normalized_absolute_path(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return Ok(canonical);
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent_canonical = fs::canonicalize(parent)
+        .map_err(|e| format!("Failed to resolve backup destination directory: {e}"))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "Backup destination must be a file path.".to_string())?;
+    Ok(parent_canonical.join(file_name))
+}
+
+fn ensure_backup_destination_is_safe(
+    dest_path: &str,
+    protected_paths: &[PathBuf],
+) -> Result<(), String> {
+    let dest = Path::new(dest_path);
+    if dest.as_os_str().is_empty() {
+        return Err("Backup destination path is empty.".to_string());
+    }
+    if dest.is_dir() {
+        return Err("Backup destination must be a file, not a directory.".to_string());
+    }
+    let dest_normalized = normalized_absolute_path(dest)?;
+    for protected in protected_paths {
+        if let Ok(protected_normalized) = normalized_absolute_path(protected) {
+            if dest_normalized == protected_normalized {
+                return Err(format!(
+                    "Backup destination cannot overwrite an existing library database or config file: {}",
+                    protected.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn backup_entry_name(name: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let sanitized = sanitize_filename(name);
+    let base = if sanitized.is_empty() {
+        "library".to_string()
+    } else {
+        sanitized
+    };
+    let mut candidate = format!("{base}.db");
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+    for i in 2..=9999 {
+        candidate = format!("{base} ({i}).db");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    loop {
+        candidate = format!("{base} ({}).db", Uuid::new_v4());
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+}
+
+fn legacy_backup_entry_name(name: &str) -> String {
+    format!("{}.db", sanitize_filename(name))
+}
+
+fn is_database_entry_name(entry: &str) -> bool {
+    entry.ends_with(".db") && entry.len() > 3 && !entry.contains('/') && !entry.contains('\\')
+}
+
+fn backup_entry_for_library(meta: &BackupMetaData, library_name: &str) -> String {
+    if let Some(entry) = meta
+        .libraries
+        .iter()
+        .find(|library| library.name == library_name)
+        .and_then(|library| library.entry.as_deref())
+    {
+        if is_database_entry_name(entry) {
+            return entry.to_string();
+        }
+    }
+    legacy_backup_entry_name(library_name)
+}
+
+fn read_backup_metadata_from_archive(
+    archive: &mut ZipArchive<fs::File>,
+) -> Result<BackupMetaData, String> {
+    let info_index = archive
+        .index_for_name("backup-info.json")
+        .ok_or_else(|| "Invalid backup file: missing backup-info.json".to_string())?;
+    let info_file = archive
+        .by_index(info_index)
+        .map_err(|e| format!("Failed to read backup-info.json: {e}"))?;
+    let mut info_bytes = Vec::new();
+    info_file
+        .take(MAX_BACKUP_METADATA_BYTES + 1)
+        .read_to_end(&mut info_bytes)
+        .map_err(|e| format!("Failed to read backup-info.json: {e}"))?;
+    if info_bytes.len() as u64 > MAX_BACKUP_METADATA_BYTES {
+        return Err("Invalid backup file: backup-info.json is too large".to_string());
+    }
+    let info_content = String::from_utf8(info_bytes)
+        .map_err(|e| format!("Failed to parse backup-info.json: {e}"))?;
+    serde_json::from_str(&info_content)
+        .map_err(|e| format!("Failed to parse backup-info.json: {e}"))
+}
+
+fn copy_stream_limited<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    limit: u64,
+) -> Result<u64, String> {
+    let mut limited = reader.take(limit.saturating_add(1));
+    let copied = std::io::copy(&mut limited, writer)
+        .map_err(|e| format!("Failed to read backup database: {e}"))?;
+    if copied > limit {
+        return Err("Backup database exceeds the restore size limit.".to_string());
+    }
+    Ok(copied)
+}
+
 pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<BackupResult, String> {
     let _migration_guard = DbMigrationGuard::acquire()?;
     let config = t_config::load_app_config()?;
@@ -390,9 +521,25 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
         return Err("No libraries selected for backup.".to_string());
     }
 
+    let app_config_path = t_config::get_config_file_path()?;
+    let mut protected_paths = vec![app_config_path.clone()];
+    for lib in &config.libraries {
+        if let Ok(db_path) = get_library_db_path_from_config(&config, &lib.id) {
+            protected_paths.push(PathBuf::from(db_path));
+        }
+    }
+    ensure_backup_destination_is_safe(dest_path, &protected_paths)?;
+
     for lib in &selected {
         let db_path = get_library_db_path_from_config(&config, &lib.id)?;
         checkpoint_db(Path::new(&db_path))?;
+    }
+
+    let mut used_entries = std::collections::HashSet::new();
+    let mut backup_entries: Vec<(String, &Library)> = Vec::with_capacity(selected.len());
+    for lib in &selected {
+        let entry = backup_entry_name(&lib.name, &mut used_entries);
+        backup_entries.push((entry, *lib));
     }
 
     let file =
@@ -403,12 +550,12 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
         "createdAt": SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64),
-        "libraries": selected.iter().map(|lib| {
+        "libraries": backup_entries.iter().map(|(entry, lib)| {
             let db_path = get_library_db_path_from_config(&config, &lib.id).ok();
             let size = db_path.as_ref()
                 .and_then(|p| fs::metadata(p).ok())
                 .map_or(0, |m| m.len() as i64);
-            serde_json::json!({ "name": lib.name, "dbSize": size })
+            serde_json::json!({ "name": lib.name, "dbSize": size, "entry": entry })
         }).collect::<Vec<_>>()
     });
 
@@ -421,7 +568,6 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
     zip.write_all(info_json.as_bytes())
         .map_err(|e| format!("Failed to write backup-info.json content: {e}"))?;
 
-    let app_config_path = t_config::get_config_file_path()?;
     if app_config_path.exists() {
         let mut config_content = String::new();
         fs::File::open(&app_config_path)
@@ -438,7 +584,7 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
     }
 
     let mut library_names = Vec::new();
-    for lib in &selected {
+    for (zip_path, lib) in &backup_entries {
         let db_path = get_library_db_path_from_config(&config, &lib.id)?;
         let path = Path::new(&db_path);
         if !path.exists() {
@@ -451,12 +597,9 @@ pub fn backup_databases(library_ids: &[String], dest_path: &str) -> Result<Backu
             .read_to_end(&mut db_content)
             .map_err(|e| format!("Failed to read database '{}': {}", lib.name, e))?;
 
-        let safe_name = sanitize_filename(&lib.name);
-        let zip_path = format!("{safe_name}.db");
-
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        zip.start_file(&zip_path, options)
+        zip.start_file(zip_path, options)
             .map_err(|e| format!("Failed to write {zip_path} to zip: {e}"))?;
         zip.write_all(&db_content)
             .map_err(|e| format!("Failed to write {zip_path} content: {e}"))?;
@@ -481,51 +624,7 @@ pub fn parse_backup_file(path: &str) -> Result<BackupMetaData, String> {
     let file = fs::File::open(path).map_err(|e| format!("Failed to open backup file: {e}"))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Failed to read backup zip: {e}"))?;
-
-    let info_index = archive
-        .index_for_name("backup-info.json")
-        .ok_or_else(|| "Invalid backup file: missing backup-info.json".to_string())?;
-    let mut info_file = archive
-        .by_index(info_index)
-        .map_err(|e| format!("Failed to read backup-info.json: {e}"))?;
-    let mut info_content = String::new();
-    info_file
-        .read_to_string(&mut info_content)
-        .map_err(|e| format!("Failed to read backup-info.json: {e}"))?;
-
-    let info: BackupMetaData = serde_json::from_str(&info_content)
-        .map_err(|e| format!("Failed to parse backup-info.json: {e}"))?;
-
-    Ok(info)
-}
-
-/// Every `*.db` entry in a backup archive, keyed by the library name encoded in
-/// the entry name. Entries are read manually (never extracted) so a hostile
-/// archive cannot write outside the target directory.
-fn read_backup_databases(
-    archive: &mut ZipArchive<fs::File>,
-) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
-    let mut db_entries: std::collections::HashMap<String, Vec<u8>> =
-        std::collections::HashMap::new();
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Failed to read zip entry: {e}"))?;
-        let entry_name = entry
-            .name()
-            .map_err(|e| format!("Failed to read zip entry name: {e}"))?
-            .to_string();
-        if !entry_name.ends_with(".db") {
-            continue;
-        }
-        let lib_name = entry_name.trim_end_matches(".db").to_string();
-        let mut content = Vec::new();
-        entry
-            .read_to_end(&mut content)
-            .map_err(|e| format!("Failed to read zip entry '{entry_name}': {e}"))?;
-        db_entries.insert(lib_name, content);
-    }
-    Ok(db_entries)
+    read_backup_metadata_from_archive(&mut archive)
 }
 
 pub fn restore_databases(
@@ -539,19 +638,37 @@ pub fn restore_databases(
         fs::File::open(backup_path).map_err(|e| format!("Failed to open backup file: {e}"))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Failed to read backup zip: {e}"))?;
-
-    let mut db_entries = read_backup_databases(&mut archive)?;
+    let metadata = read_backup_metadata_from_archive(&mut archive)?;
 
     let mut restored_names = Vec::new();
     let mut restored_libraries = Vec::new();
     let mut existing_names: std::collections::HashSet<String> =
         config.libraries.iter().map(|l| l.name.clone()).collect();
+    let mut total_restored: u64 = 0;
 
     for selection in selections {
-        let zip_lib_name = sanitize_filename(&selection.library_name);
-        let Some(db_content) = db_entries.remove(&zip_lib_name) else {
+        let entry_name = backup_entry_for_library(&metadata, &selection.library_name);
+        if !is_database_entry_name(&entry_name) {
+            continue;
+        }
+        let Some(entry_index) = archive.index_for_name(&entry_name) else {
             continue;
         };
+        let mut entry = archive
+            .by_index(entry_index)
+            .map_err(|e| format!("Failed to read zip entry '{entry_name}': {e}"))?;
+
+        let remaining = MAX_RESTORE_TOTAL_BYTES.saturating_sub(total_restored);
+        if remaining == 0 {
+            return Err("Backup restore exceeds the total size limit.".to_string());
+        }
+        let allowed = MAX_RESTORE_ENTRY_BYTES.min(remaining);
+        if entry.size() > allowed {
+            return Err(format!(
+                "Backup database '{}' exceeds the restore size limit.",
+                selection.library_name
+            ));
+        }
 
         let final_lib_name = if selection.should_rename {
             resolve_unique_name(&selection.library_name, &existing_names)
@@ -575,11 +692,31 @@ pub fn restore_databases(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create directory for library: {e}"))?;
         }
-        fs::write(db_path_obj, &db_content).map_err(|e| {
-            format!(
-                "Failed to write database file for '{final_lib_name}': {e}"
-            )
-        })?;
+        let temp_path = db_path_obj.with_file_name(format!(".{lib_id}.restore.tmp"));
+        let write_result = (|| -> Result<u64, String> {
+            let mut out = fs::File::create(&temp_path).map_err(|e| {
+                format!("Failed to write database file for '{final_lib_name}': {e}")
+            })?;
+            let copied = copy_stream_limited(&mut entry, &mut out, allowed)?;
+            out.flush().map_err(|e| {
+                format!("Failed to write database file for '{final_lib_name}': {e}")
+            })?;
+            Ok(copied)
+        })();
+        let copied = match write_result {
+            Ok(copied) => copied,
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+        };
+        if let Err(error) = fs::rename(&temp_path, db_path_obj) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!(
+                "Failed to write database file for '{final_lib_name}': {error}"
+            ));
+        }
+        total_restored = total_restored.saturating_add(copied);
 
         restored_libraries.push(new_lib);
         existing_names.insert(final_lib_name.clone());
@@ -749,13 +886,19 @@ mod backup_tests {
     fn write_backup(path: &Path, libraries: &[(&str, &[u8])], created_at: i64) {
         let file = fs::File::create(path).unwrap();
         let mut zip = ZipWriter::new(file);
+        let mut used = std::collections::HashSet::new();
+        let entries: Vec<(String, &str, &[u8])> = libraries
+            .iter()
+            .map(|(name, content)| (backup_entry_name(name, &mut used), *name, *content))
+            .collect();
         let info = serde_json::json!({
             "createdAt": created_at,
-            "libraries": libraries
+            "libraries": entries
                 .iter()
-                .map(|(name, content)| serde_json::json!({
+                .map(|(entry, name, content)| serde_json::json!({
                     "name": name,
                     "dbSize": content.len() as i64,
+                    "entry": entry,
                 }))
                 .collect::<Vec<_>>(),
         });
@@ -763,12 +906,21 @@ mod backup_tests {
             .unwrap();
         zip.write_all(serde_json::to_string_pretty(&info).unwrap().as_bytes())
             .unwrap();
-        for (name, content) in libraries {
-            let entry = format!("{}.db", sanitize_filename(name));
-            zip.start_file(&entry, deflated()).unwrap();
+        for (entry, _, content) in &entries {
+            zip.start_file(entry.as_str(), deflated()).unwrap();
             zip.write_all(content).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    fn read_entry(path: &Path, name: &str) -> Vec<u8> {
+        let file = fs::File::open(path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let index = archive.index_for_name(name).unwrap();
+        let mut entry = archive.by_index(index).unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        content
     }
 
     fn deflated() -> SimpleFileOptions {
@@ -795,17 +947,73 @@ mod backup_tests {
         assert_eq!(meta.libraries[1].name, "Raw/Archive");
         assert_eq!(meta.libraries[1].db_size, second.len() as i64);
 
-        let file = fs::File::open(&path).unwrap();
-        let mut archive = ZipArchive::new(file).unwrap();
-        let entries = read_backup_databases(&mut archive).unwrap();
-        assert_eq!(
-            entries.get("Trip 2024").map(Vec::as_slice),
-            Some(first.as_slice())
+        let first_entry = meta.libraries[0].entry.clone().unwrap();
+        let second_entry = meta.libraries[1].entry.clone().unwrap();
+        assert_eq!(read_entry(&path, &first_entry), first);
+        assert_eq!(read_entry(&path, &second_entry), second);
+    }
+
+    #[test]
+    fn backup_entry_names_do_not_collide_after_sanitizing() {
+        let dir = TempDir::new();
+        let path = dir.0.join("collision.zip");
+        let first = b"first".to_vec();
+        let second = b"second".to_vec();
+        write_backup(
+            &path,
+            &[("Raw/Archive", &first), ("Raw?Archive", &second)],
+            1,
         );
-        // Entry names are sanitized, so the restore side must key on that form.
+        let meta = parse_backup_file(path.to_str().unwrap()).unwrap();
+        assert_eq!(meta.libraries.len(), 2);
+        let first_entry = meta.libraries[0].entry.clone().unwrap();
+        let second_entry = meta.libraries[1].entry.clone().unwrap();
+        assert_ne!(first_entry, second_entry);
+        assert_eq!(backup_entry_for_library(&meta, "Raw/Archive"), first_entry);
+        assert_eq!(backup_entry_for_library(&meta, "Raw?Archive"), second_entry);
+        assert_eq!(read_entry(&path, &first_entry), first);
+        assert_eq!(read_entry(&path, &second_entry), second);
+    }
+
+    #[test]
+    fn legacy_backup_metadata_without_entry_uses_sanitized_name() {
+        let meta = BackupMetaData {
+            created_at: 0,
+            libraries: vec![BackupMetaLibrary {
+                name: "Raw/Archive".to_string(),
+                db_size: 0,
+                entry: None,
+            }],
+        };
         assert_eq!(
-            entries.get("Raw_Archive").map(Vec::as_slice),
-            Some(second.as_slice())
+            backup_entry_for_library(&meta, "Raw/Archive"),
+            "Raw_Archive.db"
         );
+    }
+
+    #[test]
+    fn backup_destination_cannot_overwrite_sources() {
+        let dir = TempDir::new();
+        let source = dir.0.join("default.db");
+        let config = dir.0.join("app-config.json");
+        fs::write(&source, "db").unwrap();
+        fs::write(&config, "{}").unwrap();
+        let protected = vec![source.clone(), config.clone()];
+        assert!(ensure_backup_destination_is_safe(source.to_str().unwrap(), &protected).is_err());
+        assert!(ensure_backup_destination_is_safe(config.to_str().unwrap(), &protected).is_err());
+        assert!(ensure_backup_destination_is_safe(dir.0.to_str().unwrap(), &protected).is_err());
+        let dest = dir.0.join("backup.zip");
+        assert!(ensure_backup_destination_is_safe(dest.to_str().unwrap(), &protected).is_ok());
+    }
+
+    #[test]
+    fn restore_stream_limit_rejects_oversized_entries() {
+        let mut reader = std::io::Cursor::new(vec![1u8; 5]);
+        let mut writer = Vec::new();
+        assert!(copy_stream_limited(&mut reader, &mut writer, 4).is_err());
+        let mut reader = std::io::Cursor::new(vec![1u8; 4]);
+        let mut writer = Vec::new();
+        assert_eq!(copy_stream_limited(&mut reader, &mut writer, 4).unwrap(), 4);
+        assert_eq!(writer.len(), 4);
     }
 }
