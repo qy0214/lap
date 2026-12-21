@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Items verplaatsen",
     "copying": "Items kopiëren",
-    "progress": "{processed} / {total} items"
+    "progress": "{processed} / {total} items",
+    "pair_update_failed": "Sommige fotoparen konden niet worden bijgewerkt"
   },
   "import_files": {
     "title": "Bestanden importeren",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Miniaturen genereren...",
     "cancel": "Annuleren",
     "incomplete": "Gezichtsindexering onvolledig ({count} foto's niet verwerkt)",
-    "resume": "Indexeren hervatten"
+    "resume": "Indexeren hervatten",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Favorieten"
@@ -409,7 +411,14 @@
     "add_child": "Nieuwe subtag",
     "invalid_name": "Tagnamen mogen geen , ; of {'|'} bevatten.",
     "invalid_move": "Een tag kan niet binnen zijn eigen boom worden verplaatst.",
-    "delete_tree": "Deze tag en de onderliggende tags worden verwijderd. Afbeeldingen blijven behouden."
+    "delete_tree": "Deze tag en de onderliggende tags worden verwijderd. Afbeeldingen blijven behouden.",
+    "suggest": "Voorstellen",
+    "suggest_tooltip": "Bestaande tags aan deze foto koppelen met lokale AI",
+    "suggest_matched": "{count} tag(s) gevonden",
+    "suggest_already_selected": "Alle overeenkomende tags zijn al geselecteerd",
+    "suggest_no_matches": "Geen overeenkomende tags gevonden.",
+    "suggest_multilingual_hint": "Schakel het meertalige model in via Instellingen → Zoeken voor niet-Engelse tags.",
+    "suggest_failed": "Kan tags niet koppelen. Probeer het opnieuw."
   },
   "subject": {
     "title": "Onderwerpen",
@@ -796,7 +805,13 @@
       "create_montage": "Collage maken...",
       "save_xmp": "Metadata opslaan in XMP",
       "xmp_save_success": "XMP-metadata opgeslagen voor {count} bestand(en)",
-      "xmp_save_failed": "XMP opslaan mislukt voor {count} bestand(en)"
+      "xmp_save_failed": "XMP opslaan mislukt voor {count} bestand(en)",
+      "read_xmp": "Metadata lezen uit XMP",
+      "xmp_read_confirm_title": "Metadata lezen uit XMP",
+      "xmp_read_confirm": "Catalogusmetadata voor {count} geselecteerde bestand(en) overschrijven met waarden uit hun XMP-bestanden?",
+      "xmp_read_success": "XMP-metadata gelezen voor {count} bestand(en)",
+      "xmp_read_failed": "Kan XMP niet lezen voor {count} bestand(en)",
+      "xmp_read_not_found": "Geen XMP-bestand gevonden"
     },
     "location": {
       "search": "Locaties zoeken"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Inzoomen",
       "zoom_out": "Uitzoomen",
       "zoom_fit": "Passend in venster",
+      "zoom_fit_shrink_only": "Verkleinen tot vensterformaat",
       "zoom_fit_short": "Pas.",
       "af_area": "AF-gebieden tonen",
       "fullscreen": "Volledig scherm",
@@ -1467,6 +1483,7 @@
         "abyss": "Afgrond"
       },
       "theme_edit": "Thema bewerken…",
+      "theme_edit_title": "Thema bewerken - {theme}",
       "theme_colors": {
         "primary": "Accent",
         "background": "Achtergrond",
@@ -1597,8 +1614,8 @@
           "Rechts"
         ]
       },
-      "section_map": "Kaart",
-      "map_marker_size": "Grootte kaartmarkeringen",
+      "section_map": "Kaartweergave",
+      "map_marker_size": "Grootte fotomarkeringen",
       "map_marker_size_options": [
         "Klein",
         "Gemiddeld",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Viewer",
       "section_navigation": "Navigatie",
+      "fit_mode": "Aanpassingsmodus",
+      "fit_mode_shrink": "Alleen verkleinen",
+      "fit_mode_hint": "Kleine afbeeldingen blijven op 100% bij ‘Alleen verkleinen’.",
+      "show_navigator": "Navigator tonen",
       "mouse_wheel": "Muiswiel",
       "mouse_wheel_options": [
         "Vorige / volgende foto (Ctrl om te zoomen)",
@@ -1889,7 +1910,25 @@
         "Hoog",
         "Gemiddeld (aanbevolen)",
         "Laag (ruim)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "Over",
@@ -1925,8 +1964,29 @@
         "restart": "Herstarten",
         "platform_unavailable": "De update is nog niet beschikbaar voor jouw platform. Probeer het later opnieuw.",
         "failed_check": "Kan niet controleren op updates",
-        "failed_install": "Kan update niet installeren"
+        "failed_install": "Kan update niet installeren",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

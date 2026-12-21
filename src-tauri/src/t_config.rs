@@ -21,7 +21,21 @@ static APP_IDENTIFIER: OnceLock<String> = OnceLock::new();
 static CONFIG_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static CURRENT_LIBRARY_ID: RwLock<Option<String>> = RwLock::new(None);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LIBRARY_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_library_id(id: Option<String>) {
+    TEST_LIBRARY_ID.with(|cell| cell.replace(id));
+}
+
 pub fn current_library_id() -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(id) = TEST_LIBRARY_ID.with(|cell| cell.borrow().clone()) {
+        return Ok(id);
+    }
     if let Some(id) = CURRENT_LIBRARY_ID.read().map_err(|e| e.to_string())?.clone() {
         return Ok(id);
     }
@@ -894,7 +908,26 @@ pub struct LibraryInfo {
     pub total_size: i64,
 }
 
+/// Validate that a library ID is a single safe path segment and belongs to `config.libraries`.
+pub fn validate_registered_library_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('\0')
+    {
+        return Err(format!("Invalid library ID: {}", id));
+    }
+    let config = load_app_config()?;
+    if !config.libraries.iter().any(|l| l.id == id) {
+        return Err(format!("Library not found: {}", id));
+    }
+    Ok(())
+}
+
 pub fn get_library_info(id: &str) -> Result<LibraryInfo, String> {
+    validate_registered_library_id(id)?;
     let _lease = t_storage::DbConnectionLease::acquire()?;
     let db_path = t_storage::get_library_db_path(id)?;
 
@@ -909,12 +942,25 @@ pub fn get_library_info(id: &str) -> Result<LibraryInfo, String> {
     let conn = rusqlite::Connection::open(&db_path)
         .map_err(|e| format!("Failed to open library DB: {e}"))?;
 
+    let visible_query = format!(
+        "SELECT COUNT(*), COALESCE(SUM(COALESCE(a.size, 0) + COALESCE(comp.size, 0)), 0)
+         FROM afiles a
+         JOIN afolders b ON b.id = a.folder_id
+         LEFT JOIN afiles comp ON comp.id = a.live_photo_video_id
+         WHERE {} AND {}{}",
+        crate::t_sqlite::AFile::search_exclusion_condition("b"),
+        crate::t_sqlite::AFile::live_photo_companion_exclusion_condition(),
+        crate::t_sqlite::AFile::album_filter_sql("a"),
+    );
     let (file_count, total_size): (i64, i64) = conn
-        .query_row(
-            "SELECT COUNT(id), COALESCE(SUM(size), 0) FROM afiles",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(&visible_query, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .or_else(|_| {
+            conn.query_row(
+                "SELECT COUNT(id), COALESCE(SUM(size), 0) FROM afiles",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
         .unwrap_or((0, 0));
 
     drop(conn);

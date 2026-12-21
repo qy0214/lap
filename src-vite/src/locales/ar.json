@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "جارٍ نقل العناصر",
     "copying": "جارٍ نسخ العناصر",
-    "progress": "العناصر: {processed} / {total}"
+    "progress": "العناصر: {processed} / {total}",
+    "pair_update_failed": "تعذّر تحديث بعض أزواج الصور"
   },
   "import_files": {
     "title": "استيراد الملفات",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "جارٍ إنشاء الصور المصغّرة...",
     "cancel": "إلغاء",
     "incomplete": "فهرسة الوجوه غير مكتملة (الصور غير المعالجة: {count})",
-    "resume": "استئناف الفهرسة"
+    "resume": "استئناف الفهرسة",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "المفضلة"
@@ -409,7 +411,14 @@
     "add_child": "وسم فرعي جديد",
     "invalid_name": "لا يمكن أن تحتوي أسماء الوسوم على , ; أو {'|'}.",
     "invalid_move": "لا يمكن نقل وسم إلى داخل شجرته الفرعية.",
-    "delete_tree": "ستتم إزالة هذا الوسم ووسومه الفرعية. ستبقى الصور محفوظة."
+    "delete_tree": "ستتم إزالة هذا الوسم ووسومه الفرعية. ستبقى الصور محفوظة.",
+    "suggest": "اقتراح",
+    "suggest_tooltip": "مطابقة الوسوم الحالية مع هذه الصورة باستخدام الذكاء الاصطناعي المحلي",
+    "suggest_matched": "تمت مطابقة {count} وسم",
+    "suggest_already_selected": "جميع الوسوم المطابقة محددة بالفعل",
+    "suggest_no_matches": "لم يتم العثور على وسوم مطابقة.",
+    "suggest_multilingual_hint": "فعّل النموذج متعدد اللغات في الإعدادات ← البحث لمطابقة الوسوم غير الإنجليزية.",
+    "suggest_failed": "فشلت مطابقة الوسوم. حاول مرة أخرى."
   },
   "subject": {
     "title": "المواضيع",
@@ -796,7 +805,13 @@
       "create_montage": "إنشاء كولاج…",
       "save_xmp": "حفظ البيانات الوصفية إلى XMP",
       "xmp_save_success": "تم حفظ بيانات XMP الوصفية للملفات: {count}",
-      "xmp_save_failed": "تعذّر حفظ بيانات XMP الوصفية للملفات: {count}"
+      "xmp_save_failed": "تعذّر حفظ بيانات XMP الوصفية للملفات: {count}",
+      "read_xmp": "قراءة البيانات الوصفية من XMP",
+      "xmp_read_confirm_title": "قراءة البيانات الوصفية من XMP",
+      "xmp_read_confirm": "هل تريد استبدال البيانات الوصفية في المكتبة لـ {count} ملف/ملفات بالقيم الموجودة في ملفات XMP؟",
+      "xmp_read_success": "تمت قراءة بيانات XMP الوصفية لـ {count} ملف/ملفات",
+      "xmp_read_failed": "فشلت قراءة XMP لـ {count} ملف/ملفات",
+      "xmp_read_not_found": "لم يتم العثور على ملف XMP"
     },
     "location": {
       "search": "البحث عن المواقع"
@@ -1356,6 +1371,7 @@
       "zoom_in": "تكبير",
       "zoom_out": "تصغير",
       "zoom_fit": "ملاءمة للنافذة",
+      "zoom_fit_shrink_only": "تصغير ليلائم النافذة",
       "zoom_fit_short": "ملاءمة",
       "af_area": "إظهار مناطق التركيز التلقائي",
       "fullscreen": "ملء الشاشة",
@@ -1467,6 +1483,7 @@
         "abyss": "الهاوية"
       },
       "theme_edit": "تحرير السمة…",
+      "theme_edit_title": "تحرير السمة - {theme}",
       "theme_colors": {
         "primary": "لون التمييز",
         "background": "الخلفية",
@@ -1597,8 +1614,8 @@
           "يمين"
         ]
       },
-      "section_map": "الخريطة",
-      "map_marker_size": "حجم علامة الخريطة",
+      "section_map": "عرض الخريطة",
+      "map_marker_size": "حجم علامة الصورة",
       "map_marker_size_options": [
         "صغير",
         "متوسط",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "العارض",
       "section_navigation": "التنقل",
+      "fit_mode": "وضع الملاءمة",
+      "fit_mode_shrink": "تصغير فقط",
+      "fit_mode_hint": "تُعرض الصور الصغيرة بنسبة 100% في وضع التصغير فقط.",
+      "show_navigator": "إظهار نافذة التنقل",
       "mouse_wheel": "عجلة الفأرة",
       "mouse_wheel_options": [
         "الصورة السابقة / التالية (Ctrl للتكبير)",
@@ -1889,7 +1910,25 @@
         "عالية",
         "متوسطة (موصى بها)",
         "منخفضة (متساهل)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "حول",
@@ -1925,8 +1964,29 @@
         "restart": "إعادة التشغيل",
         "platform_unavailable": "التحديث غير متاح لنظامك حتى الآن. يرجى المحاولة لاحقًا.",
         "failed_check": "تعذّر التحقق من التحديثات",
-        "failed_install": "تعذّر تثبيت التحديث"
+        "failed_install": "تعذّر تثبيت التحديث",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

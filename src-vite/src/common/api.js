@@ -1185,7 +1185,11 @@ export function renameFile(fileId, filePath, newName) {
 }
 
 // One explicit action owns the backend directory index, including early failures.
-export async function withFileTransferBatch(action) {
+/**
+ * @param {(batchId: any) => Promise<any>} action
+ * @param {((error: unknown) => void) | null} [onCleanupError]
+ */
+export async function withFileTransferBatch(action, onCleanupError = null) {
   let batchId = null;
   try {
     batchId = await invoke('begin_file_transfer_batch');
@@ -1200,6 +1204,11 @@ export async function withFileTransferBatch(action) {
         await invoke('end_file_transfer_batch', { batchId });
       } catch (error) {
         console.error('Failed to end file transfer batch:', error);
+        try {
+          onCleanupError?.(error);
+        } catch (callbackError) {
+          console.error('Failed to report file transfer cleanup error:', callbackError);
+        }
       }
     }
   }
@@ -1217,6 +1226,7 @@ export async function withFileTransferBatch(action) {
 export async function moveFile(fileId, filePath, newFolderId, newFolderPath, conflictPolicy = 'keep_both', batchId = null) {
   try {
     const result = await invoke('move_file', { fileId, filePath, newFolderId, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
+    if (result?.pairingWarning) console.warn('Failed to update media pairs after moving:', result.pairingWarning);
     if(result) {
       return result;
     };
@@ -1248,13 +1258,14 @@ export async function moveFileOutsideLibrary(fileId, filePath, newFolderPath, co
  * @param {string} newFolderPath
  * @param {string} [conflictPolicy]
  * @param {number | null} [batchId]
+ * @param {number | null} [destinationFolderId]
  */
-export async function copyFile(filePath, newFolderPath, conflictPolicy = 'keep_both', batchId = null) {
+export async function copyFile(filePath, newFolderPath, conflictPolicy = 'keep_both', batchId = null, destinationFolderId = null) {
   try {
-    const result = await invoke('copy_file', { filePath, newFolderPath, conflictPolicy, batchId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
-    if(result) {
-      return result;
-    };
+    const result = await invoke('copy_file', { filePath, newFolderPath, conflictPolicy, batchId, destinationFolderId, groupRawPairs: Boolean(config.settings.groupRawJpegPairs) });
+    if (result?.indexError) console.error('Failed to index copied media:', result.indexError);
+    if (result?.pairingWarning) console.warn('Failed to update media pairs after copying:', result.pairingWarning);
+    return result;
   } catch (error) {
     console.error('Failed to copy file:', error);
   }
@@ -1864,6 +1875,15 @@ export async function applyTagsToFiles(fileIds, addTagIds, removeTagIds) {
   }
 }
 
+export async function suggestTagsForFile(libraryId, fileId, threshold, maxResults = 6) {
+  return await invoke('suggest_tags_for_file', {
+    libraryId,
+    fileId,
+    threshold,
+    maxResults,
+  });
+}
+
 // calendar
 
 // get taken dates
@@ -2176,7 +2196,7 @@ export async function dedupGetGroupItems(groupId) {
 
 // Delete explicitly selected duplicates or every removable duplicate.
 /**
- * @param {{ groupIds?: number[] | null, fileIds?: number[] | null, similarGroupId?: number | null, deleteAll?: boolean, permanently?: boolean, preview?: boolean, planToken?: string | null }} [options]
+ * @param {{ groupIds?: number[] | null, fileIds?: number[] | null, similarGroupId?: number | null, deleteAll?: boolean, permanently?: boolean, preview?: boolean, planToken?: string | null, libraryId?: string | null }} [options]
  */
 export async function dedupDelete({
   groupIds = null,
@@ -2186,11 +2206,12 @@ export async function dedupDelete({
   permanently = false,
   preview = false,
   planToken = null,
+  libraryId = libConfig._libraryId,
 } = {}) {
   try {
     return await invoke('dedup_delete', {
       request: {
-        groupIds, fileIds, similarGroupId, deleteAll, permanently, preview, planToken,
+        groupIds, fileIds, similarGroupId, deleteAll, permanently, preview, planToken, libraryId,
         groupRawPairs: Boolean(config.settings.groupRawJpegPairs),
       },
     });
@@ -2454,3 +2475,23 @@ export async function gpuPackRemove() {
 export async function listenGpuPackProgress(callback) {
   return await listen('gpu_pack_progress', callback);
 }
+
+export async function hasXmpSidecar(filePath) {
+  if (!filePath) return false;
+  try {
+    return Boolean(await invoke('has_xmp_sidecar', { filePath }));
+  } catch (error) {
+    console.error('Failed to check XMP sidecar:', error);
+    return false;
+  }
+}
+
+export async function readXmpMetadata(fileIds, libraryId) {
+  try {
+    return await invoke('read_xmp_metadata', { fileIds, libraryId });
+  } catch (error) {
+    console.error('Failed to read XMP metadata:', error);
+    throw error;
+  }
+}
+

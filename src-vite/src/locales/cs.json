@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Přesouvání položek",
     "copying": "Kopírování položek",
-    "progress": "{processed} / {total} položek"
+    "progress": "{processed} / {total} položek",
+    "pair_update_failed": "Některé páry fotografií se nepodařilo aktualizovat"
   },
   "import_files": {
     "title": "Importovat soubory",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Vytvářejí se miniatury…",
     "cancel": "Zrušit",
     "incomplete": "Indexování tváří není dokončeno (nezpracováno: {count} fotografií)",
-    "resume": "Pokračovat v indexování"
+    "resume": "Pokračovat v indexování",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Oblíbené"
@@ -409,7 +411,14 @@
     "add_child": "Nový podřízený štítek",
     "invalid_name": "Název štítku nesmí obsahovat , ; ani {'|'}.",
     "invalid_move": "Štítek nelze přesunout do jeho vlastních podřízených štítků.",
-    "delete_tree": "Tento štítek i jeho podřízené štítky budou odebrány. Obrázky zůstanou zachovány."
+    "delete_tree": "Tento štítek i jeho podřízené štítky budou odebrány. Obrázky zůstanou zachovány.",
+    "suggest": "Navrhnout",
+    "suggest_tooltip": "Přiřadit existující štítky k této fotce pomocí místní AI",
+    "suggest_matched": "Nalezeno štítků: {count}",
+    "suggest_already_selected": "Všechny odpovídající štítky jsou již vybrány",
+    "suggest_no_matches": "Nebyly nalezeny žádné odpovídající štítky.",
+    "suggest_multilingual_hint": "Pro neanglické štítky zapněte vícejazyčný model v Nastavení → Hledání.",
+    "suggest_failed": "Nepodařilo se přiřadit štítky. Zkuste to znovu."
   },
   "subject": {
     "title": "Objekty",
@@ -796,7 +805,13 @@
       "create_montage": "Vytvořit koláž…",
       "save_xmp": "Uložit metadata do XMP",
       "xmp_save_success": "Metadata XMP uložena pro tento počet souborů: {count}",
-      "xmp_save_failed": "Nepodařilo se uložit XMP pro {count} souborů"
+      "xmp_save_failed": "Nepodařilo se uložit XMP pro {count} souborů",
+      "read_xmp": "Načíst metadata z XMP",
+      "xmp_read_confirm_title": "Načíst metadata z XMP",
+      "xmp_read_confirm": "Přepsat metadata v katalogu pro {count} vybraný(ch) soubor(ů) hodnotami ze souborů XMP?",
+      "xmp_read_success": "Načtena metadata XMP pro {count} soubor(ů)",
+      "xmp_read_failed": "Nepodařilo se načíst XMP pro {count} soubor(ů)",
+      "xmp_read_not_found": "Nebyl nalezen žádný soubor XMP"
     },
     "location": {
       "search": "Hledat místa"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Přiblížit",
       "zoom_out": "Oddálit",
       "zoom_fit": "Přizpůsobit oknu",
+      "zoom_fit_shrink_only": "Zmenšit na velikost okna",
       "zoom_fit_short": "Přizp.",
       "af_area": "Zobrazit body ostření AF",
       "fullscreen": "Celá obrazovka",
@@ -1467,6 +1483,7 @@
         "abyss": "Propast"
       },
       "theme_edit": "Upravit motiv…",
+      "theme_edit_title": "Upravit motiv - {theme}",
       "theme_colors": {
         "primary": "Akcent",
         "background": "Pozadí",
@@ -1597,8 +1614,8 @@
           "Vpravo"
         ]
       },
-      "section_map": "Mapa",
-      "map_marker_size": "Velikost značky na mapě",
+      "section_map": "Zobrazení mapy",
+      "map_marker_size": "Velikost značky fotografie",
       "map_marker_size_options": [
         "Malé",
         "Střední",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Prohlížeč",
       "section_navigation": "Navigace",
+      "fit_mode": "Režim přizpůsobení",
+      "fit_mode_shrink": "Pouze zmenšit",
+      "fit_mode_hint": "V režimu Pouze zmenšit zůstávají malé obrázky na 100 %.",
+      "show_navigator": "Zobrazit navigátor",
       "mouse_wheel": "Kolečko myši",
       "mouse_wheel_options": [
         "Předchozí / další fotografie (Ctrl pro přiblížení)",
@@ -1889,7 +1910,25 @@
         "Vysoká",
         "Střední (doporučeno)",
         "Nízká (volnější)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "O aplikaci",
@@ -1925,8 +1964,29 @@
         "restart": "Restartovat",
         "platform_unavailable": "Aktualizace pro vaši platformu zatím není dostupná. Zkuste to později.",
         "failed_check": "Nepodařilo se zkontrolovat aktualizace",
-        "failed_install": "Nepodařilo se nainstalovat aktualizaci"
+        "failed_install": "Nepodařilo se nainstalovat aktualizaci",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

@@ -28,6 +28,8 @@ function setup(deferred = false) {
   let resize;
   const dependencies = {
     ...state, emit: (event, value) => events.push({ event, value }), triggerRef: () => {},
+    getFitScale: (containerWidth, containerHeight, width, height) =>
+      Math.min(containerWidth / width, containerHeight / height),
     requestAnimationFrame: () => {}, setTimeout: () => {}, clearTimeout: () => {},
     watch: (_, callback) => { resize = callback; return () => {}; },
   };

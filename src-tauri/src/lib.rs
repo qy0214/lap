@@ -106,57 +106,6 @@ fn bench_eprintln(text: &str) {
     }
 }
 
-/// Write fatal panics to a file before the process dies.
-///
-/// The release build uses `panic = "abort"` and the Windows GUI subsystem has no
-/// console, so a panic used to make the app vanish with no trace anywhere: no
-/// stdout, no Windows Application Error entry, nothing to debug from. The hook
-/// runs before the abort and appends a timestamped record with a backtrace.
-fn install_panic_log() {
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(|| {
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let path = std::env::var("LOCALAPPDATA").map_or_else(|_| std::path::PathBuf::from("lap-crash.log"), |base| {
-                    std::path::Path::new(&base)
-                        .join("com.julyx10.lap")
-                        .join("crash.log")
-                });
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let location = info
-                .location().map_or_else(|| "unknown".to_string(), |l| format!("{}:{}", l.file(), l.line()));
-            let payload = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".to_string());
-            let record = format!(
-                "=== {} ===\nthread: {:?}\nlocation: {}\nmessage: {}\nbacktrace:\n{}\n\n",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
-                std::thread::current().name().unwrap_or("<unnamed>"),
-                location,
-                payload,
-                std::backtrace::Backtrace::force_capture()
-            );
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
-                let _ = file.write_all(record.as_bytes());
-                let _ = file.flush();
-            }
-            default_hook(info);
-        }));
-    });
-}
-
 /// Hidden `ep-probe` sub-command: try one execution provider in a throwaway
 /// process. Prints a JSON line and exits 0 only when a real inference ran.
 fn run_ep_probe_if_requested() -> Option<i32> {
@@ -307,10 +256,6 @@ fn run_catalog_maintenance<M, L, F, V>(
 /// Starts the Tauri application.
 #[tokio::main]
 pub async fn run() {
-    // The old hook only wrote to stderr, which the Windows GUI subsystem does
-    // not have: a panic therefore left no trace at all. Log it to disk instead.
-    install_panic_log();
-
     // If the optional CUDA accelerator pack is installed, make its DLLs
     // discoverable before any inference session exists (CUDA provider + cuDNN).
     t_gpu_pack::prepare_dll_search_path();
@@ -444,6 +389,10 @@ pub async fn run() {
         std::process::exit(exit_code);
     }
 
+    let context = tauri::generate_context!();
+    t_config::set_app_identifier(&context.config().identifier);
+    t_log::init();
+
     let startup = t_startup::StartupState::default();
     let builder = tauri::Builder::default();
     let builder = t_protocol::register_protocols(builder);
@@ -457,14 +406,39 @@ pub async fn run() {
         None => builder,
     };
 
+    let window_state_flags = tauri_plugin_window_state::StateFlags::all()
+        & !tauri_plugin_window_state::StateFlags::VISIBLE;
+    // Windows preview fullscreen is temporary and is owned by the frontend.
+    // Restoring it here can leave the window in fullscreen state at startup.
+    #[cfg(target_os = "windows")]
+    let window_state_flags =
+        window_state_flags & !tauri_plugin_window_state::StateFlags::FULLSCREEN;
+
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<_, ()>::new("fullscreen-client-area")
+            .on_window_ready(|window| {
+                if matches!(window.label(), "main" | "imageviewer") {
+                    if let Err(error) = window
+                        .hwnd()
+                        .map(|hwnd| windows::Win32::Foundation::HWND(hwnd.0))
+                        .map_err(std::io::Error::other)
+                        .and_then(windows_fullscreen::install)
+                    {
+                        crate::t_log::lap_warn!(
+                            "Failed to install fullscreen client area handler: {error}"
+                        );
+                    }
+                }
+            })
+            .build(),
+    );
+
     let run_result = builder
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 // Let the frontend show the window after its first themed render.
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        & !tauri_plugin_window_state::StateFlags::VISIBLE,
-                )
+                .with_state_flags(window_state_flags)
                 .build(),
         )
         .plugin(tauri_plugin_os::init())
@@ -502,7 +476,6 @@ pub async fn run() {
         .setup(|_app| {
             t_startup::mark(_app.handle(), "setup-started");
             t_video::init_ffmpeg_path(_app.handle());
-            t_config::set_app_identifier(&_app.config().identifier);
             t_menu::install_app_menu(_app.handle())?;
 
             #[cfg(not(target_os = "macos"))]
@@ -672,7 +645,8 @@ pub async fn run() {
         .on_menu_event(|app, event| {
             t_menu::handle_menu_event(app, event);
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(t_log::trace_invokes(tauri::generate_handler![
+            t_log::log_frontend_error,
             t_startup::record_startup_stage,
             t_startup::finish_startup,
             t_startup::get_ai_initialization_status,
@@ -861,6 +835,8 @@ pub async fn run() {
             t_cmds::get_xmp_import_settings,
             t_cmds::set_xmp_import_settings,
             t_cmds::save_xmp_metadata,
+            t_cmds::has_xmp_sidecar,
+            t_cmds::read_xmp_metadata,
             t_cmds::get_xmp_writeback_status,
             t_cmds::set_xmp_auto_write,
             t_cmds::resolve_xmp_writeback,
@@ -898,6 +874,7 @@ pub async fn run() {
             t_cmds::download_multilingual_image_search_model,
             t_cmds::cancel_multilingual_image_search_model_download,
             t_cmds::generate_embedding,
+            t_cmds::suggest_tags_for_file,
             t_cmds::prune_missing_files,
             t_cmds::purge_thumbnail_cache,
             t_cmds::search_similar_images,
@@ -942,24 +919,23 @@ pub async fn run() {
             t_cmds::backup_databases,
             t_cmds::parse_backup_file,
             t_cmds::restore_databases,
-        ])
-        .build(tauri::generate_context!());
+        ]))
+        .build(context);
 
     match run_result {
         Ok(app) => {
             app.run(move |app_handle, event| match event {
                 tauri::RunEvent::Ready => {
+                    t_log::info("app", "Application ready");
                     if aptabase_enabled {
                         let _ = app_handle.track_event("app_started", None);
                     }
                 }
                 tauri::RunEvent::Exit => {
+                    t_log::info("app", "Application exiting");
                     metadata::xmp::writeback::shutdown();
                     t_utils::clear_active_index_markers_on_exit();
-                    if aptabase_enabled {
-                        let _ = app_handle.track_event("app_exited", None);
-                        app_handle.flush_events_blocking();
-                    }
+                    t_log::flush_pending();
                 }
 
                 // macOS: clicking the Dock icon of a running app reopens it.
@@ -975,8 +951,47 @@ pub async fn run() {
             });
         }
         Err(err) => {
-            crate::t_log::lap_warn!("Error while running application: {err}");
+            t_log::error("app", &format!("Error while running application: {err}"));
+            t_log::flush_pending();
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_fullscreen {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WM_NCCALCSIZE, WS_CAPTION},
+        },
+    };
+
+    pub(super) fn install(hwnd: HWND) -> std::io::Result<()> {
+        if unsafe { SetWindowSubclass(hwnd, Some(fullscreen_client_area), 1, 0) }.as_bool() {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    unsafe extern "system" fn fullscreen_client_area(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        if message == WM_NCCALCSIZE && wparam.0 != 0 {
+            let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+            // Tao keeps WS_CAPTION for normal undecorated windows and removes it
+            // for fullscreen. Skip Tao's maximized work-area clipping in that mode.
+            if style & WS_CAPTION.0 == 0 {
+                return LRESULT(0);
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
 }
 

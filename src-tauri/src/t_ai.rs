@@ -31,6 +31,7 @@ pub struct AiEngine {
     vision_model: Option<Session>,
     tokenizer: Option<Tokenizer>,
     text_model_kind: ImageSearchTextModel,
+    tag_vectors: std::collections::HashMap<String, (Vec<f32>, f32)>,
 }
 
 /// Intra-op threads for the CLIP sessions.
@@ -196,6 +197,7 @@ impl AiEngine {
             vision_model: None,
             tokenizer: None,
             text_model_kind: ImageSearchTextModel::Default,
+            tag_vectors: std::collections::HashMap::new(),
         }
     }
 
@@ -322,6 +324,7 @@ impl AiEngine {
             self.text_model_kind = previous_model_kind;
             return Err(error);
         }
+        self.tag_vectors.clear();
         Ok(())
     }
 
@@ -341,6 +344,20 @@ impl AiEngine {
 
     pub fn is_loaded(&self) -> bool {
         self.text_model.is_some() && self.vision_model.is_some() && self.tokenizer.is_some()
+    }
+
+    pub fn text_model_kind(&self) -> ImageSearchTextModel {
+        self.text_model_kind
+    }
+
+    pub fn cached_text_vector(&mut self, text: &str) -> Result<(&[f32], f32), String> {
+        if !self.tag_vectors.contains_key(text) {
+            let vector = self.encode_text(text)?;
+            let norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+            self.tag_vectors.insert(text.to_owned(), (vector, norm));
+        }
+        let (vector, norm) = &self.tag_vectors[text];
+        Ok((vector.as_slice(), *norm))
     }
 
     pub fn encode_text(&mut self, text: &str) -> Result<Vec<f32>, String> {
@@ -397,8 +414,10 @@ impl AiEngine {
             (vals, false)
         } else if let Some(vals) = outputs.get("last_hidden_state") {
             (vals, true)
-        } else {
+        } else if outputs.len() > 0 {
             (&outputs[0], true)
+        } else {
+            return Err("Text ONNX model returned no outputs".to_string());
         };
 
         Self::extract_text_embedding(embedding, first_token_only)
@@ -478,8 +497,10 @@ impl AiEngine {
             vals
         } else if let Some(vals) = outputs.get("image_embeds") {
             vals
-        } else {
+        } else if outputs.len() > 0 {
             &outputs[0]
+        } else {
+            return Err("Vision ONNX model returned no outputs".to_string());
         };
 
         let (shape, embedding_data) = embedding

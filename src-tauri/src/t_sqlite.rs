@@ -40,6 +40,8 @@ use walkdir::WalkDir;
 // `t_sqlite_query`, but their public paths stay the same for every caller.
 pub use crate::t_sqlite_query::{ACamera, AGpsMapPoint, ALens, ALocation};
 
+type FileFlagsEntry = (i64, bool, bool, bool);
+
 // Person and face queries, split out to keep this file navigable. The types move
 // with their `impl` blocks and are re-exported, so every call path is unchanged.
 mod person;
@@ -132,6 +134,11 @@ fn recent_refresh_failure(key: &str, version: &str) -> Option<(String, bool)> {
     failures.remove(key);
     None
 }
+pub(crate) fn has_recent_xmp_import_failure(file_id: i64, path: &str) -> bool {
+    recent_refresh_failure(&refresh_failure_key("metadata", file_id), &metadata_failure_version(path))
+        .is_some_and(|(message, warning)| warning && message.starts_with("XMP import failed:"))
+}
+
 fn remember_refresh_failure(key: String, version: String, message: String, warning: bool) {
     if let Ok(mut failures) = REFRESH_FAILURES
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -1020,7 +1027,7 @@ impl AFolder {
         Ok(result)
     }
 
-    pub fn get_flags_many(paths: &[String]) -> Result<HashMap<String, (bool, bool, bool)>, String> {
+    pub fn get_flags_many(paths: &[String]) -> Result<HashMap<String, FileFlagsEntry>, String> {
         let mut flags = HashMap::new();
         if paths.is_empty() {
             return Ok(flags);
@@ -1029,7 +1036,7 @@ impl AFolder {
         for path_chunk in paths.chunks(500) {
             let placeholders = vec!["?"; path_chunk.len()].join(", ");
             let query = format!(
-                "SELECT path, COALESCE(is_favorite, 0), COALESCE(is_excluded_from_search, 0),
+                "SELECT path, id, COALESCE(is_favorite, 0), COALESCE(is_excluded_from_search, 0),
                     EXISTS(SELECT 1 FROM folder_scan_state s
                         WHERE s.folder_id = afolders.id AND s.scanner = '{}')
                 FROM afolders WHERE path IN ({})",
@@ -1038,12 +1045,12 @@ impl AFolder {
             let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(path_chunk.iter()), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0, row.get::<_, i64>(2)? != 0, row.get::<_, bool>(3)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)? != 0, row.get::<_, i64>(3)? != 0, row.get::<_, bool>(4)?))
                 })
                 .map_err(|e| e.to_string())?;
             for row in rows {
-                let (path, favorite, excluded, scanned) = row.map_err(|e| e.to_string())?;
-                flags.insert(path, (favorite, excluded, scanned));
+                let (path, id, favorite, excluded, scanned) = row.map_err(|e| e.to_string())?;
+                flags.insert(path, (id, favorite, excluded, scanned));
             }
         }
         Ok(flags)
@@ -1069,11 +1076,11 @@ impl AFolder {
         let sep = std::path::MAIN_SEPARATOR_STR.replace('\'', "''");
 
         let query = format!(
-            "SELECT a.id, a.album_id, a.name, a.path, a.created_at, a.modified_at, a.is_favorite,
+            "SELECT af.id, af.album_id, af.name, af.path, af.created_at, af.modified_at, af.is_favorite,
                 EXISTS (
                     SELECT 1 FROM afolders xf
                     WHERE COALESCE(xf.is_excluded_from_search, 0) = 1
-                    AND xf.album_id = a.album_id
+                    AND xf.album_id = af.album_id
                     AND (
                         a.path = xf.path
                         OR instr(a.path, xf.path || '{sep}') = 1
@@ -2559,7 +2566,10 @@ impl AThumb {
     pub fn clean_unused_cache(library_id: Option<&str>) -> Result<ThumbnailCacheCleanupResult, String> {
         // Resolve target library: explicit id (any library) or current (legacy behavior).
         let target_library_id = match library_id {
-            Some(id) if !id.is_empty() => id.to_string(),
+            Some(id) if !id.is_empty() => {
+                crate::t_config::validate_registered_library_id(id)?;
+                id.to_string()
+            }
             _ => Self::get_current_library_id(),
         };
 
@@ -3567,6 +3577,7 @@ impl AThumb {
 
         conditions.push("a.folder_id = ?".to_string());
         params.push(&folder_id);
+        conditions.push(AFile::live_photo_companion_exclusion_condition());
 
         if let Some(condition) = AFile::build_browser_file_type_condition(file_type) {
             conditions.push(condition);
@@ -6669,7 +6680,7 @@ mod album_relink_tests {
             .unwrap();
         assert_eq!(
             Path::new(&path),
-            fs::canonicalize(&c.target).unwrap().join("child")
+            t_utils::strip_windows_verbatim_prefix(fs::canonicalize(&c.target).unwrap()).join("child")
         );
         assert_eq!(
             c.conn
@@ -6981,9 +6992,11 @@ pub(crate) mod scan_test_support {
     pub struct Catalog(pub PathBuf);
     impl Catalog {
         pub fn new() -> Self {
-            let fixture = Self(std::env::temp_dir().join(format!("lap-directory-scan-{}", uuid::Uuid::new_v4())));
+            let id = uuid::Uuid::new_v4().to_string();
+            let fixture = Self(std::env::temp_dir().join(format!("lap-directory-scan-{id}")));
             fs::create_dir_all(&fixture.0).unwrap();
             TEST_DB_PATH.with(|path| path.replace(Some(fixture.0.join("catalog.db").to_str().unwrap().to_owned())));
+            crate::t_config::set_test_library_id(Some(format!("test-library-{id}")));
             create_db_internal().unwrap();
             fixture
         }
@@ -7002,6 +7015,7 @@ pub(crate) mod scan_test_support {
     impl Drop for Catalog {
         fn drop(&mut self) {
             TEST_DB_PATH.with(|path| path.replace(None));
+            crate::t_config::set_test_library_id(None);
             let _ = fs::remove_dir_all(&self.0);
         }
     }

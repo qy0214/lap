@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Elemek áthelyezése",
     "copying": "Elemek másolása",
-    "progress": "{processed} / {total} elem"
+    "progress": "{processed} / {total} elem",
+    "pair_update_failed": "Néhány fotópár frissítése nem sikerült"
   },
   "import_files": {
     "title": "Fájlok importálása",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Bélyegképek készítése...",
     "cancel": "Mégse",
     "incomplete": "Az arcindexelés hiányos ({count} feldolgozatlan fotó)",
-    "resume": "Indexelés folytatása"
+    "resume": "Indexelés folytatása",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Kedvencek"
@@ -409,7 +411,14 @@
     "add_child": "Új gyermekcímke",
     "invalid_name": "A címkenév nem tartalmazhat , ; vagy {'|'} karaktert.",
     "invalid_move": "A címke nem helyezhető át a saját részfájába.",
-    "delete_tree": "A címke és az alcímkéi eltávolításra kerülnek. A képek megmaradnak."
+    "delete_tree": "A címke és az alcímkéi eltávolításra kerülnek. A képek megmaradnak.",
+    "suggest": "Javaslat",
+    "suggest_tooltip": "Meglévő címkék párosítása ehhez a fotóhoz helyi AI segítségével",
+    "suggest_matched": "{count} címke egyezett",
+    "suggest_already_selected": "Minden egyező címke már ki van választva",
+    "suggest_no_matches": "Nem található egyező címke.",
+    "suggest_multilingual_hint": "Nem angol címkékhez kapcsold be a többnyelvű modellt a Beállítások → Keresés menüben.",
+    "suggest_failed": "Nem sikerült címkéket párosítani. Próbáld újra."
   },
   "subject": {
     "title": "Témák",
@@ -796,7 +805,13 @@
       "create_montage": "Kollázs készítése...",
       "save_xmp": "Metaadatok mentése XMP-be",
       "xmp_save_success": "XMP-metaadatok mentve {count} fájlhoz",
-      "xmp_save_failed": "Az XMP mentése sikertelen {count} fájlnál"
+      "xmp_save_failed": "Az XMP mentése sikertelen {count} fájlnál",
+      "read_xmp": "Metaadatok beolvasása XMP-ből",
+      "xmp_read_confirm_title": "Metaadatok beolvasása XMP-ből",
+      "xmp_read_confirm": "Felülírja {count} kijelölt fájl katalógus-metaadatait az XMP fájlokból származó értékekkel?",
+      "xmp_read_success": "XMP-metaadatok beolvasva {count} fájlhoz",
+      "xmp_read_failed": "Nem sikerült beolvasni az XMP-t {count} fájlhoz",
+      "xmp_read_not_found": "Nem található XMP fájl"
     },
     "location": {
       "search": "Helyszínek keresése"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Nagyítás",
       "zoom_out": "Kicsinyítés",
       "zoom_fit": "Ablakhoz igazítás",
+      "zoom_fit_shrink_only": "Kicsinyítés az ablakhoz",
       "zoom_fit_short": "Igaz.",
       "af_area": "AF-területek megjelenítése",
       "fullscreen": "Teljes képernyő",
@@ -1467,6 +1483,7 @@
         "abyss": "Mélység"
       },
       "theme_edit": "Téma szerkesztése…",
+      "theme_edit_title": "Téma szerkesztése - {theme}",
       "theme_colors": {
         "primary": "Kiemelés",
         "background": "Háttér",
@@ -1597,8 +1614,8 @@
           "Jobbra"
         ]
       },
-      "section_map": "Térkép",
-      "map_marker_size": "Térképjelölő mérete",
+      "section_map": "Térképnézet",
+      "map_marker_size": "Fényképjelölő mérete",
       "map_marker_size_options": [
         "Kicsi",
         "Közepes",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Néző",
       "section_navigation": "Navigáció",
+      "fit_mode": "Illesztési mód",
+      "fit_mode_shrink": "Csak kicsinyítés",
+      "fit_mode_hint": "A kis képek 100%-os méretűek maradnak Csak kicsinyítés módban.",
+      "show_navigator": "Navigátor megjelenítése",
       "mouse_wheel": "Egérgörgő",
       "mouse_wheel_options": [
         "Előző / következő fotó (Ctrl: nagyítás)",
@@ -1889,7 +1910,25 @@
         "Magas",
         "Közepes (ajánlott)",
         "Alacsony (laza)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "Névjegy",
@@ -1925,8 +1964,29 @@
         "restart": "Újraindítás",
         "platform_unavailable": "A frissítés még nem érhető el az Ön platformjára. Próbálja újra később.",
         "failed_check": "Nem sikerült ellenőrizni a frissítéseket",
-        "failed_install": "Nem sikerült telepíteni a frissítést"
+        "failed_install": "Nem sikerült telepíteni a frissítést",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

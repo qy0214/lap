@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Öğeler taşınıyor",
     "copying": "Öğeler kopyalanıyor",
-    "progress": "{processed} / {total} öğe"
+    "progress": "{processed} / {total} öğe",
+    "pair_update_failed": "Bazı fotoğraf çiftleri güncellenemedi"
   },
   "import_files": {
     "title": "Dosya içe aktar",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Küçük resimler oluşturuluyor...",
     "cancel": "İptal",
     "incomplete": "Yüz dizine ekleme tamamlanmadı ({count} fotoğraf işlenmedi)",
-    "resume": "Dizine eklemeye devam et"
+    "resume": "Dizine eklemeye devam et",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Favoriler"
@@ -409,7 +411,14 @@
     "add_child": "Yeni alt etiket",
     "invalid_name": "Etiket adları , ; veya {'|'} karakterlerini içeremez.",
     "invalid_move": "Bir etiket kendi alt ağacına taşınamaz.",
-    "delete_tree": "Bu etiket ve alt etiketleri kaldırılacak. Fotoğraflar korunacak."
+    "delete_tree": "Bu etiket ve alt etiketleri kaldırılacak. Fotoğraflar korunacak.",
+    "suggest": "Öner",
+    "suggest_tooltip": "Yerel yapay zeka ile mevcut etiketleri bu fotoğrafla eşleştir",
+    "suggest_matched": "{count} etiket eşleşti",
+    "suggest_already_selected": "Eşleşen tüm etiketler zaten seçili",
+    "suggest_no_matches": "Eşleşen etiket bulunamadı.",
+    "suggest_multilingual_hint": "İngilizce dışındaki etiketler için Ayarlar → Arama bölümünden çok dilli modeli etkinleştirin.",
+    "suggest_failed": "Etiketler eşleştirilemedi. Tekrar deneyin."
   },
   "subject": {
     "title": "Konular",
@@ -796,7 +805,13 @@
       "create_montage": "Kolaj oluştur...",
       "save_xmp": "Meta verileri XMP'ye kaydet",
       "xmp_save_success": "{count} dosya için XMP meta verileri kaydedildi",
-      "xmp_save_failed": "{count} dosya için XMP kaydedilemedi"
+      "xmp_save_failed": "{count} dosya için XMP kaydedilemedi",
+      "read_xmp": "Meta verileri XMP'den oku",
+      "xmp_read_confirm_title": "Meta verileri XMP'den oku",
+      "xmp_read_confirm": "Seçili {count} dosyanın katalog meta verileri XMP dosyalarındaki değerlerle üzerine yazılsın mı?",
+      "xmp_read_success": "{count} dosya için XMP meta verileri okundu",
+      "xmp_read_failed": "{count} dosya için XMP okunamadı",
+      "xmp_read_not_found": "XMP dosyası bulunamadı"
     },
     "location": {
       "search": "Konumlarda ara"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Yakınlaştır",
       "zoom_out": "Uzaklaştır",
       "zoom_fit": "Pencereye sığdır",
+      "zoom_fit_shrink_only": "Pencereye sığacak şekilde küçült",
       "zoom_fit_short": "Sığdır",
       "af_area": "AF alanlarını göster",
       "fullscreen": "Tam ekran",
@@ -1467,6 +1483,7 @@
         "abyss": "Uçurum"
       },
       "theme_edit": "Temayı düzenle…",
+      "theme_edit_title": "Temayı düzenle - {theme}",
       "theme_colors": {
         "primary": "Vurgu",
         "background": "Arka plan",
@@ -1597,8 +1614,8 @@
           "Sağ"
         ]
       },
-      "section_map": "Harita",
-      "map_marker_size": "Harita işareti boyutu",
+      "section_map": "Harita görünümü",
+      "map_marker_size": "Fotoğraf işareti boyutu",
       "map_marker_size_options": [
         "Küçük",
         "Orta",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Görüntüleyici",
       "section_navigation": "Gezinme",
+      "fit_mode": "Sığdırma modu",
+      "fit_mode_shrink": "Yalnızca küçült",
+      "fit_mode_hint": "Yalnızca küçült modunda küçük görseller %100 ölçekte kalır.",
+      "show_navigator": "Gezgini göster",
       "mouse_wheel": "Fare tekerleği",
       "mouse_wheel_options": [
         "Önceki / Sonraki fotoğraf (yakınlaştırmak için Ctrl)",
@@ -1889,7 +1910,25 @@
         "Yüksek",
         "Orta (önerilen)",
         "Düşük (gevşek)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "Hakkında",
@@ -1925,8 +1964,29 @@
         "restart": "Yeniden başlat",
         "platform_unavailable": "Güncelleme henüz platformunuz için mevcut değil. Lütfen daha sonra tekrar deneyin.",
         "failed_check": "Güncellemeler denetlenemedi",
-        "failed_install": "Güncelleme yüklenemedi"
+        "failed_install": "Güncelleme yüklenemedi",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

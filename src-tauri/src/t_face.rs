@@ -1221,6 +1221,9 @@ impl FaceEngine {
         // Optimization: For small images (like thumbnails ~512px), use their native size slightly rounded up.
         // For large images, downscale to 640px max dimension.
         let max_dim = original_width.max(original_height);
+        if max_dim <= 0.0 || !max_dim.is_finite() {
+            return Ok(Vec::new());
+        }
         let target_size = if max_dim < 640.0 {
             // Round up to nearest multiple of 32
             t_utils::px_u32(max_dim).div_ceil(32) * 32
@@ -1765,9 +1768,11 @@ pub fn run_face_indexing(
     let epsilon = cluster_epsilon.unwrap_or(0.42);
     let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
 
+    let scan_library_id = crate::t_config::current_library_id()?;
+
     // Check if already running
     {
-        let mut running = status_token.lock().unwrap();
+        let mut running = status_token.lock().unwrap_or_else(|e| e.into_inner());
         if *running {
             return Err("Face indexing is already running".to_string());
         }
@@ -1775,15 +1780,23 @@ pub fn run_face_indexing(
     }
 
     // Reset cancellation flag
-    *cancel_token.lock().unwrap() = false;
+    *cancel_token.lock().unwrap_or_else(|e| e.into_inner()) = false;
 
     // Reset progress
     {
-        let mut progress = progress_token.lock().unwrap();
+        let mut progress = progress_token.lock().unwrap_or_else(|e| e.into_inner());
         progress.current = 0;
         progress.total = 0;
         progress.faces_found = 0;
         progress.phase = "indexing".to_string();
+    }
+
+    struct FaceStatusGuard(Arc<Mutex<bool>>);
+    impl Drop for FaceStatusGuard {
+        fn drop(&mut self) {
+            let mut running = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            *running = false;
+        }
     }
 
     // Heavy, blocking work (200k-file scans, ONNX inference, clustering) must not
@@ -1791,10 +1804,10 @@ pub fn run_face_indexing(
     // the UI responsive, which is exactly how a huge library "freezes" the app.
     tauri::async_runtime::spawn_blocking(move || {
         // 1. Initialization
+        let _status_guard = FaceStatusGuard(status_token.clone());
         let reset_status = || {
-            if let Ok(mut running) = status_token.lock() {
-                *running = false;
-            }
+            let mut running = status_token.lock().unwrap_or_else(|e| e.into_inner());
+            *running = false;
         };
 
         // Models are loaded lazily per worker inside the pool (step 3);
@@ -2165,7 +2178,7 @@ pub fn run_face_indexing(
         let producer_queue = Arc::clone(&queue);
         let producer_cancel = cancel_token.clone();
         let producer_app = app_handle.clone();
-        let producer_library_id = crate::t_config::current_library_id().unwrap_or_default();
+        let producer_library_id = scan_library_id.clone();
         let producer = std::thread::spawn(move || {
             // Closes the queue even if this thread panics, so workers (and thus
             // the consumer) never wait forever for more tasks.
@@ -2176,8 +2189,12 @@ pub fn run_face_indexing(
             const PREWARM_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
             let mut cancelled_by_producer = false;
             let mut index = 0usize;
+            let library_active = || {
+                crate::t_config::current_library_id().ok().as_deref()
+                    == Some(producer_library_id.as_str())
+            };
             'chunks: while index < files.len() {
-                if *producer_cancel.lock().unwrap() {
+                if *producer_cancel.lock().unwrap() || !library_active() {
                     cancelled_by_producer = true;
                     break;
                 }
@@ -2186,11 +2203,13 @@ pub fn run_face_indexing(
                 for (i, (file_id, file_path, width, height)) in
                     files.iter().enumerate().take(end).skip(index)
                 {
-                    if *producer_cancel.lock().unwrap() {
+                    if *producer_cancel.lock().unwrap() || !library_active() {
                         cancelled_by_producer = true;
                         break;
                     }
-                    let thumb = t_sqlite::AThumb::fetch(*file_id);
+                    let thumb = crate::t_cmds::with_current_library(&producer_library_id, || {
+                        t_sqlite::AThumb::fetch(*file_id)
+                    });
                     if let Ok(Some(thumb)) = &thumb {
                         if let Some(bytes) = &thumb.thumb_data {
                             if !producer_queue.push(FaceTask {
@@ -2255,7 +2274,7 @@ pub fn run_face_indexing(
                     break;
                 }
                 for i in missing {
-                    if *producer_cancel.lock().unwrap() {
+                    if *producer_cancel.lock().unwrap() || !library_active() {
                         cancelled_by_producer = true;
                         break;
                     }
@@ -2263,11 +2282,13 @@ pub fn run_face_indexing(
                     let wait_start = Instant::now();
                     let mut bytes: Option<Vec<u8>> = None;
                     loop {
-                        if *producer_cancel.lock().unwrap() {
+                        if *producer_cancel.lock().unwrap() || !library_active() {
                             cancelled_by_producer = true;
                             break;
                         }
-                        match t_sqlite::AThumb::fetch(*file_id) {
+                        match crate::t_cmds::with_current_library(&producer_library_id, || {
+                            t_sqlite::AThumb::fetch(*file_id)
+                        }) {
                             Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
                                 bytes = thumb.thumb_data;
                                 break;
@@ -2318,7 +2339,18 @@ pub fn run_face_indexing(
         let index_started = Instant::now();
         let mut last_emit_at = Instant::now();
         let mut last_emit_current = processed_count;
+        let mut library_switched = false;
         while let Ok(outcome) = result_rx.recv() {
+            if !library_switched
+                && crate::t_config::current_library_id().ok().as_deref()
+                    != Some(scan_library_id.as_str())
+            {
+                library_switched = true;
+            }
+            if library_switched {
+                cancelled = true;
+                continue;
+            }
             match outcome {
                 FaceTaskOutcome::WorkerStopped(reason) => {
                     eprintln!("Face worker stopped early: {reason}");
@@ -2445,7 +2477,7 @@ pub fn run_face_indexing(
 
         // 4. Clustering
         {
-            let mut progress = progress_token.lock().unwrap();
+            let mut progress = progress_token.lock().unwrap_or_else(|e| e.into_inner());
             progress.phase = "clustering".to_string();
         }
 
@@ -2460,30 +2492,34 @@ pub fn run_face_indexing(
         );
 
         let cancel_token_cluster = cancel_token.clone();
-        let total_persons = match t_cluster::cluster_faces(
-            epsilon,
-            |progress| {
-                let _ = app_handle.emit(
-                    "cluster_progress",
-                    serde_json::json!({
-                        "phase": progress.phase,
-                        "current": progress.current,
-                        "total": progress.total,
-                    }),
-                );
-            },
-            || {
-                // Check if user has cancelled
-                *cancel_token_cluster.lock().unwrap()
-            },
-        ) {
+        let cluster_library_id = scan_library_id.clone();
+        let total_persons = match crate::t_cmds::with_current_library(&scan_library_id, || {
+            t_cluster::cluster_faces(
+                epsilon,
+                |progress| {
+                    let _ = app_handle.emit(
+                        "cluster_progress",
+                        serde_json::json!({
+                            "phase": progress.phase,
+                            "current": progress.current,
+                            "total": progress.total,
+                        }),
+                    );
+                },
+                || {
+                    *cancel_token_cluster.lock().unwrap_or_else(|e| e.into_inner())
+                        || crate::t_config::current_library_id().ok().as_deref() != Some(cluster_library_id.as_str())
+                },
+            )
+        }) {
             Ok(count) => count,
             Err(e) => {
                 eprintln!("Clustering failed: {e}");
                 0
             }
         };
-        let cancelled_during_cluster = *cancel_token.lock().unwrap();
+        let cancelled_during_cluster = *cancel_token.lock().unwrap_or_else(|e| e.into_inner())
+            || crate::t_config::current_library_id().ok().as_deref() != Some(scan_library_id.as_str());
 
         // 5. Finished
         let _ = app_handle.emit(

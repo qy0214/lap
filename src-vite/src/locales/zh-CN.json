@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "正在移动项目",
     "copying": "正在复制项目",
-    "progress": "{processed} / {total} 项"
+    "progress": "{processed} / {total} 项",
+    "pair_update_failed": "部分照片配对无法更新"
   },
   "import_files": {
     "title": "导入文件",
@@ -410,7 +411,14 @@
     "add_child": "新建子标签",
     "invalid_name": "标签名称不能包含 , ; {'|'}。",
     "invalid_move": "不能将标签移动到自身或其子标签下。",
-    "delete_tree": "将移除此标签及其子标签，保留照片。"
+    "delete_tree": "将移除此标签及其子标签，保留照片。",
+    "suggest": "自动匹配",
+    "suggest_tooltip": "使用本地 AI 从已有标签中匹配当前照片",
+    "suggest_matched": "已匹配 {count} 个标签",
+    "suggest_already_selected": "匹配的标签均已选中",
+    "suggest_no_matches": "未匹配到相关标签。",
+    "suggest_multilingual_hint": "如需匹配非英文标签，请在「设置 → 搜索」中启用多语言模型。",
+    "suggest_failed": "标签匹配失败，请重试。"
   },
   "subject": {
     "title": "主题",
@@ -797,7 +805,13 @@
       "create_montage": "创建拼图...",
       "save_xmp": "保存元数据到 XMP",
       "xmp_save_success": "已保存 {count} 个文件的 XMP 元数据",
-      "xmp_save_failed": "{count} 个文件的 XMP 保存失败"
+      "xmp_save_failed": "{count} 个文件的 XMP 保存失败",
+      "read_xmp": "从 XMP 读取元数据",
+      "xmp_read_confirm_title": "从 XMP 读取元数据",
+      "xmp_read_confirm": "确定用磁盘上的 XMP 文件覆盖已选 {count} 个文件在图库中的元数据吗？",
+      "xmp_read_success": "已从 XMP 读取 {count} 个文件的元数据",
+      "xmp_read_failed": "{count} 个文件的 XMP 读取失败",
+      "xmp_read_not_found": "未找到 XMP 文件"
     },
     "location": {
       "search": "搜索地点"
@@ -1357,6 +1371,7 @@
       "zoom_in": "放大",
       "zoom_out": "缩小",
       "zoom_fit": "适应窗口",
+      "zoom_fit_shrink_only": "缩小至适应窗口",
       "zoom_fit_short": "适应",
       "af_area": "显示自动对焦区域",
       "fullscreen": "全屏",
@@ -1468,6 +1483,7 @@
         "abyss": "深渊"
       },
       "theme_edit": "编辑主题…",
+      "theme_edit_title": "编辑主题 - {theme}",
       "theme_colors": {
         "primary": "强调色",
         "background": "背景色",
@@ -1598,8 +1614,8 @@
           "右侧"
         ]
       },
-      "section_map": "地图",
-      "map_marker_size": "地图标记尺寸",
+      "section_map": "地图视图",
+      "map_marker_size": "照片标记大小",
       "map_marker_size_options": [
         "小",
         "中",
@@ -1610,6 +1626,10 @@
     "image_view": {
       "title": "查看器",
       "section_navigation": "导航",
+      "fit_mode": "适应模式",
+      "fit_mode_shrink": "仅缩小",
+      "fit_mode_hint": "选择「仅缩小」时，小图保持 100% 显示。",
+      "show_navigator": "显示导航器",
       "mouse_wheel": "鼠标滚轮",
       "mouse_wheel_options": [
         "上一张/下一张照片 (Ctrl 缩放)",

@@ -1,6 +1,8 @@
 // Moved out of t_sqlite.rs (S11) to keep the catalog module navigable.
 use super::*;
 
+type FolderFileStats = HashMap<String, (i64, Option<i64>, i64)>;
+
 impl AFile {
     pub fn get_library_visible_counts(id: Option<&str>) -> Result<LibraryVisibleCounts, String> {
         if let Some(id) = id {
@@ -1230,8 +1232,24 @@ impl AFile {
         let thumb_items = Self::thumb_store_items_for_file_ids(conn, replaced_file_ids)?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut updated = 0usize;
+        let has_pair_cols = crate::metadata::xmp::table_has_columns(
+            &tx,
+            "afiles",
+            &["media_subtype", "live_photo_video_id"],
+        )?;
 
         {
+            let mut unpair_stmt = if has_pair_cols {
+                Some(
+                    tx.prepare_cached(
+                        "UPDATE afiles SET media_subtype=NULL, live_photo_video_id=NULL
+                         WHERE live_photo_video_id=?1",
+                    )
+                    .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
             let mut thumb_delete_stmt = tx
                 .prepare_cached("DELETE FROM athumbs WHERE file_id = ?1")
                 .map_err(|e| e.to_string())?;
@@ -1239,6 +1257,11 @@ impl AFile {
                 .prepare_cached("DELETE FROM afiles WHERE id = ?1")
                 .map_err(|e| e.to_string())?;
             for replaced_file_id in replaced_file_ids {
+                if let Some(unpair_stmt) = unpair_stmt.as_mut() {
+                    unpair_stmt
+                        .execute(params![replaced_file_id])
+                        .map_err(|e| e.to_string())?;
+                }
                 thumb_delete_stmt
                     .execute(params![replaced_file_id])
                     .map_err(|e| e.to_string())?;
@@ -1256,6 +1279,31 @@ impl AFile {
                 let name = t_utils::get_file_name(path);
                 updated += update_stmt
                     .execute(params![new_folder_id, name, t_utils::natural_sort_key(&name.to_lowercase()), file_id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        if has_pair_cols {
+            // Clear any pairing whose partner is not in the destination folder.
+            let mut clear_self = tx
+                .prepare_cached(
+                    "UPDATE afiles SET media_subtype = NULL, live_photo_video_id = NULL
+                     WHERE id = ?1 AND live_photo_video_id IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM afiles p WHERE p.id = afiles.live_photo_video_id AND p.folder_id = ?2)",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut clear_owner = tx
+                .prepare_cached(
+                    "UPDATE afiles SET media_subtype = NULL, live_photo_video_id = NULL
+                     WHERE live_photo_video_id = ?1 AND folder_id != ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            for (file_id, _) in moved_files {
+                clear_self
+                    .execute(params![file_id, new_folder_id])
+                    .map_err(|e| e.to_string())?;
+                clear_owner
+                    .execute(params![file_id, new_folder_id])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -1585,6 +1633,21 @@ impl AFile {
     pub fn fetch(folder_id: i64, file_path: &str) -> Result<Option<Self>, String> {
         let conn = open_conn()?;
         Self::fetch_with_conn(&conn, folder_id, file_path)
+    }
+
+    pub fn fetch_ids_for_target_name(folder_id: i64, file_path: &str) -> Result<Vec<i64>, String> {
+        let conn = open_conn()?;
+        let name = t_utils::get_file_name(file_path);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let sql = "SELECT id FROM afiles WHERE folder_id = ?1 AND name = ?2 COLLATE NOCASE";
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let sql = "SELECT id FROM afiles WHERE folder_id = ?1 AND name = ?2";
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![folder_id, name], |row| row.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     }
 
     pub fn fetch_with_conn(
@@ -4529,11 +4592,11 @@ impl AFile {
         Self::query_files(&sql, &[&folder_id])
     }
 
-    pub(crate) fn file_stats_in_folder(folder_id: i64) -> Result<HashMap<String, (i64, Option<i64>)>, String> {
+    pub(crate) fn file_stats_in_folder(folder_id: i64) -> Result<FolderFileStats, String> {
         let conn = open_conn()?;
-        let mut stmt = conn.prepare("SELECT name, size, modified_at FROM afiles WHERE folder_id = ?1")
+        let mut stmt = conn.prepare("SELECT name, size, modified_at, COALESCE(last_scan_time, 0) FROM afiles WHERE folder_id = ?1")
             .map_err(|error| error.to_string())?;
-        let rows = stmt.query_map([folder_id], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+        let rows = stmt.query_map([folder_id], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))))
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|error| error.to_string())
     }

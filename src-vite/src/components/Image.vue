@@ -69,6 +69,7 @@
       >
         <img
           ref="activeImageEl"
+          :data-active-image="index === activeImage"
           :src="src"
           :class="isGrabbing ? (isDraggingImage ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'"
           :style="getImageStyle(index)"
@@ -86,13 +87,13 @@
           <div :style="{ ...getImageStyle(index), pointerEvents: 'none', filter: 'none' }">
             <div v-for="(region, regionIndex) in afAreas" :key="regionIndex"
               class="af-area absolute box-border"
+              :class="{ 'af-point': region.width === 0 && region.height === 0 }"
               :style="{
                 left: `${(region.x + region.width * 0.025) * 100}%`,
                 top: `${(region.y + region.height * 0.025) * 100}%`,
                 width: `${region.width * 95}%`, height: `${region.height * 95}%`,
                 color: region.focused === true ? '#22c55e' : region.focused === false ? '#ef4444' : '#94a3b8',
-                '--af-stroke': `${2 / scale[index]}px`,
-                '--af-corner': `${Math.min(region.width * imageSize[index].width, region.height * imageSize[index].height) * 0.95 * 0.20}px`,
+                ...getAfOutlineStyle(region, index),
               }" />
           </div>
         </div>
@@ -109,10 +110,8 @@
         :style="{
           width: `${imageSize[activeImage].width}px`,
           height: `${imageSize[activeImage].height}px`,
-          transform: `translate(${position[activeImage].x}px, ${position[activeImage].y}px) 
-                      scale(${scale[activeImage]}) 
-                      rotate(${imageRotate[activeImage]}deg)`,
-          transition: !isDraggingImage && !noTransition && !isResizingContainer ? (isDraggingNavBox ? 'transform 0.2s ease-out' : 'transform 0.3s ease-in-out') : 'none',
+          ...getImageTransform(activeImage),
+          transition: imageTransformTransition,
         }"
       >
         <div
@@ -238,6 +237,7 @@ const { t } = useI18n();
 const toast = useToast();
 // Props
 const props = defineProps({
+  animateContainerResize: Boolean,
   showAfAreas: { type: Boolean, default: false },
   afAreaFeedbackRequest: { type: Object, default: null },
   originalUnavailable: { type: Boolean, default: false },
@@ -277,6 +277,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  livePhotoVideoPath: {
+    type: String,
+    default: '',
+  },
   fileVersion: {
     type: Number,
     default: 0,
@@ -297,6 +301,7 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  hideNavigator: { type: Boolean, default: false },
   suppressAutoNavigator: { type: Boolean, default: false },
   showInlineLoading: {
     type: Boolean,
@@ -308,6 +313,16 @@ const emit = defineEmits(['message-from-image-viewer', 'scale', 'update:isZoomFi
 
 type AfArea = { x: number; y: number; width: number; height: number; focused: boolean | null };
 const afAreas = ref<AfArea[]>([]);
+function getAfOutlineStyle(region: AfArea, index: number) {
+  const size = imageSize.value[index];
+  const zoom = scale.value[index];
+  const corner = Math.min(region.width * size.width, region.height * size.height) * 0.95 * 0.20;
+  // Extend each corner stroke across its edge when it would be shorter than 4 screen pixels.
+  return {
+    '--af-stroke': `${2 / zoom}px`,
+    '--af-corner': corner > 0 && corner * zoom < 4 ? '100%' : `${corner}px`,
+  };
+}
 let afAreaRequest = 0;
 let afAreaTimer: ReturnType<typeof setTimeout> | undefined;
 let afAreaBusy = false;
@@ -362,7 +377,7 @@ const container = ref(null);
 const containerSize = ref({ width: 0, height: 0 });
 const containerPos = ref({ x: 0, y: 0 });
 let hasManualZoom = false;
-const isZoomFit = ref(props.isZoomFit);     // Zoom to fit image in container
+const isZoomFit = ref(props.isZoomFit); // Zoom to fit image in container
 
 // image
 const activeImage = ref(1);                 // which image is active (0 or 1)
@@ -382,10 +397,10 @@ const imageSizeRotated = ref([{ width: 0, height: 0 }, { width: 0, height: 0 }])
 const isDraggingImage = ref(false);         // Dragging state
 const isGrabbing = ref(false);              // Grabbing state
 const navigatorAutoVisible = ref(true);
-const showNavigator = computed(() =>
+const showNavigator = computed(() => !props.hideNavigator && (
   config.settings.navigatorViewMode === 1
   || (config.settings.navigatorViewMode === 0 && !props.suppressAutoNavigator && isGrabbing.value && navigatorAutoVisible.value)
-);
+));
 let navigatorAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
 const isResizingContainer = ref(false);
 let resizeTransitionFrame = 0;
@@ -457,6 +472,26 @@ const transitionName = computed(() => {
   return '';
 });
 
+const getImageTransform = (index: number) => {
+  const centered = props.animateContainerResize;
+  const size = imageSize.value[index];
+  const x = position.value[index].x - (centered ? (containerSize.value.width - size.width) / 2 : 0);
+  const y = position.value[index].y - (centered ? (containerSize.value.height - size.height) / 2 : 0);
+  return {
+    left: centered ? `calc(50% - ${size.width / 2}px)` : undefined,
+    top: centered ? `calc(50% - ${size.height / 2}px)` : undefined,
+    transform: `translate3d(${x}px, ${y}px, 0) scale(${scale.value[index]}) rotate(${imageRotate.value[index]}deg)`,
+  };
+};
+
+const imageTransformTransition = computed(() => {
+  if (isSliding.value || isDraggingImage.value || noTransition.value || isWheelZooming.value) return 'none';
+  if (isResizingContainer.value) {
+    return props.animateContainerResize ? 'transform 0.3s ease-out' : 'none';
+  }
+  return isDraggingNavBox.value ? 'transform 0.2s ease-out' : 'transform 0.3s ease-in-out';
+});
+
 const getImageStyle = (index: number): CSSProperties => ({
   position: 'absolute',
   // RAW placeholders and full previews can have different intrinsic sizes.
@@ -464,12 +499,8 @@ const getImageStyle = (index: number): CSSProperties => ({
   width: `${imageSize.value[index].width}px`,
   height: `${imageSize.value[index].height}px`,
   maxWidth: 'none', // Override Tailwind's img max-width: 100%; zoom handles fitting.
-  transform: `translate3d(${position.value[index].x}px, ${position.value[index].y}px, 0)
-              scale(${scale.value[index]})
-              rotate(${imageRotate.value[index]}deg)`,
-  transition: !isSliding.value && !isDraggingImage.value && !noTransition.value && !isResizingContainer.value && !isWheelZooming.value
-    ? (isDraggingNavBox.value ? 'transform 0.2s ease-out' : 'transform 0.3s ease-in-out')
-    : 'none',
+  ...getImageTransform(index),
+  transition: imageTransformTransition.value,
   willChange: 'transform',
   backfaceVisibility: 'hidden',
   pointerEvents: 'auto',
@@ -903,10 +934,8 @@ function warmImage(filePath?: string) {
     warmImageTimeout = null;
     if (props.nextFilePath !== filePath || filePath === props.filePath) return;
 
-    const runWarmup = () => {
+    const runWarmup = async () => {
       warmImageIdleId = null;
-      if (props.nextFilePath !== filePath || filePath === props.filePath) return;
-
       if (request !== warmImageRequest || props.nextFilePath !== filePath || filePath === props.filePath) return;
       void loadImageResource(filePath).catch(() => {
         // Ignore preload failures and let the main load path surface errors.
@@ -1461,10 +1490,10 @@ watch([
           placeholderLayout.height,
         );
 
-        if (containerSize.value.width > 0 && isZoomFit.value) {
+        if (containerSize.value.width > 0 && isZoomFit.value && !hasManualZoom) {
           // Orientation/aspect differences can change the placeholder layout.
           updateZoomFit(true);
-        } else if (isRawPreview && containerSize.value.width > 0) {
+        } else if ((isRawPreview || hasManualZoom) && containerSize.value.width > 0) {
           clampPosition(true);
         }
 
@@ -1729,14 +1758,22 @@ watch(() => props.isZoomFit, (newValue) => {
 // A resize changes the coordinate system, not the user's zoom intent. Apply
 // its fit/position before paint instead of displaying the old layout for 100ms
 // and then animating from that stale position (especially after Teleport).
-watch(containerSize, (size) => {
+watch(containerSize, (size, prevSize) => {
   if (size.width <= 0 || size.height <= 0) return;
   const image = imageSizeRotated.value[activeImage.value];
   if (image.width <= 0 || image.height <= 0) return;
   isResizingContainer.value = true;
   cancelAnimationFrame(resizeTransitionFrame);
-  if (isZoomFit.value) zoomFit();
-  else clampPosition();
+  if (isZoomFit.value && !hasManualZoom) {
+    zoomFit();
+  } else {
+    if (prevSize && prevSize.width > 0 && prevSize.height > 0) {
+      const pos = position.value[activeImage.value];
+      pos.x += (size.width - prevSize.width) / 2;
+      pos.y += (size.height - prevSize.height) / 2;
+    }
+    clampPosition();
+  }
   // Keep transitions disabled through a painted frame, including consecutive
   // resize notifications from the native fullscreen animation.
   resizeTransitionFrame = requestAnimationFrame(() => {
@@ -1751,7 +1788,7 @@ let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
 watch(() => imageSize.value, () => {
   if (debounceTimeout) clearTimeout(debounceTimeout);
   debounceTimeout = setTimeout(() => {
-    if (isZoomFit.value) {
+    if (isZoomFit.value && !hasManualZoom) {
       zoomFit();
     } else {
       clampPosition();
@@ -1804,7 +1841,7 @@ const onImageReady = (nextIndex: number, preserveLoading: boolean = false) => {
         const cursorY = mousePosition.value.y - containerPos.value.y;
 
         // Calculate a conceptual "before" state, as if the image was fitted to the container.
-        const fitScale = Math.min(container.width / imgSize.width, container.height / imgSize.height);
+        const fitScale = getFitScale(container, imgSize);
         const initialPos = {
           x: (container.width - imgSize.width) / 2,
           y: (container.height - imgSize.height) / 2,
@@ -1877,6 +1914,11 @@ const updateZoomFit = (force: boolean = false) => {
   // position.value[nextImageIndex] = position.value[activeImage.value];
 };
 
+function getFitScale(container: { width: number; height: number }, image: { width: number; height: number }) {
+  const fitScale = Math.min(container.width / image.width, container.height / image.height);
+  return config.settings.imageFitMode === 'shrink' ? Math.min(fitScale, getActualSizeScale()) : fitScale;
+}
+
 // Zoom to fit image in container
 const zoomFit = (force: boolean = false) => {
   hasManualZoom = false;
@@ -1887,16 +1929,13 @@ const zoomFit = (force: boolean = false) => {
   if (container.width <= 0 || container.height <= 0
     || imgRotatedSize.width <= 0 || imgRotatedSize.height <= 0) return;
 
-  const containerAspectRatio = container.width / container.height;
-  const imageAspectRatio = imgRotatedSize.width / imgRotatedSize.height;
-
-  const scale = containerAspectRatio > imageAspectRatio 
-    ? container.height / imgRotatedSize.height
-    : container.width / imgRotatedSize.width;
-
   // set position to center
-  zoomImage(container.width / 2, container.height / 2, scale, force, false);
+  zoomImage(container.width / 2, container.height / 2, getFitScale(container, imgRotatedSize), force, false);
 };
+
+watch(() => config.settings.imageFitMode, () => {
+  if (isZoomFit.value && !hasManualZoom) zoomFit();
+});
 
 // Reset zoom level and position
 const zoomReset = (force: boolean = false) => {
@@ -1906,7 +1945,7 @@ const zoomReset = (force: boolean = false) => {
   zoomImage(mousePos.x - containerPosVal.x, mousePos.y - containerPosVal.y, getActualSizeScale(), force, false);
 };
 
-let dragOutStart: { x: number; y: number; path: string; preview: number[] } | null = null;
+let dragOutStart: { x: number; y: number; paths: string[]; preview: number[] } | null = null;
 function trackImageDragOut(event: MouseEvent) {
   const start = dragOutStart;
   if (!start || !(event.buttons & 1)) return;
@@ -1914,7 +1953,7 @@ function trackImageDragOut(event: MouseEvent) {
   mouseDragNavDeltaX.value = 0;
   mouseDragNavDeltaY.value = 0;
   finishImageMouseDrag(false);
-  void startNativeFileDrag([start.path], start.preview).catch(error => {
+  void startNativeFileDrag(start.paths, start.preview).catch(error => {
     console.error('Native image drag failed:', error);
     toast.error(t('tooltip.drag_out.failed'));
   });
@@ -1928,8 +1967,12 @@ const handleImageMouseDown = (event: MouseEvent) => {
 
   if (event.button === 0) {     // left click: drag image
     if (!props.originalUnavailable && !props.isSlideShow && props.filePath) {
+      const companionPath = props.rawPairPath || props.livePhotoVideoPath;
       dragOutStart = {
-        x: event.clientX, y: event.clientY, path: props.filePath,
+        x: event.clientX, y: event.clientY,
+        paths: companionPath && companionPath !== props.filePath
+          ? [props.filePath, companionPath]
+          : [props.filePath],
         preview: createDragPreview(event.target as HTMLImageElement),
       };
       document.addEventListener('mousemove', trackImageDragOut, true);
@@ -2300,7 +2343,7 @@ function applyViewportState(viewport: { scale?: number; normX?: number; normY?: 
 
   scale.value[imgIndex] = safeScale;
   const rotatedSize = imageSizeRotated.value[imgIndex];
-  const fitScale = Math.min(container.width / rotatedSize.width, container.height / rotatedSize.height);
+  const fitScale = getFitScale(container, rotatedSize);
   isZoomFit.value = viewport.isZoomFit === true && Number.isFinite(fitScale)
     && Math.abs(safeScale - fitScale) <= fitScale * 0.001;
   hasManualZoom = !isZoomFit.value;
@@ -2371,8 +2414,74 @@ function clampPosition(force: boolean = false) {
   }
 };
 
+function captureFullscreenMotion() {
+  if (!isZoomFit.value || hasManualZoom || isLoading.value || isSliding.value || imageRotate.value[activeImage.value] % 360) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const image = (container.value as HTMLElement | null)?.querySelector<HTMLImageElement>('img[data-active-image="true"]');
+  if (!image?.complete || !image.naturalWidth) return;
+  const from = image.getBoundingClientRect();
+  const src = image.currentSrc;
+  if (!from.width || !from.height) return;
+
+  const visibility = image.style.visibility;
+  const snapshot = image.cloneNode(false) as HTMLImageElement;
+  snapshot.removeAttribute('data-active-image');
+  snapshot.setAttribute('aria-hidden', 'true');
+  Object.assign(snapshot.style, {
+    position: 'fixed',
+    left: `${from.left}px`,
+    top: `${from.top}px`,
+    width: `${from.width}px`,
+    height: `${from.height}px`,
+    transform: 'none',
+    transition: 'none',
+    pointerEvents: 'none',
+    zIndex: '201',
+  });
+  const screenX = window.screenX;
+  const screenY = window.screenY;
+  const moveSnapshot = (offsetX: number, offsetY: number) => {
+    snapshot.style.transform = `translate(${offsetX}px, ${offsetY}px)`;
+  };
+  // Rebase before the resized WebView paints, without waiting for native IPC.
+  const alignSnapshot = () => moveSnapshot(screenX - window.screenX, screenY - window.screenY);
+  return {
+    hold: () => {
+      document.body.append(snapshot);
+      image.style.visibility = 'hidden';
+      window.addEventListener('resize', alignSnapshot);
+    },
+    moveSnapshot,
+    restore: () => {
+      window.removeEventListener('resize', alignSnapshot);
+      snapshot.remove();
+      image.style.visibility = visibility;
+    },
+    play(offsetX: number, offsetY: number) {
+      if (!image.isConnected || image.currentSrc !== src || !isZoomFit.value) return;
+      for (const animation of image.getAnimations()) {
+        if (animation instanceof CSSTransition && animation.transitionProperty === 'transform') animation.cancel();
+      }
+      const to = image.getBoundingClientRect();
+      if (!to.width || !to.height) return;
+      const x = from.left + offsetX + from.width / 2 - to.left - to.width / 2;
+      const y = from.top + offsetY + from.height / 2 - to.top - to.height / 2;
+      const transform = getComputedStyle(image).transform;
+      image.animate([
+        { transform: `translate(${x}px, ${y}px) scale(${from.width / to.width}, ${from.height / to.height}) ${transform === 'none' ? '' : transform}` },
+        { transform },
+      ], { duration: 300, easing: 'ease-out' });
+    },
+  };
+}
+
 // Expose methods
 defineExpose({
+  getRawPreviewMode: (fileId: number) => {
+    if (Number(props.fileId) !== fileId) return undefined;
+    return rawSource.value === 'pair' ? 'pair' : rawModeSource.value;
+  },
+  captureFullscreenMotion,
   cycleRawPreview,
   zoomIn, 
   zoomOut,
@@ -2409,6 +2518,14 @@ defineExpose({
     linear-gradient(currentColor 0 0) bottom left / var(--af-stroke) var(--af-corner),
     linear-gradient(currentColor 0 0) bottom right / var(--af-stroke) var(--af-corner);
   background-repeat: no-repeat;
+}
+
+.af-area.af-point {
+  width: calc(var(--af-stroke) * 5) !important;
+  height: calc(var(--af-stroke) * 5) !important;
+  transform: translate(-50%, -50%);
+  border: var(--af-stroke) solid currentColor;
+  border-radius: 50%;
 }
 
 /* Slideshow / Swipe transition */

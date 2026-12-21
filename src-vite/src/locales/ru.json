@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Перемещение элементов",
     "copying": "Копирование элементов",
-    "progress": "{processed} / {total} элементов"
+    "progress": "{processed} / {total} элементов",
+    "pair_update_failed": "Не удалось обновить некоторые пары фотографий"
   },
   "import_files": {
     "title": "Импорт файлов",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Создание миниатюр...",
     "cancel": "Отмена",
     "incomplete": "Не завершено (осталось фото: {count})",
-    "resume": "Продолжить"
+    "resume": "Продолжить",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Избранное"
@@ -409,7 +411,14 @@
     "add_child": "Создать вложенный тег",
     "invalid_name": "Названия тегов не могут содержать , ; или {'|'}.",
     "invalid_move": "Нельзя переместить тег в его собственное поддерево.",
-    "delete_tree": "Этот тег и его дочерние теги будут удалены. Изображения сохранятся."
+    "delete_tree": "Этот тег и его дочерние теги будут удалены. Изображения сохранятся.",
+    "suggest": "Подобрать",
+    "suggest_tooltip": "Подобрать существующие теги для этого фото с помощью локального ИИ",
+    "suggest_matched": "Подобрано тегов: {count}",
+    "suggest_already_selected": "Все подходящие теги уже выбраны",
+    "suggest_no_matches": "Подходящие теги не найдены.",
+    "suggest_multilingual_hint": "Для неанглийских тегов включите многоязычную модель в Настройки → Поиск.",
+    "suggest_failed": "Не удалось подобрать теги. Попробуйте снова."
   },
   "subject": {
     "title": "Сюжеты",
@@ -796,7 +805,13 @@
       "create_montage": "Создать коллаж...",
       "save_xmp": "Сохранить метаданные в XMP",
       "xmp_save_success": "Метаданные XMP сохранены для {count} файлов",
-      "xmp_save_failed": "Не удалось сохранить XMP для {count} файлов"
+      "xmp_save_failed": "Не удалось сохранить XMP для {count} файлов",
+      "read_xmp": "Прочитать метаданные из XMP",
+      "xmp_read_confirm_title": "Прочитать метаданные из XMP",
+      "xmp_read_confirm": "Перезаписать метаданные каталога для {count} выбранных файлов значениями из их файлов XMP?",
+      "xmp_read_success": "Метаданные XMP прочитаны для {count} файлов",
+      "xmp_read_failed": "Не удалось прочитать XMP для {count} файлов",
+      "xmp_read_not_found": "Файл XMP не найден"
     },
     "location": {
       "search": "Поиск мест"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Увеличить",
       "zoom_out": "Уменьшить",
       "zoom_fit": "По размеру окна",
+      "zoom_fit_shrink_only": "Уменьшить до размера окна",
       "zoom_fit_short": "Впис.",
       "af_area": "Показать области автофокуса",
       "fullscreen": "Полный экран",
@@ -1467,6 +1483,7 @@
         "abyss": "Сине-зелёная"
       },
       "theme_edit": "Изменить тему…",
+      "theme_edit_title": "Изменить тему - {theme}",
       "theme_colors": {
         "primary": "Акцент",
         "background": "Фон",
@@ -1597,8 +1614,8 @@
           "Справа"
         ]
       },
-      "section_map": "Карта",
-      "map_marker_size": "Размер маркера на карте",
+      "section_map": "Вид карты",
+      "map_marker_size": "Размер фотометки",
       "map_marker_size_options": [
         "Маленький",
         "Средний",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Просмотрщик",
       "section_navigation": "Навигация",
+      "fit_mode": "Режим подгонки",
+      "fit_mode_shrink": "Только уменьшать",
+      "fit_mode_hint": "В режиме «Только уменьшать» небольшие изображения отображаются в масштабе 100%.",
+      "show_navigator": "Показать навигатор",
       "mouse_wheel": "Колёсико мыши",
       "mouse_wheel_options": [
         "Предыдущее/следующее (с Ctrl - масштаб)",
@@ -1889,7 +1910,25 @@
         "Высокое",
         "Среднее",
         "Низкое"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "О программе",
@@ -1925,8 +1964,29 @@
         "restart": "Перезапустить",
         "platform_unavailable": "Обновление для вашей платформы пока недоступно. Попробуйте позже.",
         "failed_check": "Не удалось проверить обновления",
-        "failed_install": "Не удалось установить обновление"
+        "failed_install": "Не удалось установить обновление",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

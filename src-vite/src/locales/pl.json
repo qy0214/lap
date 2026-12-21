@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Przenoszenie elementów",
     "copying": "Kopiowanie elementów",
-    "progress": "{processed} / {total} elementów"
+    "progress": "{processed} / {total} elementów",
+    "pair_update_failed": "Nie udało się zaktualizować niektórych par zdjęć"
   },
   "import_files": {
     "title": "Importuj pliki",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Generowanie miniatur...",
     "cancel": "Anuluj",
     "incomplete": "Indeksowanie twarzy niekompletne ({count} zdjęć nieprzetworzonych)",
-    "resume": "Wznów indeksowanie"
+    "resume": "Wznów indeksowanie",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Ulubione"
@@ -409,7 +411,14 @@
     "add_child": "Nowy tag podrzędny",
     "invalid_name": "Nazwy tagów nie mogą zawierać , ; ani {'|'}.",
     "invalid_move": "Nie można przenieść tagu do jego własnego poddrzewa.",
-    "delete_tree": "Ten tag i jego tagi podrzędne zostaną usunięte. Obrazy zostaną zachowane."
+    "delete_tree": "Ten tag i jego tagi podrzędne zostaną usunięte. Obrazy zostaną zachowane.",
+    "suggest": "Sugeruj",
+    "suggest_tooltip": "Dopasuj istniejące tagi do tego zdjęcia za pomocą lokalnej AI",
+    "suggest_matched": "Dopasowano tagów: {count}",
+    "suggest_already_selected": "Wszystkie pasujące tagi są już zaznaczone",
+    "suggest_no_matches": "Nie znaleziono pasujących tagów.",
+    "suggest_multilingual_hint": "Włącz model wielojęzyczny w Ustawienia → Wyszukiwanie dla tagów innych niż angielskie.",
+    "suggest_failed": "Nie udało się dopasować tagów. Spróbuj ponownie."
   },
   "subject": {
     "title": "Tematy",
@@ -796,7 +805,13 @@
       "create_montage": "Utwórz kolaż...",
       "save_xmp": "Zapisz metadane do XMP",
       "xmp_save_success": "Zapisano metadane XMP dla {count} plików",
-      "xmp_save_failed": "Nie udało się zapisać XMP dla {count} plików"
+      "xmp_save_failed": "Nie udało się zapisać XMP dla {count} plików",
+      "read_xmp": "Wczytaj metadane z XMP",
+      "xmp_read_confirm_title": "Wczytaj metadane z XMP",
+      "xmp_read_confirm": "Nadpisać metadane katalogu dla {count} zaznaczonego/zaznaczonych pliku/plików wartościami z plików XMP?",
+      "xmp_read_success": "Wczytano metadane XMP dla {count} pliku/plików",
+      "xmp_read_failed": "Nie udało się wczytać XMP dla {count} pliku/plików",
+      "xmp_read_not_found": "Nie znaleziono pliku XMP"
     },
     "location": {
       "search": "Szukaj lokalizacji"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Powiększ",
       "zoom_out": "Pomniejsz",
       "zoom_fit": "Dopasuj do okna",
+      "zoom_fit_shrink_only": "Zmniejsz do rozmiaru okna",
       "zoom_fit_short": "Dop.",
       "af_area": "Pokaż obszary AF",
       "fullscreen": "Pełny ekran",
@@ -1467,6 +1483,7 @@
         "abyss": "Otchłań"
       },
       "theme_edit": "Edytuj motyw…",
+      "theme_edit_title": "Edytuj motyw - {theme}",
       "theme_colors": {
         "primary": "Akcent",
         "background": "Tło",
@@ -1597,8 +1614,8 @@
           "Po prawej"
         ]
       },
-      "section_map": "Mapa",
-      "map_marker_size": "Rozmiar znaczników mapy",
+      "section_map": "Widok mapy",
+      "map_marker_size": "Rozmiar znaczników zdjęć",
       "map_marker_size_options": [
         "Małe",
         "Średnie",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Przeglądarka",
       "section_navigation": "Nawigacja",
+      "fit_mode": "Tryb dopasowania",
+      "fit_mode_shrink": "Tylko zmniejszaj",
+      "fit_mode_hint": "Małe obrazy pozostają w skali 100% w trybie „Tylko zmniejszaj”.",
+      "show_navigator": "Pokaż nawigator",
       "mouse_wheel": "Kółko myszy",
       "mouse_wheel_options": [
         "Poprzednie / następne zdjęcie (Ctrl aby powiększać)",
@@ -1889,7 +1910,25 @@
         "Wysoki",
         "Średni (zalecany)",
         "Niski (luźny)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "Informacje",
@@ -1925,8 +1964,29 @@
         "restart": "Uruchom ponownie",
         "platform_unavailable": "Aktualizacja dla Twojej platformy nie jest jeszcze dostępna. Spróbuj ponownie później.",
         "failed_check": "Nie udało się sprawdzić aktualizacji",
-        "failed_install": "Nie udało się zainstalować aktualizacji"
+        "failed_install": "Nie udało się zainstalować aktualizacji",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

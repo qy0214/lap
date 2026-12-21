@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Déplacement des éléments",
     "copying": "Copie des éléments",
-    "progress": "{processed} / {total} éléments"
+    "progress": "{processed} / {total} éléments",
+    "pair_update_failed": "Certaines paires de photos n’ont pas pu être mises à jour"
   },
   "import_files": {
     "title": "Importer des fichiers",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Génération miniatures...",
     "cancel": "Annuler",
     "incomplete": "Indexation incomplète ({count} photos restantes)",
-    "resume": "Reprendre"
+    "resume": "Reprendre",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Favoris"
@@ -409,7 +411,14 @@
     "add_child": "Nouvelle sous-étiquette",
     "invalid_name": "Les noms des étiquettes ne peuvent pas contenir , ; ou {'|'}.",
     "invalid_move": "Une étiquette ne peut pas être déplacée dans sa propre arborescence.",
-    "delete_tree": "Cette étiquette et ses sous-étiquettes seront supprimées. Les images seront conservées."
+    "delete_tree": "Cette étiquette et ses sous-étiquettes seront supprimées. Les images seront conservées.",
+    "suggest": "Suggérer",
+    "suggest_tooltip": "Associer les tags existants à cette photo via l’IA locale",
+    "suggest_matched": "{count} tag(s) correspondant(s)",
+    "suggest_already_selected": "Tous les tags correspondants sont déjà sélectionnés",
+    "suggest_no_matches": "Aucun tag correspondant trouvé.",
+    "suggest_multilingual_hint": "Activez le modèle multilingue dans Paramètres → Recherche pour les tags non anglais.",
+    "suggest_failed": "Échec de la correspondance des tags. Veuillez réessayer."
   },
   "subject": {
     "title": "Sujets",
@@ -796,7 +805,13 @@
       "create_montage": "Créer un collage...",
       "save_xmp": "Enregistrer les métadonnées dans XMP",
       "xmp_save_success": "Métadonnées XMP enregistrées pour {count} fichier(s)",
-      "xmp_save_failed": "Échec de l’enregistrement XMP pour {count} fichier(s)"
+      "xmp_save_failed": "Échec de l’enregistrement XMP pour {count} fichier(s)",
+      "read_xmp": "Lire les métadonnées depuis XMP",
+      "xmp_read_confirm_title": "Lire les métadonnées depuis XMP",
+      "xmp_read_confirm": "Remplacer les métadonnées du catalogue pour {count} fichier(s) sélectionné(s) par les valeurs de leurs fichiers XMP ?",
+      "xmp_read_success": "Métadonnées XMP lues pour {count} fichier(s)",
+      "xmp_read_failed": "Échec de la lecture XMP pour {count} fichier(s)",
+      "xmp_read_not_found": "Aucun fichier XMP trouvé"
     },
     "location": {
       "search": "Rechercher des lieux"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Zoom av.",
       "zoom_out": "Zoom arr.",
       "zoom_fit": "Ajuster à la fenêtre",
+      "zoom_fit_shrink_only": "Réduire à la fenêtre",
       "zoom_fit_short": "Adapt.",
       "af_area": "Afficher les zones AF",
       "fullscreen": "Plein écran",
@@ -1467,6 +1483,7 @@
         "abyss": "Abîme"
       },
       "theme_edit": "Modifier le thème…",
+      "theme_edit_title": "Modifier le thème - {theme}",
       "theme_colors": {
         "primary": "Accentuation",
         "background": "Arrière-plan",
@@ -1597,8 +1614,8 @@
           "Droite"
         ]
       },
-      "section_map": "Carte",
-      "map_marker_size": "Taille du marqueur de carte",
+      "section_map": "Vue carte",
+      "map_marker_size": "Taille des marqueurs photo",
       "map_marker_size_options": [
         "Petit",
         "Moyen",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Visionneuse",
       "section_navigation": "Navigation",
+      "fit_mode": "Mode d’ajustement",
+      "fit_mode_shrink": "Réduire uniquement",
+      "fit_mode_hint": "Les petites images restent à 100 % en mode « Réduire uniquement ».",
+      "show_navigator": "Afficher le navigateur",
       "mouse_wheel": "Molette",
       "mouse_wheel_options": [
         "Photo précédente / suivante (Ctrl pour zoomer)",
@@ -1889,7 +1910,25 @@
         "Élevé",
         "Moyen",
         "Faible"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "À propos",
@@ -1925,8 +1964,29 @@
         "restart": "Redémarrer",
         "platform_unavailable": "La mise à jour n’est pas encore disponible pour votre plateforme. Veuillez réessayer plus tard.",
         "failed_check": "Échec de la vérification des mises à jour",
-        "failed_install": "Échec de l'installation de la mise à jour"
+        "failed_install": "Échec de l'installation de la mise à jour",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

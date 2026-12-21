@@ -293,8 +293,12 @@ test('RAW grouping reconciles catalog pairs before refreshing the current view',
   const deps = {
     watch: (_source, callback) => { toggle = callback; },
     config: { settings: { groupRawJpegPairs: false } },
-    libConfig,
+    libConfig: { ...libConfig, clearLazySidebarCounts: () => {} },
     isUpdatingRawGrouping: pending,
+    clearFolderFileCounts: () => {},
+    toast: { error: () => {} },
+    t: key => key,
+    console: { error: () => {} },
     reconcileRawJpegPairs: async (libraryId, enabled) => { calls.push(['pairs', libraryId, enabled]); },
     updateContent: async (...args) => { calls.push(['refresh', ...args]); },
     refreshLibraryTotalCount: async () => { calls.push(['count']); },
@@ -396,6 +400,7 @@ test('image viewer copy action follows RAW grouping for the active file', async 
       return { copiedCount: 1, offline: false };
     },
     config: { settings: { groupRawJpegPairs: false } },
+    ref: value => ({ value }),
     toast: { success: () => {}, warning: () => {}, error: () => {} },
     t: key => key,
   };
@@ -542,7 +547,7 @@ test('library reload clears stale album, folder and file availability when retur
   assert.equal(isOriginalUnavailable(file), true);
   const store = fs.readFileSync(new URL('../src/stores/libraryStore.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = store.indexOf('async reload() {');
-  const reload = new Function('resetLibraryAccessibility', 'return ({' +
+  const reload = new Function('resetLibraryAccessibility', 'let activeSavePromise = null; return ({' +
     store.slice(start, store.indexOf('\n    },', start) + 6) + '}).reload;')(resetLibraryAccessibility);
   return reload.call({ $reset() {}, async init() {} }).then(() => {
     assert.equal(isOriginalUnavailable(file), false);
@@ -573,10 +578,12 @@ test('failed library state saves are not cached as successful', async () => {
     person: {},
   };
   const lastSavedPayloads = new Map();
+  const pendingSaves = new Map();
   let succeed = false;
-  const trackedSave = new Function('lastSavedPayloads', 'saveLibraryState', 'return ({' +
+  const trackedSave = new Function('lastSavedPayloads', 'pendingSaves', 'buildPersistableState', 'saveLibraryState',
+    'let activeSavePromise = null; return ({' +
     store.slice(start, store.indexOf('\n    },', start) + 6) + '}).save;'
-  )(lastSavedPayloads, async () => {
+  )(lastSavedPayloads, pendingSaves, () => ({ library: { id: 'lib-1' } }), async () => {
     attempts += 1;
     return succeed;
   });

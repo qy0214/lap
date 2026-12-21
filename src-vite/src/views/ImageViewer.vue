@@ -135,6 +135,7 @@
                 :isSlideShow="false"
                 :canSlideShow="false"
                 :canInteract="isPaneAvailable(pane) && activePane === pane"
+                :hideNavigator="activePane !== pane"
                 :isPlaybackActive="isPaneAvailable(pane) && activePane === pane"
                 :showToolbar="false"
                 :forceToolbarVisible="isFullScreen && splitToolbarVisible"
@@ -218,6 +219,7 @@
       <ContextMenu
         ref="viewerContextMenuRef"
         :menuItems="viewerContextMenuItems"
+        @open-change="handleViewerContextMenuOpenChange"
       >
         <template #trigger><span></span></template>
       </ContextMenu>
@@ -241,6 +243,7 @@
       v-if="showTaggingDialog"
       position-key="edit-tag"
       :fileIds="taggingFileIds"
+      :photo="[1, 3].includes(Number(activeFileInfo?.file_type))"
       :file-name="activeFileInfo?.name || ''"
       @ok="updateFileHasTags"
       @states-changed="syncTagStates"
@@ -300,6 +303,17 @@
       @reset="renameError = ''"
     />
 
+    <MessageBox
+      v-if="pendingReadXmpPane"
+      :title="$t('menu.file.xmp_read_confirm_title')"
+      :message="$t('menu.file.xmp_read_confirm', { count: 1 })"
+      :OkText="$t('menu.file.read_xmp')"
+      :cancelText="$t('msgbox.cancel')"
+      :warningOk="true"
+      @ok="confirmReadActiveXmp"
+      @cancel="pendingReadXmpPane = null"
+    />
+
   </div>
 
 </template>
@@ -312,6 +326,7 @@ import EditMetadataDialog from "@/components/EditMetadataDialog.vue";
 import { isOriginalStorageUnavailable, isOriginalUnavailable, setAlbumAccessibility, resetFileAccessibility } from '@/common/availability';
 import { ref, shallowRef, watch, computed, nextTick, onMounted, onUnmounted, reactive } from 'vue';
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { setWindowsFullscreen } from '@/common/previewWindow';
 import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { emit, listen } from '@tauri-apps/api/event';
 import { useI18n } from 'vue-i18n';
@@ -325,7 +340,6 @@ import { handleVideoPlaybackShortcut, handleVideoEscapeShortcut, handleVideoSeek
 import {
   batchDeleteFiles,
   getFileCollections,
-  addFileToDb,
   checkFileExists,
   getAllAlbums,
   copyFile,
@@ -337,6 +351,8 @@ import {
   openFilesWithApp,
   selectFolder,
   saveXmpMetadata,
+  hasXmpSidecar,
+  readXmpMetadata,
   getTagsForFile,
   refreshFileInfo,
   setAlbumCover,
@@ -377,6 +393,12 @@ const { locale, messages, t } = useI18n();
 const localeMsg = computed(() => messages.value[locale.value] as any);
 const uiStore = useUIStore();
 const toast = useToast();
+
+const showPairingWarning = (result: any) => {
+  if (result && typeof result === 'object' && result.pairingWarning) {
+    toast.warning(t('file_transfer.pair_update_failed'));
+  }
+};
 
 const appWindow = getCurrentWebviewWindow()
 const shortcutPlatform: ShortcutPlatform = isMac ? 'mac' : (isLinux ? 'linux' : 'windows');
@@ -431,7 +453,7 @@ const ratingSync = createMetadataSyncTracker('rating');
 const favoriteSync = createMetadataSyncTracker('is_favorite');
 const paneViewerRefs = new Map<Pane, any>();
 const isFullScreen = ref(false);
-const wasMaximizedBeforeFullScreen = ref(false);
+let fullscreenTransition = Promise.resolve();
 const isZoomFit = ref(true);
 const rightIsZoomFit = ref(true);
 const splitCount = ref<1 | 2 | 4>(1);
@@ -882,13 +904,31 @@ async function copyActiveFiles(pane = getActiveFilePane()) {
 }
 
 
+const viewerContextFileHasXmp = ref(false);
+let viewerXmpCheckSeq = 0;
+async function refreshViewerContextFileHasXmp() {
+  const seq = ++viewerXmpCheckSeq;
+  const target = contextMenuFile.value;
+  if (!target?.file_path || target.cloud_only || isOriginalUnavailable(target)) {
+    viewerContextFileHasXmp.value = false;
+    return;
+  }
+  const exists = await hasXmpSidecar(target.file_path);
+  if (seq === viewerXmpCheckSeq && contextMenuFile.value?.file_path === target.file_path) {
+    viewerContextFileHasXmp.value = exists;
+  }
+}
+function handleViewerContextMenuOpenChange(isOpen: boolean) {
+  if (isOpen) void refreshViewerContextFileHasXmp();
+}
+
 const viewerContextMenuItems = useFileMenuItems(
   contextMenuFile,
   localeMsg,
   isMac,
   t,
   (action: string) => { void handleItemAction({ action }); },
-  { hideViewInNewWindow: true },
+  { hideViewInNewWindow: true, hasXmpSidecar: viewerContextFileHasXmp },
 );
 
 async function openExternalApp(pane: Pane, appId?: string) {
@@ -999,12 +1039,14 @@ async function confirmDelete() {
       ? result.trashFailedFileIds.map((id: any) => Number(id)).filter((id: number) => id > 0)
       : [];
     if (deletedIds.length) {
+      const deletedIdSet = new Set(deletedIds);
+      const removedGroupCount = plan.files.filter(f => deletedIdSet.has(Number(f.id))).length;
       emit('files-deleted', {
         source: 'image-viewer',
         fileIds: deletedIds,
         fileCount: isCompareModeSession.value
           ? undefined
-          : Math.max(0, fileCount.value - deletedIds.length),
+          : Math.max(0, fileCount.value - removedGroupCount),
       });
     }
     const failedCount = Math.max(0, Number(result.failedCount || 0));
@@ -1498,34 +1540,13 @@ watch(() => isFullScreen.value, async (newFullScreen) => {
   config.imageViewer.isFullScreen = newFullScreen;
 
   if(isWin) {
-    const pauseWindowTransition = () => new Promise(resolve => setTimeout(resolve, 80));
-
-    if (newFullScreen) {
-      wasMaximizedBeforeFullScreen.value = await appWindow.isMaximized();
-      await appWindow.setResizable(true);
-
-      if (wasMaximizedBeforeFullScreen.value) {
-        await appWindow.unmaximize();
-        await pauseWindowTransition();
+    fullscreenTransition = fullscreenTransition.then(async () => {
+      if (newFullScreen) await appWindow.setResizable(true);
+      if (newFullScreen !== await appWindow.isFullscreen()) {
+        await setWindowsFullscreen(appWindow, newFullScreen);
       }
-
-      if (!(await appWindow.isFullscreen())) {
-        await appWindow.setFullscreen(true);
-      }
-    } else {
-      if (await appWindow.isFullscreen()) {
-        await appWindow.setFullscreen(false);
-        await pauseWindowTransition();
-      }
-
-      await appWindow.setResizable(true);
-
-      if (wasMaximizedBeforeFullScreen.value) {
-        await appWindow.maximize();
-      }
-
-      wasMaximizedBeforeFullScreen.value = false;
-    }
+      if (!newFullScreen) await appWindow.setResizable(true);
+    }).catch(error => console.error('Failed to switch viewer fullscreen', error));
   } else if (isMac) {
       if (newFullScreen !== await appWindow.isFullscreen()) {
         await appWindow.setFullscreen(newFullScreen);
@@ -2156,17 +2177,27 @@ async function transferFileToFolder(pane: Pane, mode: 'move' | 'copy') {
   const destLabel = getFolderName(destPath) || destPath;
   try {
     if (mode === 'move') {
-      const movedPath = libraryDestination
+      const moved = libraryDestination
         ? await moveFile(file.id, file.file_path, libraryDestination.folderId, destPath, conflictPolicy)
         : await moveFileOutsideLibrary(file.id, file.file_path, destPath, conflictPolicy);
+      const movedPath = typeof moved === 'string' ? moved : moved?.path;
       if (movedPath) {
+        showPairingWarning(moved);
         if (!libraryDestination) {
           // move_file_outside_library removes the database row. Drop the
           // viewer's stale file identity so follow-up metadata actions cannot
           // target a deleted record.
+          const removedIds = [file.id];
+          if (
+            file.live_photo_video_id
+            && (file.media_subtype === 'live_photo'
+              || (config.settings.groupRawJpegPairs && file.media_subtype === 'raw_jpeg_pair'))
+          ) {
+            removedIds.push(Number(file.live_photo_video_id));
+          }
           emit('files-deleted', {
             source: 'image-viewer',
-            fileIds: [file.id],
+            fileIds: removedIds,
             fileCount: isCompareModeSession.value ? undefined : Math.max(0, fileCount.value - 1),
             albumId: Number(file.album_id || 0),
           });
@@ -2181,11 +2212,18 @@ async function transferFileToFolder(pane: Pane, mode: 'move' | 'copy') {
         toast.error(t('msgbox.move_to_folder.error', { source: file.name, dest: destLabel }));
       }
     } else {
-      const copiedPath = await copyFile(file.file_path, destPath, conflictPolicy);
-      if (copiedPath) {
-        if (libraryDestination) await addFileToDb(libraryDestination.folderId, copiedPath);
-        emit('message-from-image-viewer', { message: 'file-copied', fileId: file.id, path: copiedPath, albumId: libraryDestination?.albumId });
-        toast.success(t('msgbox.copy_to_folder.success', { source: file.name, dest: destLabel }));
+      const copied = await copyFile(file.file_path, destPath, conflictPolicy, null, libraryDestination?.folderId);
+      if (copied) {
+        showPairingWarning(copied);
+        emit('message-from-image-viewer', { message: 'file-copied', fileId: file.id, path: copied.path, albumId: libraryDestination?.albumId });
+        if (copied.indexError) {
+          toast.error(t('msgbox.copy_to_folder.index_error', { count: 1 }));
+        } else {
+          toast.success(t('msgbox.copy_to_folder.success', { source: file.name, dest: destLabel }));
+        }
+        if (copied.metadataFailed > 0) {
+          toast.warning(t('msgbox.file_refresh.metadata_failed', { count: copied.metadataFailed }));
+        }
       } else {
         toast.error(t('msgbox.copy_to_folder.error', { source: file.name, dest: destLabel }));
       }
@@ -2224,18 +2262,26 @@ async function onMoveTo() {
   }
   try {
     if (moveMode.value === 'copy') {
-      const copiedPath = await copyFile(file.file_path, destPath, conflictPolicy);
-      if (copiedPath) {
-        if (destFolderId > 0) await addFileToDb(destFolderId, copiedPath);
-        emit('message-from-image-viewer', { message: 'file-copied', fileId: file.id, path: copiedPath, albumId: destAlbumId });
-        toast.success(t('msgbox.copy_to.success', { source: file.name, dest: destPath }));
+      const copied = await copyFile(file.file_path, destPath, conflictPolicy, null, destFolderId > 0 ? destFolderId : null);
+      if (copied) {
+        showPairingWarning(copied);
+        emit('message-from-image-viewer', { message: 'file-copied', fileId: file.id, path: copied.path, albumId: destAlbumId });
+        if (copied.indexError) {
+          toast.error(t('msgbox.copy_to_folder.index_error', { count: 1 }));
+        } else {
+          toast.success(t('msgbox.copy_to.success', { source: file.name, dest: destPath }));
+        }
+        if (copied.metadataFailed > 0) {
+          toast.warning(t('msgbox.file_refresh.metadata_failed', { count: copied.metadataFailed }));
+        }
       } else {
         toast.error(t('msgbox.copy_to.error', { source: file.name, dest: destPath }));
       }
     } else {
-      const movedPath = await moveFile(file.id, file.file_path, destFolderId, destPath, conflictPolicy);
-      if (movedPath) {
-        await applyMovedFile(file, movedPath, {
+      const moved = await moveFile(file.id, file.file_path, destFolderId, destPath, conflictPolicy);
+      if (moved) {
+        showPairingWarning(moved);
+        await applyMovedFile(file, moved.path, {
           folderId: destFolderId,
           albumId: destAlbumId,
         });
@@ -2254,25 +2300,27 @@ async function editActiveImage(pane: Pane) {
   const file = getFileInfoByPane(pane);
   if (!file || ![1, 3].includes(Number(file.file_type))) return;
   if (isPreviewOnlyDocument(file.file_path || '')) return;
-  if (isOriginalUnavailable(file)) {
+  const fileId = Number(file.id || 0);
+  if (fileId <= 0) return;
+  const rawMode = Number(file.file_type) === 3
+    ? getViewerRef(pane)?.getRawPreviewMode?.(fileId)
+    : undefined;
+  if (rawMode !== 'pair' && isOriginalUnavailable(file)) {
     toast.warning(t('offline.requires_original'));
     return;
   }
-  const fileId = Number(file.id || 0);
-  if (fileId <= 0) return;
-
   // Register the save-as context in the main window before the editor can save.
   emit('message-from-image-viewer', { message: 'register-image-editor-context', fileId });
   const existing = await WebviewWindow.getByLabel('imageeditor');
   if (existing) {
-    await existing.emit('update-file', { fileId });
+    await existing.emit('update-file', { fileId, rawMode });
     existing.show();
     existing.setFocus();
     return;
   }
 
   const editor = new WebviewWindow('imageeditor', {
-    url: `/image-editor?fileId=${fileId}`,
+    url: `/image-editor?fileId=${fileId}${rawMode ? `&rawMode=${rawMode}` : ''}`,
     title: 'Image Editor',
     width: 1100,
     height: 700,
@@ -2324,6 +2372,7 @@ async function refreshActiveFileInfo(pane: Pane) {
         fileId: Number(file.id),
         file: refreshed.file,
       });
+      void emit('tags-changed');
     }
     if (refreshed?.error) toast.error(message);
     else if (refreshed?.warning) toast.warning(message);
@@ -2376,6 +2425,49 @@ async function saveActiveXmp(pane: Pane) {
     }
     if (result?.failures?.length) {
       toast.error(t('menu.file.xmp_save_failed', { count: result.failures.length }) + ': ' + result.failures[0].error);
+    }
+  } catch (error) {
+    toast.error(String(error));
+  }
+}
+
+const pendingReadXmpPane = ref<Pane | null>(null);
+
+function readActiveXmp(pane: Pane) {
+  const file = getFileInfoByPane(pane);
+  if (!file) return;
+  pendingReadXmpPane.value = pane;
+}
+
+async function confirmReadActiveXmp() {
+  const pane = pendingReadXmpPane.value;
+  pendingReadXmpPane.value = null;
+  if (!pane) return;
+  const file = getFileInfoByPane(pane);
+  if (!file) return;
+  const libraryId = libConfig._libraryId;
+  try {
+    const result = await readXmpMetadata([file.id], libraryId);
+    if (result?.savedIds?.length) {
+      toast.success(t('menu.file.xmp_read_success', { count: result.savedIds.length }));
+      if (libraryId === libConfig._libraryId) {
+        const refreshed = await getFileInfo(file.id).catch(() => null);
+        if (refreshed) {
+          Object.assign(file, refreshed);
+          applyFileMetaToPanes(Number(file.id), refreshed);
+          emit('message-from-image-viewer', {
+            message: 'file-refreshed',
+            fileId: Number(file.id),
+            file: refreshed,
+          });
+        }
+        void emit('tags-changed');
+      }
+    }
+    if (result?.failures?.length) {
+      toast.error(t('menu.file.xmp_read_failed', { count: result.failures.length }) + ': ' + result.failures[0].error);
+    } else if (!result?.savedIds?.length) {
+      toast.info(t('menu.file.xmp_read_not_found'));
     }
   } catch (error) {
     toast.error(String(error));
@@ -2469,6 +2561,9 @@ const handleItemAction = async (payload: { action: string }) => {
       break;
     case 'save-xmp':
       await saveActiveXmp(pane);
+      break;
+    case 'read-xmp':
+      await readActiveXmp(pane);
       break;
     case 'edit':
       await editActiveImage(pane);

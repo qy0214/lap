@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Moving items",
     "copying": "Copying items",
-    "progress": "{processed} / {total} items"
+    "progress": "{processed} / {total} items",
+    "pair_update_failed": "Some photo pairs could not be updated"
   },
   "import_files": {
     "title": "Import Files",
@@ -410,7 +411,14 @@
     "add_child": "New child tag",
     "invalid_name": "Tag names cannot contain , ; or {'|'}.",
     "invalid_move": "A tag cannot be moved into its own subtree.",
-    "delete_tree": "This tag and its subtags will be removed. Images will be kept."
+    "delete_tree": "This tag and its subtags will be removed. Images will be kept.",
+    "suggest": "Suggest",
+    "suggest_tooltip": "Match existing tags to this photo using local AI",
+    "suggest_matched": "Matched {count} tag(s)",
+    "suggest_already_selected": "All matching tags are already selected",
+    "suggest_no_matches": "No matching tags found.",
+    "suggest_multilingual_hint": "Enable the Multilingual model in Settings → Search to match non-English tags.",
+    "suggest_failed": "Failed to match tags. Try again."
   },
   "subject": {
     "title": "Subjects",
@@ -797,7 +805,13 @@
       "create_montage": "Create collage...",
       "save_xmp": "Save Metadata to XMP",
       "xmp_save_success": "Saved XMP metadata for {count} file(s)",
-      "xmp_save_failed": "Failed to save XMP for {count} file(s)"
+      "xmp_save_failed": "Failed to save XMP for {count} file(s)",
+      "read_xmp": "Read Metadata from XMP",
+      "xmp_read_confirm_title": "Read Metadata from XMP",
+      "xmp_read_confirm": "Overwrite catalog metadata for {count} selected file(s) with values from their XMP sidecar files?",
+      "xmp_read_success": "Read XMP metadata for {count} file(s)",
+      "xmp_read_failed": "Failed to read XMP for {count} file(s)",
+      "xmp_read_not_found": "No XMP sidecar file found"
     },
     "location": {
       "search": "Search locations"
@@ -1357,6 +1371,7 @@
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
       "zoom_fit": "Fit to window",
+      "zoom_fit_shrink_only": "Shrink to fit",
       "zoom_fit_short": "Fit",
       "af_area": "Show AF areas",
       "fullscreen": "Fullscreen",
@@ -1468,6 +1483,7 @@
         "abyss": "Abyss"
       },
       "theme_edit": "Edit theme…",
+      "theme_edit_title": "Edit theme - {theme}",
       "theme_colors": {
         "primary": "Accent",
         "background": "Background",
@@ -1598,8 +1614,8 @@
           "Right"
         ]
       },
-      "section_map": "Map",
-      "map_marker_size": "Map marker size",
+      "section_map": "Map view",
+      "map_marker_size": "Photo marker size",
       "map_marker_size_options": [
         "Small",
         "Medium",
@@ -1610,6 +1626,10 @@
     "image_view": {
       "title": "Viewer",
       "section_navigation": "Navigation",
+      "fit_mode": "Fit mode",
+      "fit_mode_shrink": "Shrink only",
+      "fit_mode_hint": "Small images stay at 100% in Shrink only.",
+      "show_navigator": "Show navigator",
       "mouse_wheel": "Mouse wheel",
       "mouse_wheel_options": [
         "Previous / Next photo (Ctrl to zoom)",

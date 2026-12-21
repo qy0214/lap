@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "항목 이동 중",
     "copying": "항목 복사 중",
-    "progress": "{processed} / {total} 항목"
+    "progress": "{processed} / {total} 항목",
+    "pair_update_failed": "일부 사진 페어를 업데이트하지 못했습니다"
   },
   "import_files": {
     "title": "파일 가져오기",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "썸네일 생성 중...",
     "cancel": "취소",
     "incomplete": "인덱싱 미완료 ({count}장 미처리)",
-    "resume": "인덱싱 재개"
+    "resume": "인덱싱 재개",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "즐겨찾기"
@@ -409,7 +411,14 @@
     "add_child": "하위 태그 만들기",
     "invalid_name": "태그 이름에 , ; {'|'} 문자를 사용할 수 없습니다.",
     "invalid_move": "태그를 자신이나 하위 태그로 이동할 수 없습니다.",
-    "delete_tree": "이 태그와 하위 태그가 제거됩니다. 이미지는 유지됩니다."
+    "delete_tree": "이 태그와 하위 태그가 제거됩니다. 이미지는 유지됩니다.",
+    "suggest": "자동 추천",
+    "suggest_tooltip": "로컬 AI로 기존 태그 중 이 사진과 일치하는 태그를 찾습니다",
+    "suggest_matched": "{count}개의 태그가 일치했습니다",
+    "suggest_already_selected": "일치하는 태그가 이미 모두 선택되어 있습니다",
+    "suggest_no_matches": "일치하는 태그를 찾지 못했습니다.",
+    "suggest_multilingual_hint": "영어가 아닌 태그를 일치시키려면 설정 → 검색에서 다국어 모델을 활성화하세요.",
+    "suggest_failed": "태그 일치에 실패했습니다. 다시 시도해 주세요."
   },
   "subject": {
     "title": "주제",
@@ -796,7 +805,13 @@
       "create_montage": "콜라주 만들기...",
       "save_xmp": "메타데이터를 XMP에 저장",
       "xmp_save_success": "파일 {count}개의 XMP 메타데이터를 저장했습니다",
-      "xmp_save_failed": "파일 {count}개의 XMP 저장에 실패했습니다"
+      "xmp_save_failed": "파일 {count}개의 XMP 저장에 실패했습니다",
+      "read_xmp": "XMP에서 메타데이터 읽기",
+      "xmp_read_confirm_title": "XMP에서 메타데이터 읽기",
+      "xmp_read_confirm": "선택한 {count}개 파일의 카탈로그 메타데이터를 XMP 파일의 값으로 덮어쓰시겠습니까?",
+      "xmp_read_success": "{count}개 파일의 XMP 메타데이터를 읽었습니다",
+      "xmp_read_failed": "{count}개 파일의 XMP 읽기에 실패했습니다",
+      "xmp_read_not_found": "XMP 파일을 찾을 수 없습니다"
     },
     "location": {
       "search": "위치 검색"
@@ -1356,6 +1371,7 @@
       "zoom_in": "확대",
       "zoom_out": "축소",
       "zoom_fit": "창 맞춤",
+      "zoom_fit_shrink_only": "창에 맞게 축소",
       "zoom_fit_short": "맞춤",
       "af_area": "AF 영역 표시",
       "fullscreen": "전체 화면",
@@ -1467,6 +1483,7 @@
         "abyss": "심해"
       },
       "theme_edit": "테마 편집…",
+      "theme_edit_title": "테마 편집 - {theme}",
       "theme_colors": {
         "primary": "강조 색",
         "background": "배경",
@@ -1597,8 +1614,8 @@
           "오른쪽"
         ]
       },
-      "section_map": "지도",
-      "map_marker_size": "지도 마커 크기",
+      "section_map": "지도 보기",
+      "map_marker_size": "사진 마커 크기",
       "map_marker_size_options": [
         "작게",
         "중간",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "뷰어",
       "section_navigation": "탐색",
+      "fit_mode": "맞춤 모드",
+      "fit_mode_shrink": "축소만",
+      "fit_mode_hint": "‘축소만’ 모드에서는 작은 이미지가 100%로 표시됩니다.",
+      "show_navigator": "내비게이터 표시",
       "mouse_wheel": "마우스 휠",
       "mouse_wheel_options": [
         "이전 / 다음 사진 (Ctrl로 확대/축소)",
@@ -1889,7 +1910,25 @@
         "높음",
         "중간",
         "낮음"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "정보",
@@ -1925,8 +1964,29 @@
         "restart": "재시작",
         "platform_unavailable": "현재 플랫폼의 업데이트가 아직 제공되지 않습니다. 나중에 다시 시도하세요.",
         "failed_check": "업데이트 확인 실패",
-        "failed_install": "업데이트 설치 실패"
+        "failed_install": "업데이트 설치 실패",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

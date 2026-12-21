@@ -266,7 +266,8 @@
   "file_transfer": {
     "moving": "Đang di chuyển mục",
     "copying": "Đang sao chép mục",
-    "progress": "{processed} / {total} mục"
+    "progress": "{processed} / {total} mục",
+    "pair_update_failed": "Không thể cập nhật một số cặp ảnh"
   },
   "import_files": {
     "title": "Nhập tệp",
@@ -355,7 +356,8 @@
     "cluster_thumbnail": "Đang tạo ảnh thu nhỏ...",
     "cancel": "Hủy",
     "incomplete": "Chưa lập chỉ mục khuôn mặt xong ({count} ảnh chưa xử lý)",
-    "resume": "Tiếp tục lập chỉ mục"
+    "resume": "Tiếp tục lập chỉ mục",
+    "throughput": "{rate} photos/s"
   },
   "favorite": {
     "files": "Yêu thích"
@@ -409,7 +411,14 @@
     "add_child": "Thẻ con mới",
     "invalid_name": "Tên thẻ không được chứa , ; hoặc {'|'}.",
     "invalid_move": "Không thể di chuyển thẻ vào cây con của chính nó.",
-    "delete_tree": "Thẻ này và các thẻ con của nó sẽ bị gỡ bỏ. Ảnh vẫn được giữ lại."
+    "delete_tree": "Thẻ này và các thẻ con của nó sẽ bị gỡ bỏ. Ảnh vẫn được giữ lại.",
+    "suggest": "Gợi ý",
+    "suggest_tooltip": "Khớp thẻ hiện có với ảnh này bằng AI cục bộ",
+    "suggest_matched": "Đã khớp {count} thẻ",
+    "suggest_already_selected": "Tất cả thẻ phù hợp đã được chọn",
+    "suggest_no_matches": "Không tìm thấy thẻ phù hợp.",
+    "suggest_multilingual_hint": "Bật mô hình đa ngôn ngữ trong Cài đặt → Tìm kiếm để khớp thẻ không phải tiếng Anh.",
+    "suggest_failed": "Không thể khớp thẻ. Vui lòng thử lại."
   },
   "subject": {
     "title": "Chủ đề",
@@ -796,7 +805,13 @@
       "create_montage": "Tạo ảnh ghép",
       "save_xmp": "Lưu siêu dữ liệu vào XMP",
       "xmp_save_success": "Đã lưu siêu dữ liệu XMP cho {count} tệp",
-      "xmp_save_failed": "Không thể lưu XMP cho {count} tệp"
+      "xmp_save_failed": "Không thể lưu XMP cho {count} tệp",
+      "read_xmp": "Đọc siêu dữ liệu từ XMP",
+      "xmp_read_confirm_title": "Đọc siêu dữ liệu từ XMP",
+      "xmp_read_confirm": "Ghi đè siêu dữ liệu danh mục cho {count} tệp đã chọn bằng giá trị từ tệp XMP?",
+      "xmp_read_success": "Đã đọc siêu dữ liệu XMP cho {count} tệp",
+      "xmp_read_failed": "Không thể đọc XMP cho {count} tệp",
+      "xmp_read_not_found": "Không tìm thấy tệp XMP"
     },
     "location": {
       "search": "Tìm địa điểm"
@@ -1356,6 +1371,7 @@
       "zoom_in": "Phóng to",
       "zoom_out": "Thu nhỏ",
       "zoom_fit": "Vừa cửa sổ",
+      "zoom_fit_shrink_only": "Thu nhỏ cho vừa cửa sổ",
       "zoom_fit_short": "Vừa",
       "af_area": "Hiện vùng AF",
       "fullscreen": "Toàn màn hình",
@@ -1467,6 +1483,7 @@
         "abyss": "Vực thẳm"
       },
       "theme_edit": "Chỉnh sửa chủ đề…",
+      "theme_edit_title": "Chỉnh sửa chủ đề - {theme}",
       "theme_colors": {
         "primary": "Màu nhấn",
         "background": "Nền",
@@ -1597,8 +1614,8 @@
           "Phải"
         ]
       },
-      "section_map": "Bản đồ",
-      "map_marker_size": "Kích thước điểm đánh dấu trên bản đồ",
+      "section_map": "Chế độ xem bản đồ",
+      "map_marker_size": "Kích thước điểm đánh dấu ảnh",
       "map_marker_size_options": [
         "Nhỏ",
         "Vừa",
@@ -1609,6 +1626,10 @@
     "image_view": {
       "title": "Trình xem",
       "section_navigation": "Điều hướng",
+      "fit_mode": "Chế độ vừa cửa sổ",
+      "fit_mode_shrink": "Chỉ thu nhỏ",
+      "fit_mode_hint": "Ảnh nhỏ vẫn hiển thị ở 100% trong chế độ Chỉ thu nhỏ.",
+      "show_navigator": "Hiện bảng điều hướng",
       "mouse_wheel": "Con lăn chuột",
       "mouse_wheel_options": [
         "Ảnh trước / tiếp theo (Ctrl để thu phóng)",
@@ -1889,7 +1910,25 @@
         "Cao",
         "Trung bình (khuyến nghị)",
         "Thấp (nới lỏng)"
-      ]
+      ],
+      "acceleration": "Acceleration",
+      "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
+      "accel_auto": "Auto",
+      "accel_cpu": "CPU only",
+      "accel_gpu": "GPU (if available)",
+      "cuda_pack": "CUDA accelerator pack (optional)",
+      "cuda_pack_hint": "Not bundled. Downloads the NVIDIA CUDA 12.4 runtime plus cuDNN 9 from NVIDIA's official servers and verifies every file by SHA-256.",
+      "cuda_pack_download": "Download",
+      "cuda_pack_remove": "Remove",
+      "cuda_pack_planning": "Reading NVIDIA manifests...",
+      "cuda_pack_progress": "{component}: {percent}%",
+      "cuda_pack_downloading": "Downloading about {size} MB from NVIDIA...",
+      "cuda_pack_installed": "Installed: CUDA {cuda} / cuDNN {cudnn} ({size} MB)",
+      "cuda_pack_done": "CUDA accelerator pack installed",
+      "cuda_pack_failed": "Could not install the CUDA accelerator pack",
+      "accel_effective_cpu": "Last run: CPU, {workers} workers",
+      "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
     },
     "about": {
       "title": "Giới thiệu",
@@ -1925,8 +1964,29 @@
         "restart": "Khởi động lại",
         "platform_unavailable": "Bản cập nhật chưa có sẵn cho nền tảng của bạn. Vui lòng thử lại sau.",
         "failed_check": "Không thể kiểm tra cập nhật",
-        "failed_install": "Không thể cài đặt bản cập nhật"
+        "failed_install": "Không thể cài đặt bản cập nhật",
+        "channel_label": "Update channel",
+        "channel_hint": "Experiment builds download from this project; upstream installs the official build in place.",
+        "channel_experiment": "Performance experiment (manual download)",
+        "channel_upstream": "Upstream official release (auto install)",
+        "channel_hint_experiment": "Downloads from this fork's Releases page: MSI installer or portable zip.",
+        "channel_hint_upstream": "Checks julyx10/lap releases and installs the official build in place. Installing it replaces this experiment build, so features that only exist here are gone afterwards.",
+        "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
+        "manual_download": "Open Releases page",
+        "open_releases": "Open Releases"
       }
+    },
+    "maintenance": {
+      "prune_title": "Prune missing records",
+      "prune_check": "Check",
+      "prune_apply": "Remove {count}",
+      "prune_found": "Found {count} records whose file is gone ({failed} albums unreachable)",
+      "prune_done": "Removed {count} stale records",
+      "prune_confirm": "This permanently removes {count} catalog records whose files are no longer on disk. Continue?",
+      "cache_title": "Clear thumbnail cache",
+      "cache_clear": "Clear thumbnail cache",
+      "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
+      "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
   }
 }

@@ -57,7 +57,7 @@ function fixture(index = 1) {
     getCurrentQueryFilePosition: id => positionQuery(id), resolveGroupedFileIndex: id => positionQuery(id),
     waitForGroupedGridLayout: () => layoutWait(), getGroupedRowIndexForFileIndex: index => index,
     isGeometryGridStyle: ref(false),
-    gridViewRef: ref({ scrollToPosition() {}, scrollToItem: index => scrolled.push(index), scrollToRowIndex: index => scrolled.push(index) }),
+    gridViewRef: ref({ getScrollTop: () => 0, scrollToPosition() {}, scrollToItem: index => scrolled.push(index), scrollToRowIndex: index => scrolled.push(index) }),
     clearSelectionForFileListUpdate() { selectMode.value = false; selectedCount.value = 0; selectedFileIds.clear(); },
     openImageViewer() {} };
   const scope = effectScope();

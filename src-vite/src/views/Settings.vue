@@ -203,6 +203,12 @@
               </div>
               <input type="checkbox" class="toggle toggle-primary toggle-sm" v-model="config.settings.grid.hoverInfoTooltip" />
             </div>
+          </div>
+
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.grid.section_map') }}</span>
+            </div>
             <div class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
                 <div>{{ $t('settings.grid.map_marker_size') }}</div>
@@ -218,10 +224,10 @@
         <!-- Viewer Tab -->
         <div v-else-if="config.settings.tabIndex === SETTINGS_TAB.IMAGE_VIEW" class="flex flex-col space-y-2">
 
-          <!-- navigation -->
+          <!-- view -->
           <div class="ui-section">
             <div class="ui-section-header">
-              <span >{{ $t('settings.image_view.section_navigation') }}</span>
+              <span >{{ $t('settings.image_view.section_view') }}</span>
             </div>
             <div class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
@@ -234,8 +240,44 @@
               </select>
             </div>
             <div class="ui-section-row">
+              <label for="image-fit-mode" class="flex flex-col gap-0.5 ui-section-label">
+                <span>{{ $t('settings.image_view.fit_mode') }}</span>
+                <span class="ui-section-label-desp">{{ $t('settings.image_view.fit_mode_hint') }}</span>
+              </label>
+              <select id="image-fit-mode" class="select select-bordered select-sm min-w-32" v-model="config.settings.imageFitMode">
+                <option value="fit">{{ $t('image_viewer.toolbar.zoom_fit') }}</option>
+                <option value="shrink">{{ $t('settings.image_view.fit_mode_shrink') }}</option>
+              </select>
+            </div>
+            <div v-if="config.settings.navigatorViewMode !== 2" class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
-                <div>{{ $t('settings.image_view.navigator_view') }}</div>
+                <div>{{ $t('settings.image_view.view_background') }}</div>
+                <div class="ui-section-label-desp">
+                  {{ $t('settings.image_view.view_background_hint') }}
+                </div>
+              </div>
+              <select class="select select-bordered select-sm min-w-32" v-model="config.settings.viewBackground">
+                <option v-for="option in viewBackgroundOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </div>
+            <div class="ui-section-row">
+              <div class="flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.image_view.slide_show_transition') }}</div>
+              </div>
+                <select class="select select-bordered select-sm min-w-32" v-model="config.settings.slideShowTransition">
+                  <option v-for="(option, index) in slideShowTransitionOptions" :key="index" :value="option.value">{{ option.label }}</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- navigator -->
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span >{{ $t('settings.image_view.navigator_view') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.image_view.show_navigator') }}</div>
               </div>
               <select class="select select-bordered select-sm min-w-32" v-model="config.settings.navigatorViewMode">
                   <option v-for="(option, index) in navigatorViewModeOptions" :key="index" :value="option.value">{{ option.label }}</option>
@@ -256,32 +298,6 @@
               </span>
               <input type="checkbox" class="toggle toggle-primary toggle-sm" v-model="config.settings.navigatorSharpnessGrid" />
             </label>
-          </div>
-
-          <!-- view -->
-          <div class="ui-section">
-            <div class="ui-section-header">
-              <span >{{ $t('settings.image_view.section_view') }}</span>
-            </div>
-            <div class="ui-section-row">
-              <div class="flex flex-col gap-0.5 ui-section-label">
-                <div>{{ $t('settings.image_view.view_background') }}</div>
-                <div class="ui-section-label-desp">
-                  {{ $t('settings.image_view.view_background_hint') }}
-                </div>
-              </div>
-              <select class="select select-bordered select-sm min-w-32" v-model="config.settings.viewBackground">
-                <option v-for="option in viewBackgroundOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-              </select>
-            </div>
-            <div class="ui-section-row">
-              <div class="flex flex-col gap-0.5 ui-section-label">
-                <div>{{ $t('settings.image_view.slide_show_transition') }}</div>
-              </div>
-                <select class="select select-bordered select-sm min-w-32" v-model="config.settings.slideShowTransition">
-                  <option v-for="(option, index) in slideShowTransitionOptions" :key="index" :value="option.value">{{ option.label }}</option>
-              </select>
-            </div>
           </div>
 
           <!-- video -->
@@ -366,6 +382,26 @@
               <input id="metadata-auto-write" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0"
                 :checked="autoWriteXmp ?? false" :disabled="autoWriteXmp === null || xmpBusy"
                 aria-describedby="metadata-auto-write-hint" @change="setXmpAutoWrite" />
+            </div>
+            <div v-if="(xmpStatus && xmpStatus.pending > 0) || xmpError" class="flex flex-col gap-2 pt-2 border-t border-base-content/10">
+              <p v-if="xmpStatus" role="status" class="text-xs text-base-content/70">{{ xmpStatus.pending
+                ? $t('settings.metadata.write_status', { pending: xmpWaiting, failed: xmpStatus.failed })
+                : $t('settings.metadata.saved') }}</p>
+              <p v-if="xmpError" role="alert" class="text-xs break-words text-error">{{ xmpError }}</p>
+              <p v-if="xmpStatus?.failures.some(failure => failure.conflict)" class="text-xs text-base-content/50">{{ $t('settings.metadata.conflict_hint') }}</p>
+              <ul v-if="xmpStatus?.failures.length" class="max-h-52 overflow-y-auto rounded-box border border-base-content/10 bg-base-100/30 divide-y divide-base-content/10">
+                <li v-for="failure in xmpStatus.failures" :key="failure.fileId" class="flex flex-col gap-2 p-2.5">
+                  <p class="text-xs break-words text-error">{{ failure.error }}</p>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-xs" :disabled="xmpBusy" @click="resolveXmp(failure.fileId, 'retry')">{{ $t('settings.metadata.retry') }}</button>
+                    <template v-if="failure.conflict">
+                      <button type="button" class="btn btn-xs" :disabled="xmpBusy" @click="resolveXmp(failure.fileId, 'read')">{{ $t('settings.metadata.read_external') }}</button>
+                      <button type="button" class="btn btn-xs" :disabled="xmpBusy" @click="resolveXmp(failure.fileId, 'overwrite')">{{ $t('settings.metadata.overwrite') }}</button>
+                    </template>
+                  </div>
+                </li>
+              </ul>
+              <p v-if="xmpStatus && xmpStatus.failed > xmpStatus.failures.length" class="text-xs text-base-content/50">{{ $t('settings.metadata.more_failures', { count: xmpStatus.failures.length }) }}</p>
             </div>
           </section>
           <section aria-labelledby="metadata-defaults-heading" class="ui-section">
@@ -543,8 +579,9 @@
         <div v-else-if="config.settings.tabIndex === SETTINGS_TAB.ADVANCED" class="flex flex-col space-y-2">
           <!-- thumbnail cache -->
           <div class="ui-section">
-            <div class="ui-section-header">
-              <span >{{ $t('settings.advanced.thumbnail_cache.section_thumbnail_cache') }}</span>
+            <div class="ui-section-header justify-between gap-2">
+              <span>{{ $t('settings.advanced.thumbnail_cache.section_thumbnail_cache') }}</span>
+              <span class="text-xs text-base-content/50 tabular-nums" role="status">{{ thumbnailCacheSizeText }}</span>
             </div>
 
             <!-- cache location -->
@@ -589,9 +626,7 @@
             </div>
             <div class="ui-section-row gap-4">
               <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
-                <div>
-                  {{ $t(cleanupKey + '.title') }}<span role="status">（{{ thumbnailCacheSizeText }}）</span>
-                </div>
+                <div>{{ $t(cleanupKey + '.title') }}</div>
                 <div class="ui-section-label-desp">{{ $t(cleanupKey + '.hint') }}</div>
               </div>
               <button
@@ -606,8 +641,9 @@
 
           <!-- data -->
           <div class="ui-section">
-            <div class="ui-section-header">
-              <span >{{ $t('settings.database.section_storage') }}</span>
+            <div class="ui-section-header justify-between gap-2">
+              <span>{{ $t('settings.database.section_storage') }}</span>
+              <span class="text-xs text-base-content/50 tabular-nums" role="status">{{ dbStorageSizeText }}</span>
             </div>
 
             <div class="ui-section-row gap-4">
@@ -802,7 +838,7 @@
     <StatusBarFieldsDialog v-if="showStatusBarFieldsDialog" @cancel="showStatusBarFieldsDialog = false" />
     <ThemeEditorDialog
       v-if="showThemeEditor"
-      :title="editingThemeTitle"
+      :title="$t('settings.general.theme_edit_title', { theme: editingThemeTitle })"
       :defaults="editingThemeDefaults"
       :overrides="themeOverrides[editingThemeId] || null"
       @update="updateThemeOverrides"
@@ -918,6 +954,7 @@ import {
   changeThumbnailCacheLocation,
   cancelThumbnailCacheMigration,
   getDbStorageDir,
+  getDbStorageInfo,
   changeDbStorageDir,
   resetDbStorageDir,
   isFaceIndexing,
@@ -979,6 +1016,44 @@ let unlistenCloseRequested: (() => void) | null = null;
 
 const autoWriteXmp = ref<boolean | null>(null);
 const xmpBusy = ref(false);
+type XmpFailure = { fileId: number; error: string; conflict: boolean };
+type XmpStatus = { libraryId: string; pending: number; failed: number; failures: XmpFailure[] };
+const xmpStatus = ref<XmpStatus | null>(null);
+const xmpError = ref('');
+const xmpWaiting = computed(() => Math.max(0, (xmpStatus.value?.pending ?? 0) - (xmpStatus.value?.failed ?? 0)));
+let unlistenXmpWriteback: (() => void) | null = null;
+let xmpStatusRequest = 0;
+
+async function refreshXmpStatus() {
+  const request = ++xmpStatusRequest;
+  try {
+    const status = await invoke<XmpStatus>('get_xmp_writeback_status');
+    if (request !== xmpStatusRequest || (libConfig._libraryId && status.libraryId !== libConfig._libraryId)) return;
+    xmpStatus.value = status;
+    xmpError.value = '';
+  } catch (error) {
+    if (request === xmpStatusRequest) xmpError.value = String(error);
+  }
+}
+
+async function resolveXmp(fileId: number, action: 'retry' | 'read' | 'overwrite') {
+  const libraryId = xmpStatus.value?.libraryId;
+  if (!libraryId || xmpBusy.value) return;
+  xmpBusy.value = true;
+  ++xmpStatusRequest;
+  try {
+    const changes = await invoke<Record<string, unknown> | null>('resolve_xmp_writeback', { libraryId, fileId, action });
+    if (changes && (!libConfig._libraryId || libraryId === libConfig._libraryId)) {
+      const payload = { message: 'update-file-meta', libraryId, fileId, changes };
+      await Promise.all([emit('message-from-image-viewer', payload), emit('message-from-content', payload), emit('tags-changed')]);
+    }
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    await refreshXmpStatus();
+    xmpBusy.value = false;
+  }
+}
 async function setXmpAutoWrite(event: Event) {
   const input = event.target as HTMLInputElement;
   xmpBusy.value = true;
@@ -1034,10 +1109,42 @@ async function refreshThumbnailCacheSize(force = false) {
   }
 }
 
+const dbStorageBytes = ref<number | null>(null);
+const dbStorageSizeFailed = ref(false);
+let dbStorageSizeRequest = 0;
+const dbStorageSizeText = computed(() =>
+  dbStorageSizeFailed.value
+    ? t('msgbox.manage_libraries.unable_to_load')
+    : dbStorageBytes.value === null
+      ? t('tooltip.loading')
+      : formatFileSize(dbStorageBytes.value),
+);
+
+async function refreshDbStorageSize(force = false) {
+  if (!force && dbStorageBytes.value !== null && !dbStorageSizeFailed.value) return;
+  const request = ++dbStorageSizeRequest;
+  dbStorageBytes.value = null;
+  dbStorageSizeFailed.value = false;
+  try {
+    const info = await getDbStorageInfo();
+    if (!Array.isArray(info)) {
+      if (request === dbStorageSizeRequest) dbStorageSizeFailed.value = true;
+      return;
+    }
+    const total = info.reduce((sum: number, item: { dbFileSize?: number }) => sum + Number(item?.dbFileSize || 0), 0);
+    if (request === dbStorageSizeRequest) dbStorageBytes.value = total;
+  } catch {
+    if (request === dbStorageSizeRequest) dbStorageSizeFailed.value = true;
+  }
+}
+
 watch(
   () => config.settings.tabIndex,
   (tab) => {
-    if (tab === SETTINGS_TAB.ADVANCED) void refreshThumbnailCacheSize();
+    if (tab === SETTINGS_TAB.ADVANCED) {
+      void refreshThumbnailCacheSize();
+      void refreshDbStorageSize();
+    }
   },
   { immediate: true },
 );
@@ -1183,6 +1290,7 @@ let unlistenGridHoverInfoTooltip: (() => void) | null = null;
 const onRestoreDone = () => {
   showRestoreDialog.value = false;
   emit('libraries-changed');
+  void refreshDbStorageSize(true);
 };
 
 const languages = [
@@ -1926,6 +2034,12 @@ onMounted(async () => {
   const appConfig = await getAppConfig();
   cleanupLibraryCount.value = appConfig?.libraries?.length ?? 0;
   autoWriteXmp.value = appConfig ? Boolean(appConfig.auto_write_xmp) : null;
+  void refreshXmpStatus();
+  unlistenXmpWriteback = await listen<{ libraryId: string }>('xmp-writeback-changed', ({ payload }) => {
+    if (!xmpBusy.value && (!libConfig._libraryId || payload.libraryId === libConfig._libraryId)) {
+      void refreshXmpStatus();
+    }
+  });
 
   // Show window after mount
   await appWindow.show();
@@ -1959,6 +2073,10 @@ onUnmounted(() => {
   if (unlistenGridHoverInfoTooltip) {
     unlistenGridHoverInfoTooltip();
     unlistenGridHoverInfoTooltip = null;
+  }
+  if (unlistenXmpWriteback) {
+    unlistenXmpWriteback();
+    unlistenXmpWriteback = null;
   }
   document.documentElement.style.fontSize = '';
   window.removeEventListener('keydown', handleKeyDown);
@@ -2038,6 +2156,9 @@ watch(() => config.settings.thumbnailSize, (newValue) => {
 watch(() => [config.settings.defaultCreator, config.settings.defaultCopyright], ([defaultCreator, defaultCopyright]) => {
   emit('settings-metadata-defaults-changed', { defaultCreator, defaultCopyright });
 });
+watch(() => config.settings.importXmpSidecars, (newValue) => {
+  emit('settings-importXmpSidecars-changed', Boolean(newValue));
+});
 
 watch(() => config.settings.mapProvider, (newValue) => {
   emit('settings-mapProvider-changed', newValue);
@@ -2070,6 +2191,9 @@ watch(() => config.settings.mapMarkerSize, (newValue) => {
   emit('settings-mapMarkerSize-changed', newValue);
 });
 // image viewer settings
+watch(() => config.settings.imageFitMode, (newValue) => {
+  emit('settings-imageFitMode-changed', newValue);
+});
 watch(() => config.settings.mouseWheelMode, (newValue) => {
   emit('settings-mouseWheelMode-changed', newValue);
 });
@@ -2295,6 +2419,7 @@ async function moveDbStorage() {
     toast.error(error?.message || String(error));
   } finally {
     isChangingDbStorage.value = false;
+    void refreshDbStorageSize(true);
   }
 }
 
@@ -2330,6 +2455,7 @@ async function confirmResetDbStorageDir() {
     toast.error(error?.message || String(error));
   } finally {
     isChangingDbStorage.value = false;
+    void refreshDbStorageSize(true);
   }
 }
 

@@ -3,7 +3,7 @@
   <div
     ref="contentRootRef"
     tabindex="-1"
-    class="relative flex-1 flex flex-col select-none outline-none"
+    class="relative min-w-0 flex-1 flex flex-col select-none outline-none"
     :class="{ 'opacity-50 pointer-events-none': uiStore.isInputActive('ManageLibraries') }"
     @focus="activateContentPane"
     @mousedown.capture="activateContentPane"
@@ -214,6 +214,7 @@
             <div ref="gridScrollContainerRef" class="absolute w-full h-full">
               <Welcome v-if="showWelcomeContent" />
               <GridView v-else ref="gridViewRef"
+                :layout-suspended="previewWindowLayoutSuspended || (showQuickView && !!fileList[selectedItemIndex])"
                 :selected-item-index="selectedItemIndex"
                 :fileList="gridRows"
                 :timeline-data="timelineData"
@@ -432,15 +433,15 @@
       <!-- info panel -->
       <div
         v-if="rightPanelMounted"
-        class="relative shrink-0"
+        class="relative shrink-0 max-w-[calc(100%_-_0.25rem)]"
         :style="{ width: rightPanelLayoutVisible ? activeRightPanelWidth + 'px' : '0px' }"
       >
         <div
           :class="[
-            'absolute right-0 z-40 pr-1 transition-transform duration-200 ease-in-out',
+            'absolute right-0 w-full z-40 pr-1 transition-transform duration-200 ease-in-out',
             rightPanelVisualVisible ? 'translate-x-0' : 'translate-x-full pointer-events-none',
           ]"
-          :style="{ width: activeRightPanelWidth + 'px', top: '3rem', bottom: config.settings.showStatusBar ? '2rem' : '0.25rem' }"
+          :style="{ top: '3rem', bottom: config.settings.showStatusBar ? '2rem' : '0.25rem' }"
         >
           <DedupPane
             v-if="renderedRightPanelContent === 'dedup'"
@@ -637,6 +638,18 @@
     @cancel="cancelExternalOpen"
   />
 
+  <!-- read metadata from XMP confirmation -->
+  <MessageBox
+    v-if="pendingReadXmpIds"
+    :title="$t('menu.file.xmp_read_confirm_title')"
+    :message="$t('menu.file.xmp_read_confirm', { count: pendingReadXmpIds.length.toLocaleString() })"
+    :OkText="$t('menu.file.read_xmp')"
+    :cancelText="$t('msgbox.cancel')"
+    :warningOk="true"
+    @ok="confirmReadXmp"
+    @cancel="pendingReadXmpIds = null"
+  />
+
   <ExternalAppsDialog
     v-if="showExternalAppsDialog"
     @cancel="showExternalAppsDialog = false"
@@ -646,6 +659,7 @@
   <TaggingDialog 
     v-if="showTaggingDialog"
     :fileIds="fileIdsToTag"
+    :photo="[1, 3].includes(Number(fileList.find(file => file?.id === fileIdsToTag[0])?.file_type))"
     :file-name="fileList.find(file => file?.id === fileIdsToTag[0])?.name || ''"
     position-key="edit-tag"
     @ok="updateFileHasTags"
@@ -771,7 +785,7 @@ import { emit as tauriEmit, listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { ask, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { WebviewWindow, getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { PREVIEW_WINDOW_FOCUS_RESTORED } from '@/common/previewWindow';
+import { PREVIEW_WINDOW_FOCUS_RESTORED, previewWindowLayoutSuspended } from '@/common/previewWindow';
 import { useI18n } from 'vue-i18n';
 import { useToast } from '@/common/toast';
 import { useUIStore } from '@/stores/uiStore';
@@ -783,7 +797,7 @@ import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQuer
          updateFileInfo, refreshFileInfo, changeVideoThumbnail, getSupportedFormatExtensions, importFiles, importUrl, importFileBytes, getDragPayload, importClipboard, addFileToDb, checkFileExists, checkFileAccessibility, isCloudOnlyFile, selectFolder, getFacesForFile, listenFaceIndexProgress,
          openFilesWithApp, getAppConfig, setLastSelectedItemIndex,
          dedupDelete, getQueryFilePosition as apiGetQueryFilePosition, getFolderSearchExcluded,
-         listCollections, createCollection, addFilesToCollection, removeFilesFromCollection, getFileCollections, getCollectionCountAndSum as apiGetCollectionCountAndSum, getCollectionFiles as apiGetCollectionFiles, getCollectionGroupedQueryRows as apiGetCollectionGroupedQueryRows, getCollectionGroupFileIds as apiGetCollectionGroupFileIds, getCollectionQueryFileIds as apiGetCollectionQueryFileIds, isDirectoryAccessible, checkAlbumAccessibility, addTagToFile, saveXmpMetadata } from '@/common/api';
+         listCollections, createCollection, addFilesToCollection, removeFilesFromCollection, getFileCollections, getCollectionCountAndSum as apiGetCollectionCountAndSum, getCollectionFiles as apiGetCollectionFiles, getCollectionGroupedQueryRows as apiGetCollectionGroupedQueryRows, getCollectionGroupFileIds as apiGetCollectionGroupFileIds, getCollectionQueryFileIds as apiGetCollectionQueryFileIds, isDirectoryAccessible, checkAlbumAccessibility, addTagToFile, saveXmpMetadata, readXmpMetadata } from '@/common/api';
 import { sameTagFilter } from '@/common/tagFilter';
 import { subtreeIds, tagBreadcrumbChain, tagBreadcrumbSegments, formatTagBreadcrumb } from '@/common/tagTree';
 import { config, libConfig } from '@/common/config';
@@ -1224,12 +1238,26 @@ const imageViewerSession = ref<ImageViewerSession>({ mode: 'normal' });
 // push updates without an async window lookup when no viewer is open.
 const isImageViewerWindowOpen = ref(false);
 
-function removeDeletedFilesFromImageViewerSession(fileIds: number[]) {
+function removeDeletedFilesFromImageViewerSession(
+  fileIds: number[],
+  promotedByDeletedId?: Map<number, any>,
+) {
   const session = imageViewerSession.value;
   if (session.mode !== 'compare') return undefined;
   const deletedIds = new Set(fileIds);
-  const files = session.files.filter(file => !deletedIds.has(Number(file.id)));
-  if (files.length === session.files.length) return undefined;
+  let changed = false;
+  const files: any[] = [];
+  for (const file of session.files) {
+    const id = Number(file.id);
+    if (!deletedIds.has(id)) {
+      files.push(file);
+      continue;
+    }
+    changed = true;
+    const promoted = promotedByDeletedId?.get(id);
+    if (promoted) files.push(promoted);
+  }
+  if (!changed) return undefined;
   imageViewerSession.value = {
     ...session,
     files,
@@ -1747,6 +1775,7 @@ async function restoreFocusedFileAfterListRefresh() {
   const requestId = currentContentRequestId;
   const selectionVersion = explicitGridSelectionVersion;
   let retryForNewerRefresh = false;
+  let scrolled = false;
   try {
     const fileIndex = await resolveRefreshedFileIndex(fileId).catch((error) => {
       console.error('resolveRefreshedFileIndex error:', error);
@@ -1811,6 +1840,7 @@ async function restoreFocusedFileAfterListRefresh() {
       && currentLayoutKey === restoreEntry.layoutKey
       ? restoreEntry.scrollTop
       : null;
+    const scrollTopBefore = gridViewRef.value?.getScrollTop() ?? 0;
     viewFocusSelectionScrollSuppressed.value = isViewFocusRestore;
     await restoreRefreshedFileSelection(selectionIndex,
       () => requestId === currentContentRequestId && !pendingScopeSelectionChange
@@ -1818,6 +1848,7 @@ async function restoreFocusedFileAfterListRefresh() {
       exactScrollTop,
       isViewFocusRestore,
       fileIndex != null && fileIndex >= 0 ? fileIndex : selectionIndex);
+    scrolled = Math.abs((gridViewRef.value?.getScrollTop() ?? 0) - scrollTopBefore) > 1;
   } catch (error) {
     console.error('restoreFocusedFileAfterListRefresh error:', error);
   } finally {
@@ -1826,7 +1857,11 @@ async function restoreFocusedFileAfterListRefresh() {
     if (retryForNewerRefresh && pendingFocusedFileId && fileList.value.length > 0) {
       void restoreFocusedFileAfterListRefresh();
     } else if (!pendingFocusedFileId) {
-      flushDeferredVisibleRange();
+      if (scrolled) {
+        deferredVisibleRange = null;
+      } else {
+        flushDeferredVisibleRange();
+      }
     }
   }
 }
@@ -2349,6 +2384,95 @@ function getGroupedFileIndexForRowIndex(rowIndex: number) {
 
 class CopyIndexError extends Error {}
 
+const showPairUpdateWarning = () => {
+  toast.warning(t('file_transfer.pair_update_failed'));
+};
+
+const pendingReadXmpIds = ref<number[] | null>(null);
+const confirmReadXmp = async () => {
+  const ids = pendingReadXmpIds.value;
+  pendingReadXmpIds.value = null;
+  if (!ids?.length) return;
+  const libraryId = libConfig._libraryId;
+  try {
+    const result = await readXmpMetadata(ids, libraryId);
+    if (result.savedIds.length) {
+      toast.success(t('menu.file.xmp_read_success', { count: result.savedIds.length }));
+      if (libraryId === libConfig._libraryId) {
+        const savedIdSet = new Set(result.savedIds.map(Number));
+        const loadedById = new Map<number, any>();
+        for (const item of fileList.value) {
+          if (isRealFileItem(item) && savedIdSet.has(Number(item.id))) {
+            loadedById.set(Number(item.id), item);
+          }
+        }
+        const hasImageViewer = Boolean(await WebviewWindow.getByLabel('imageviewer'));
+        const viewerSyncIdSet = new Set(hasImageViewer ? getImageViewerSyncIds(result.savedIds).map(Number) : []);
+        const fetchIds = Array.from(new Set([...loadedById.keys(), ...viewerSyncIdSet]));
+        const refreshedById = new Map<number, any>();
+        for (let i = 0; i < fetchIds.length; i += 500) {
+          const batch = await getFilesByIds(fetchIds.slice(i, i + 500)).catch(() => null);
+          if (Array.isArray(batch)) {
+            for (const item of batch) refreshedById.set(Number(item.id), item);
+          }
+        }
+        if (libraryId === libConfig._libraryId) {
+          for (const [id, updated] of refreshedById) {
+            const loaded = loadedById.get(id);
+            if (loaded) Object.assign(loaded, updated);
+          }
+          const session = imageViewerSession.value;
+          if (session.mode === 'compare') {
+            for (const sessionFile of session.files) {
+              const updated = refreshedById.get(Number(sessionFile?.id));
+              if (updated) Object.assign(sessionFile, updated);
+            }
+          }
+          fileInfoRevision.value++;
+          libConfig.clearLazySidebarCounts();
+          void refreshLibraryTotalCount();
+          refreshFileGeometryLayout();
+          await tauriEmit('tags-changed');
+          for (const id of viewerSyncIdSet) {
+            const refreshed = refreshedById.get(id);
+            if (refreshed) void syncFileMetaToImageViewer(id, refreshed);
+          }
+        }
+      }
+    }
+    if (result.failures.length) {
+      toast.error(t('menu.file.xmp_read_failed', { count: result.failures.length }) + ': ' + result.failures[0].error);
+    } else if (!result.savedIds.length) {
+      toast.info(t('menu.file.xmp_read_not_found'));
+    }
+  } catch (error) {
+    toast.error(String(error));
+  }
+};
+
+const showPairingWarning = (result: any) => {
+  if (result && typeof result === 'object' && result.pairingWarning) {
+    showPairUpdateWarning();
+  }
+};
+
+const createBatchPairWarningReporter = () => {
+  let warned = false;
+  const warnOnce = () => {
+    if (warned) return;
+    warned = true;
+    showPairUpdateWarning();
+  };
+  return {
+    onError: warnOnce,
+    onResult: (result: any) => {
+      if (result && typeof result === 'object' && result.pairingWarning) {
+        warnOnce();
+      }
+    },
+  };
+};
+
 async function confirmLargeBatch(count: number) {
   if (count <= LARGE_BATCH_CONFIRM_THRESHOLD) return true;
   return ask(
@@ -2858,22 +2982,20 @@ async function removeFileFromCurrentCollection(index: number) {
 
 async function removeSelectedFromCollection() {
   if (!selectMode.value || selectedCount.value === 0 || !currentCollectionId.value) return;
-  const selectedItems = getActionableSelectedItems();
+  const libraryId = libConfig._libraryId;
+  const collectionId = currentCollectionId.value;
+  const selectedItems = await getActionableSelectedItemsForAction();
+  if (!selectedItems || libConfig._libraryId !== libraryId || currentCollectionId.value !== collectionId) return;
   const fileIds = selectedItems.map((item: any) => Number(item.id)).filter((id: number) => id > 0);
   if (fileIds.length === 0) return;
-  await removeFilesFromCollection(currentCollectionId.value, fileIds);
-  if (groupedModeActive.value || currentQuerySource.value === 'search') {
+  await removeFilesFromCollection(collectionId, fileIds);
+  if (libConfig._libraryId !== libraryId || currentCollectionId.value !== collectionId) return;
+  const removedIdSet = new Set(fileIds);
+  for (const id of removedIdSet) selectedFileIds.delete(id);
+  if (groupedModeActive.value || currentQuerySource.value === 'search' || !removeDeletedRows(removedIdSet)) {
     await updateContent(true);
-  } else {
-    const removedIdSet = new Set(fileIds);
-    fileList.value = fileList.value.filter(f => !removedIdSet.has(Number(f?.id)));
-    totalFileCount.value = fileList.value.length;
-    totalFileSize.value = fileList.value.reduce((total, file) => total + getMediaItemSize(file), 0);
-    selectedItemIndex.value = fileList.value.length > 0 ? Math.min(selectedItemIndex.value, fileList.value.length - 1) : -1;
-    selectedCount.value = Math.max(0, selectedCount.value - fileIds.length);
-    selectedSize.value = Math.max(0, selectedSize.value - selectedItems.reduce((total, item) => total + getMediaItemSize(item), 0));
   }
-  void tauriEmit('collection-files-dropped', { collectionId: currentCollectionId.value });
+  void tauriEmit('collection-files-dropped', { collectionId });
   toast.success(t('collection.removed_toast', { count: fileIds.length }));
 }
 
@@ -3683,7 +3805,16 @@ async function handOffNativeDrag() {
       toast.warning(t('offline.requires_original'));
       return;
     }
-    await startNativeFileDrag(files.map(file => file.file_path), preview);
+    const paths = [...new Set(files.flatMap(file =>
+      (file.media_subtype === 'raw_jpeg_pair' || file.media_subtype === 'live_photo') && file.live_photo_video_path
+        ? [file.file_path, file.live_photo_video_path]
+        : [file.file_path],
+    ))];
+    if (paths.length > MAX_NATIVE_DRAG_FILES) {
+      toast.warning(t('tooltip.drag_out.too_many', { count: MAX_NATIVE_DRAG_FILES }));
+      return;
+    }
+    await startNativeFileDrag(paths, preview);
   } catch (error) {
     console.error('Native file drag failed:', error);
     toast.error(t('tooltip.drag_out.failed'));
@@ -3747,6 +3878,7 @@ function markContentInternalDrag({
     folder_id: f.folder_id,
     album_id: f.album_id,
     size: f.size,
+    companion_size: f.companion_size,
   }));
   createDragGhost(
     fileItem,
@@ -3790,6 +3922,7 @@ async function clearContentInternalDrag(event?: PointerEvent) {
         folder_id: file.folder_id,
         album_id: file.album_id,
         size: file.size,
+        companion_size: file.companion_size,
       }));
     }
     // Hoist into a const so the async closure below keeps the non-null narrowing.
@@ -3844,11 +3977,14 @@ async function clearContentInternalDrag(event?: PointerEvent) {
       if (selected?.id) {
         let done = 0;
         let indexFailureCount = 0;
+        let metadataFailed = 0;
         let transferFailureCount = 0;
         let applyAllPolicy: FileConflictPolicy | null = null;
+        const claimedKeys = new Set<string>();
         const affectedAlbumIds = new Set<number>([albumId]);
         const affectedFolderPaths = new Set<string>([destPath]);
         const movedFiles: Array<{ id: number; path: string }> = [];
+        const pairWarning = createBatchPairWarningReporter();
         await withFileTransferProgress(copy, destPath, transferFiles.length, advance => withFileTransferBatch(async (batchId: number) => {
           for (const file of transferFiles) {
             try {
@@ -3860,13 +3996,16 @@ async function clearContentInternalDrag(event?: PointerEvent) {
                 applyAllPolicy,
                 transferFiles.length > 1,
                 !copy,
+                claimedKeys,
               );
               if (conflict.applyAll) applyAllPolicy = conflict.policy;
               if (conflict.policy === 'skip') continue;
               if (copy) {
-                const copiedPath = await copyFile(file.file_path, destPath, conflict.policy, batchId);
-                if (copiedPath) {
-                  if (await addFileToDb(selected.id, copiedPath)) {
+                const copied = await copyFile(file.file_path, destPath, conflict.policy, batchId, selected.id);
+                if (copied) {
+                  pairWarning.onResult(copied);
+                  metadataFailed += copied.metadataFailed;
+                  if (!copied.indexError) {
                     done++;
                   } else {
                     indexFailureCount++;
@@ -3875,10 +4014,11 @@ async function clearContentInternalDrag(event?: PointerEvent) {
                   transferFailureCount++;
                 }
               } else {
-                const movedPath = await moveFile(file.id, file.file_path, selected.id, destPath, conflict.policy, batchId);
-                if (movedPath) {
+                const moved = await moveFile(file.id, file.file_path, selected.id, destPath, conflict.policy, batchId);
+                if (moved) {
+                  pairWarning.onResult(moved);
                   done++;
-                  movedFiles.push({ id: Number(file.id), path: String(movedPath) });
+                  movedFiles.push({ id: Number(file.id), path: moved.path });
                   affectedFolderPaths.add(getFolderPath(file.file_path));
                   affectedAlbumIds.add(Number(file.album_id || 0));
                 } else {
@@ -3889,8 +4029,8 @@ async function clearContentInternalDrag(event?: PointerEvent) {
               advance();
             }
           }
-        }));
-        if (done > 0) {
+        }, pairWarning.onError));
+        if (done > 0 || indexFailureCount > 0) {
           if (!copy && dragLibraryId === libConfig._libraryId
             && !contentQueryRefreshPending && movedFiles.length > 0) {
             try {
@@ -3908,7 +4048,13 @@ async function clearContentInternalDrag(event?: PointerEvent) {
           await refreshFolderSidebarCounts([...affectedFolderPaths]);
           await refreshAffectedAlbums(Array.from(affectedAlbumIds));
           await refreshLibraryTotalCount();
-          if (copy) await tauriEmit('refresh-content');
+          if (copy) {
+            await tauriEmit('refresh-content');
+            await tauriEmit('tags-changed');
+          }
+        }
+        if (metadataFailed > 0) {
+          toast.warning(t('msgbox.file_refresh.metadata_failed', { count: metadataFailed.toLocaleString() }));
         }
         if (indexFailureCount > 0) {
           toast.error(t('msgbox.copy_to_folder.index_error', {
@@ -4002,12 +4148,27 @@ async function reconcileDraggedFileMovesInner(
   for (const file of fileList.value) {
     if (isRealFileItem(file) && availableIds.has(Number(file.id))) retainedFiles.set(Number(file.id), file);
   }
+  const pairedRetainedIds: number[] = [];
   for (const entry of movedFiles) {
     const file = retainedFiles.get(entry.id);
-    if (file) Object.assign(file, {
-      file_path: entry.path, name: getFolderName(entry.path),
-      folder_id: dest.folderId, album_id: dest.albumId,
-    });
+    if (file) {
+      Object.assign(file, {
+        file_path: entry.path, name: getFolderName(entry.path),
+        folder_id: dest.folderId, album_id: dest.albumId,
+      });
+      if (file.live_photo_video_id) pairedRetainedIds.push(entry.id);
+    }
+  }
+  if (pairedRetainedIds.length > 0) {
+    for (let i = 0; i < pairedRetainedIds.length; i += 500) {
+      const batch = await getFilesByIds(pairedRetainedIds.slice(i, i + 500)).catch(() => null);
+      if (dragViewRequestId !== currentContentRequestId) return;
+      if (!Array.isArray(batch)) continue;
+      for (const info of batch) {
+        const file = retainedFiles.get(Number(info?.id));
+        if (file) Object.assign(file, info);
+      }
+    }
   }
 
   let focusIndex = !preserveFocus && firstMovedIndex >= 0 ? firstMovedIndex : selectedItemIndex.value;
@@ -4536,7 +4697,7 @@ const dedupFileIds = computed(() =>
 const dedupScanKey = computed(() => {
   if (dedupSourceVersion.value <= 0) return '';
   if (currentQuerySource.value === 'smart' && dedupFileIds.value === null) return '';
-  return `query:${JSON.stringify(dedupQueryParams.value)}|collection:${dedupCollectionId.value ?? ''}|files:${JSON.stringify(dedupFileIds.value)}|raw-pairs:${Boolean(config.settings.groupRawJpegPairs)}`;
+  return `lib:${libConfig._libraryId}|query:${JSON.stringify(dedupQueryParams.value)}|collection:${dedupCollectionId.value ?? ''}|files:${JSON.stringify(dedupFileIds.value)}|raw-pairs:${Boolean(config.settings.groupRawJpegPairs)}`;
 });
 const similarPhotoGroupingThreshold = computed(() => {
   const index = config.settings.similarPhotos?.groupingThresholdIndex ?? 1;
@@ -4660,7 +4821,7 @@ onMounted(() => {
       }
     });
     resizeObserver.observe(gridScrollContainerRef.value);
-    
+
     // Initial values
     containerHeight.value = gridScrollContainerRef.value.clientHeight;
     containerWidth.value = gridScrollContainerRef.value.clientWidth;
@@ -5275,6 +5436,13 @@ function handleItemAction(payload: { action: string, index: number }) {
           toast.error(t('menu.file.xmp_save_failed', { count: result.failures.length }) + ': ' + result.failures[0].error);
         }
       } catch (error) { toast.error(String(error)); }
+    },
+    'read-xmp': () => {
+      const ids = selectMode.value
+        ? Array.from(selectedFileIds)
+        : [fileList.value[selectedItemIndex.value]?.id].filter(Boolean);
+      if (!ids.length) return;
+      pendingReadXmpIds.value = ids.map(Number);
     },
     'favorite-all': () => void selectModeSetFavorites(true),
     'unfavorite-all': () => void selectModeSetFavorites(false),
@@ -6761,8 +6929,9 @@ onMounted( async() => {
             }
           }
           fileInfoRevision.value++;
+          libConfig.clearLazySidebarCounts();
+          void refreshLibraryTotalCount();
           refreshFileGeometryLayout();
-          updateContent(true);
         }
         break;
       }
@@ -6807,7 +6976,10 @@ onMounted( async() => {
           const session = imageViewerSession.value;
           if (session.mode === 'compare') {
             for (const sessionFile of session.files) {
-              if (Number(sessionFile?.id) === movedId) sessionFile.file_path = movedPath;
+              if (Number(sessionFile?.id) === movedId) {
+                if (movedFile) Object.assign(sessionFile, movedFile);
+                else sessionFile.file_path = movedPath;
+              }
             }
           }
           updateContent(true);
@@ -6817,6 +6989,7 @@ onMounted( async() => {
       case 'file-copied': {
         const destinationAlbumId = Number((event.payload as any).albumId || 0);
         if (destinationAlbumId > 0) void refreshAffectedAlbums([destinationAlbumId]);
+        void tauriEmit('tags-changed');
         updateContent(true);
         break;
       }
@@ -6849,7 +7022,9 @@ onMounted( async() => {
         }
         break;
       }
-      case 'update-file-meta':
+      case 'update-file-meta': {
+        const targetLibraryId = (event.payload as any).libraryId;
+        if (targetLibraryId && targetLibraryId !== libConfig._libraryId) break;
         const targetFileId = Number((event.payload as any).fileId);
         const changes = (event.payload as any).changes || {};
         if (targetFileId > 0) {
@@ -6862,11 +7037,15 @@ onMounted( async() => {
           if (changes.culling_flag !== undefined || changes.cullingFlag !== undefined) {
             void tauriEmit('culling-status-updated', { fileIds: [targetFileId], cullingFlag: changes.culling_flag ?? changes.cullingFlag });
           }
-          if ('taken_date' in changes || 'e_date_time' in changes || 'gps_latitude' in changes || 'gps_longitude' in changes) {
+          const dateChanged = 'taken_date' in changes || 'e_date_time' in changes;
+          const gpsChanged = 'gps_latitude' in changes || 'gps_longitude' in changes;
+          if (dateChanged || gpsChanged) {
             fileInfoRevision.value++;
+            refreshCaptureViewPresentation(dateChanged, gpsChanged);
           }
         }
         break;
+      }
       default:
         break;
     }
@@ -6889,8 +7068,9 @@ onMounted( async() => {
   });
 
   unlistenImageEditor = await listen('message-from-image-editor', async (event: any) => {
-    const { type, saveAsNew, filePath, sourceFileId } = event.payload as any;
+    const { type, saveAsNew, filePath, sourceFileId, libraryId } = event.payload as any;
     const sourceId = Number(sourceFileId || 0);
+    if (libraryId && libraryId !== libConfig._libraryId) return;
     if (type === 'success') {
       const saveAsContext = sourceId > 0 ? imageEditorSaveAsContexts.get(sourceId) || null : null;
       if (sourceId > 0) imageEditorSaveAsContexts.delete(sourceId);
@@ -7169,13 +7349,17 @@ onMounted( async() => {
     if (deletedAlbumId > 0) void refreshAffectedAlbums([deletedAlbumId]);
     const survivorIds = new Set<number>();
     for (const file of knownFiles.values()) {
-      if (file.live_photo_video_id && deletedIdSet.has(Number(file.live_photo_video_id))) {
+      if (file.live_photo_video_id && !deletedIdSet.has(Number(file.id)) && deletedIdSet.has(Number(file.live_photo_video_id))) {
         survivorIds.add(Number(file.id));
       }
     }
 
     let viewerFileCount = fileList.value.length;
     if (tempViewMode.value !== 'none' || surviveCompanionByDeletedPrimary.size > 0) {
+      const focusedId = Number(fileList.value[selectedItemIndex.value]?.id || 0);
+      if (surviveCompanionByDeletedPrimary.has(focusedId)) {
+        pendingFocusedFileId = surviveCompanionByDeletedPrimary.get(focusedId) ?? null;
+      }
       await updateContent(true);
       viewerFileCount = fileList.value.length;
     } else {
@@ -7208,6 +7392,7 @@ onMounted( async() => {
     for (const survivorId of survivorIds) {
       const updated = await getFileInfo(survivorId);
       if (!updated) continue;
+      clearCachedThumbnailDataUrl(survivorId, config.settings.thumbnailSize);
       const survivor = fileList.value.find(file => isRealFileItem(file) && Number(file.id) === survivorId);
       if (survivor) Object.assign(survivor, updated);
       const session = imageViewerSession.value;
@@ -7217,6 +7402,11 @@ onMounted( async() => {
         }
       }
       updatedFiles.push(updated);
+    }
+    if (updatedFiles.length > 0) {
+      fileInfoRevision.value++;
+      totalFileSize.value = fileList.value.reduce((total, file) => total + getMediaItemSize(file), 0);
+      void refreshLibraryTotalCount();
     }
 
     // Always rebroadcast after the main list has settled. This is the single
@@ -7338,7 +7528,11 @@ watch(() => [config.settings.groupRawJpegPairs, libConfig._libraryId] as const, 
       await reconcileRawJpegPairs(libraryId, Boolean(enabled));
       if (!isCurrent()) return;
       await updateContent(true, false);
-      if (isCurrent()) await refreshLibraryTotalCount();
+      if (isCurrent()) {
+        clearFolderFileCounts();
+        libConfig.clearLazySidebarCounts();
+        await refreshLibraryTotalCount();
+      }
     } catch (error) {
       if (isCurrent()) {
         console.error('Failed to update RAW grouping:', error);
@@ -9933,7 +10127,7 @@ const onFileSaved = async (success: boolean, payload: SavedFilePayload = {}) => 
         await setFileRotate(savedFile.id, 0);
         await syncFileMetaToImageViewer(savedFile.id, { rotate: 0 });
       }
-      if (savedIndex >= 0) await updateFile(savedFile);
+      if (savedFile) await updateFile(savedFile);
       if (savedFile) {
         await tauriEmit('message-from-content', {
           message: 'file-saved',
@@ -9989,7 +10183,8 @@ const clickCopyImages = async (fallbackFile?: any) => {
     if (result.cancelled) return;
     if (result.copiedCount > 0) {
       toast.success(t('tooltip.copy_image.success', { count: result.copiedCount.toLocaleString() }));
-      if (result.requestedCount > CLIPBOARD_SELECTION_LIMIT) {
+      const totalSelected = selectMode.value && selectedCount.value > 0 ? selectedCount.value : result.requestedCount;
+      if (totalSelected > CLIPBOARD_SELECTION_LIMIT) {
         toast.warning(t('tooltip.copy_image.limit', { count: CLIPBOARD_SELECTION_LIMIT }));
       }
     } else {
@@ -10070,6 +10265,10 @@ const onRenameFile = async (newName: string) => {
   }
   file.name = result.fileName;
   file.file_path = result.filePath;
+  if (file.live_photo_video_id) {
+    const updated = await getFileInfo(file.id).catch(() => null);
+    if (updated) Object.assign(file, updated);
+  }
   showRenameMsgbox.value = false;
   errorMessage.value = '';
 }
@@ -10153,15 +10352,17 @@ const onMoveTo = () => withFileTransferAction(async () => {
     const items = await getActionableSelectedItemsForAction();
     if (!items) return;
     if (!await confirmLargeBatch(items.length)) return;
+    const pairWarning = createBatchPairWarningReporter();
     const moves = await withFileTransferProgress(false, destPath, items.length, advance => withFileTransferBatch(async (batchId: number) => runWithKeyedConcurrency(
       items,
       item => getTransferDestinationKey(item),
       async item => {
         const movedFile = await moveFile(item.id, item.file_path, destFolderId, destPath, 'keep_both', batchId);
+        pairWarning.onResult(movedFile);
         return { item, movedFile };
       },
       FILE_OPERATION_CONCURRENCY, advance,
-    )));
+    ), pairWarning.onError));
     const successfulMoves = moves.flatMap(result =>
       result.status === 'fulfilled' && result.value.movedFile ? [result.value] : [],
     );
@@ -10203,6 +10404,7 @@ const onMoveTo = () => withFileTransferAction(async () => {
       }
     });
     if(movedFile) {
+      showPairingWarning(movedFile);
       affectedFolderPaths.add(getFolderPath(file.file_path));
       affectedAlbumIds.add(Number(file.album_id || 0));
       removeFromFileList(selectedItemIndex.value);
@@ -10263,6 +10465,7 @@ const resolveConflictPolicy = async (
   applyAllPolicy: FileConflictPolicy | null,
   showApplyAll: boolean,
   sameDestinationMeansSkip: boolean,
+  claimedKeys?: Set<string>,
 ) => {
   const destinationPath = getFullPath(destPath, name);
   const isSamePath =
@@ -10271,13 +10474,22 @@ const resolveConflictPolicy = async (
     toast.info(t('msgbox.file_conflict.same_folder'));
     return { policy: 'skip' as FileConflictPolicy, applyAll: false };
   }
-  if (!await checkFileExists(destinationPath)) {
+  const key = String(name || '').normalize('NFC').toLowerCase();
+  if (claimedKeys?.has(key)) {
+    if (applyAllPolicy === 'skip') {
+      return { policy: 'skip' as FileConflictPolicy, applyAll: true };
+    }
     return { policy: 'keep_both' as FileConflictPolicy, applyAll: false };
   }
-  if (applyAllPolicy && !(isSamePath && applyAllPolicy === 'replace')) {
-    return { policy: applyAllPolicy, applyAll: true };
+  if (!await checkFileExists(destinationPath)) {
+    claimedKeys?.add(key);
+    return { policy: 'keep_both' as FileConflictPolicy, applyAll: false };
   }
-  return requestFileConflict(name, destPath, showApplyAll, !isSamePath);
+  const result = applyAllPolicy && !(isSamePath && applyAllPolicy === 'replace')
+    ? { policy: applyAllPolicy, applyAll: true }
+    : await requestFileConflict(name, destPath, showApplyAll, !isSamePath);
+  if (result.policy !== 'skip') claimedKeys?.add(key);
+  return result;
 }
 
 const getFilesForFolderAction = async () => {
@@ -10329,6 +10541,7 @@ const onMoveToFolder = () => withFileTransferAction(async () => {
 
   const affectedAlbumIds = new Set<number>();
   let applyAllPolicy: FileConflictPolicy | null = null;
+  const claimedKeys = new Set<string>();
   const operations: Array<{ file: any; policy: FileConflictPolicy }> = [];
   for (const file of files) {
     if (!file?.file_path) continue;
@@ -10339,11 +10552,13 @@ const onMoveToFolder = () => withFileTransferAction(async () => {
       applyAllPolicy,
       files.length > 1,
       true,
+      claimedKeys,
     );
     if (conflict.applyAll) applyAllPolicy = conflict.policy;
     if (conflict.policy === 'skip') continue;
     operations.push({ file, policy: conflict.policy });
   }
+  const pairWarning = createBatchPairWarningReporter();
   const moveResults = await withFileTransferProgress(false, destPath, operations.length, advance => withFileTransferBatch(async (batchId: number) => runWithKeyedConcurrency(
     operations,
     ({ file }) => getTransferDestinationKey(file),
@@ -10352,10 +10567,11 @@ const onMoveToFolder = () => withFileTransferAction(async () => {
         ? await moveFile(file.id, file.file_path, libraryDestination.folderId, destPath, policy, batchId)
         : await moveFileOutsideLibrary(file.id, file.file_path, destPath, policy, batchId);
       if (!movedFile) throw new Error(`Failed to move ${file.file_path}`);
+      pairWarning.onResult(movedFile);
       return { file, movedFile };
     },
     FILE_OPERATION_CONCURRENCY, advance,
-  )));
+  ), pairWarning.onError));
   const successfulMoves = moveResults.flatMap(result =>
     result.status === 'fulfilled' ? [result.value] : [],
   );
@@ -10415,6 +10631,7 @@ const onCopyToFolder = () => withFileTransferAction(async () => {
     ? t('toolbar.filter.select_count', { count: files.length.toLocaleString() })
     : (files[0]?.name || '');
   let applyAllPolicy: FileConflictPolicy | null = null;
+  const claimedKeys = new Set<string>();
   const operations: Array<{ file: any; policy: FileConflictPolicy }> = [];
 
   for (const file of files) {
@@ -10426,27 +10643,27 @@ const onCopyToFolder = () => withFileTransferAction(async () => {
       applyAllPolicy,
       files.length > 1,
       false,
+      claimedKeys,
     );
     if (conflict.applyAll) applyAllPolicy = conflict.policy;
     if (conflict.policy === 'skip') continue;
     operations.push({ file, policy: conflict.policy });
   }
+  let metadataFailed = 0;
+  const pairWarning = createBatchPairWarningReporter();
   const copyResults = await withFileTransferProgress(true, destPath, operations.length, advance => withFileTransferBatch(async (batchId: number) => runWithKeyedConcurrency(
     operations,
     ({ file }) => getTransferDestinationKey(file),
     async ({ file, policy }) => {
-      const copiedFile = await copyFile(file.file_path, destPath, policy, batchId);
+      const copiedFile = await copyFile(file.file_path, destPath, policy, batchId, libraryDestination?.folderId);
       if (!copiedFile) throw new Error(`Failed to copy ${file.file_path}`);
-      if (libraryDestination) {
-        const indexedFile = await addFileToDb(libraryDestination.folderId, copiedFile);
-        if (!indexedFile) {
-          throw new CopyIndexError(`Copied but failed to index ${copiedFile}`);
-        }
-      }
+      pairWarning.onResult(copiedFile);
+      metadataFailed += copiedFile.metadataFailed;
+      if (copiedFile.indexError) throw new CopyIndexError(copiedFile.indexError);
       return { file, copiedFile };
     },
     FILE_OPERATION_CONCURRENCY, advance,
-  )));
+  ), pairWarning.onError));
   const successCount = copyResults.filter(result => result.status === 'fulfilled').length;
   const indexFailureCount = copyResults.filter(
     result => result.status === 'rejected' && result.reason instanceof CopyIndexError,
@@ -10457,15 +10674,19 @@ const onCopyToFolder = () => withFileTransferAction(async () => {
 
   if (successCount > 0) {
     toast.success(t('msgbox.copy_to_folder.success', { source: sourceLabel, dest: destLabel }));
-    if (libraryDestination) {
-      await refreshFolderSidebarCounts([destPath]);
-      await refreshAffectedAlbums([libraryDestination.albumId]);
-      await refreshLibraryTotalCount();
-      await tauriEmit('refresh-content');
-    }
+  }
+  if (libraryDestination && (successCount > 0 || indexFailureCount > 0)) {
+    await refreshFolderSidebarCounts([destPath]);
+    await refreshAffectedAlbums([libraryDestination.albumId]);
+    await refreshLibraryTotalCount();
+    await tauriEmit('refresh-content');
+    await tauriEmit('tags-changed');
   }
   if (copyFailureCount > 0) {
     toast.error(t('msgbox.copy_to_folder.error', { source: sourceLabel, dest: destLabel }));
+  }
+  if (metadataFailed > 0) {
+    toast.warning(t('msgbox.file_refresh.metadata_failed', { count: metadataFailed.toLocaleString() }));
   }
   if (indexFailureCount > 0) {
     toast.error(t('msgbox.copy_to_folder.index_error', {
@@ -10520,10 +10741,21 @@ const onTrashAllDuplicates = async () => {
     const failedCount = Number(result?.failedCount || 0);
 
     if (deletedCount > 0) {
+      const deletedFileIds = (result?.deletedFileIds || []).map(Number).filter((id: number) => id > 0);
+      const compareFileCount = removeDeletedFilesFromImageViewerSession(deletedFileIds);
       await refreshFolderSidebarCounts(result?.affectedFolderPaths || []);
       await updateContent(true);
       await refreshLibraryTotalCount();
       await dedupPaneRef.value?.refreshGroups();
+      if (libConfig._libraryId !== libraryId) return;
+      tauriEmit('files-deleted', {
+        source: 'content',
+        fileIds: deletedFileIds,
+        fileCount: fileList.value.length,
+        compareFileCount,
+        selectedIndex: selectedItemIndex.value,
+        updatedFiles: [],
+      });
       toast.success(getDeleteFilesSuccessMessage(deletedCount, permanently));
     }
     if (failedCount > 0) {
@@ -10618,9 +10850,35 @@ async function executeFileDeletion(plan: NonNullable<typeof fileDeletePlan.value
     );
     if (libraryId !== libConfig._libraryId) return;
     const deleted = new Set<number>(result.deletedFileIds);
-    const compareFileCount = deleted.size ? removeDeletedFilesFromImageViewerSession([...deleted]) : 0;
     const applyToCurrentView = isCurrent();
     if (deleted.size) {
+      const survivorIds = new Set<number>();
+      const promotedByDeletedId = new Map<number, any>();
+      const compareSession = imageViewerSession.value.mode === 'compare' ? imageViewerSession.value : null;
+      const compareFileIds = compareSession
+        ? new Set(compareSession.files.map(file => Number(file.id)))
+        : null;
+      const promotedCompanionPairs: Array<{ deletedId: number; companionId: number }> = [];
+      for (const file of files) {
+        if (file.companion) {
+          if (!deleted.has(file.id) && deleted.has(file.companion.id)) {
+            survivorIds.add(file.id);
+          } else if (compareFileIds?.has(file.id) && deleted.has(file.id) && !deleted.has(file.companion.id)) {
+            promotedCompanionPairs.push({ deletedId: file.id, companionId: file.companion.id });
+          }
+        }
+      }
+      if (promotedCompanionPairs.length > 0) {
+        const promotedList = await getFilesByIds(promotedCompanionPairs.map(pair => pair.companionId)).catch(() => null);
+        if (Array.isArray(promotedList)) {
+          const promotedById = new Map(promotedList.map(info => [Number(info?.id), info]));
+          for (const pair of promotedCompanionPairs) {
+            const info = promotedById.get(pair.companionId);
+            if (info) promotedByDeletedId.set(pair.deletedId, info);
+          }
+        }
+      }
+      const compareFileCount = removeDeletedFilesFromImageViewerSession([...deleted], promotedByDeletedId);
       try {
         const updatedFiles = files.filter(file => deleted.has(file.id) || (file.companion && deleted.has(file.companion.id)));
         if (applyToCurrentView && !(updatedFiles.every(file => !file.companion) && removeDeletedRows(deleted))) {
@@ -10651,6 +10909,24 @@ async function executeFileDeletion(plan: NonNullable<typeof fileDeletePlan.value
         // operation into a misleading delete failure.
         console.error('Failed to refresh after file deletion:', error);
       }
+      const viewerUpdatedFiles: any[] = [];
+      if (isImageViewerWindowOpen.value && survivorIds.size > 0) {
+        const ids = [...survivorIds];
+        for (let i = 0; i < ids.length; i += 500) {
+          const batch = await getFilesByIds(ids.slice(i, i + 500)).catch(() => null);
+          if (!Array.isArray(batch)) continue;
+          const session = imageViewerSession.value;
+          for (const updated of batch) {
+            const survivorId = Number(updated?.id);
+            if (session.mode === 'compare') {
+              for (const sessionFile of session.files) {
+                if (Number(sessionFile?.id) === survivorId) Object.assign(sessionFile, updated);
+              }
+            }
+            viewerUpdatedFiles.push(updated);
+          }
+        }
+      }
       const deletedItem = files.find(file => deleted.has(file.id) || (file.companion && deleted.has(file.companion.id)));
       const deletedName = deletedItem && deleted.has(deletedItem.id)
         ? deletedItem.name
@@ -10659,6 +10935,7 @@ async function executeFileDeletion(plan: NonNullable<typeof fileDeletePlan.value
       void tauriEmit('files-deleted', {
         source: 'content', fileIds: [...deleted], compareFileCount,
         fileCount: fileList.value.length, selectedIndex: selectedItemIndex.value,
+        updatedFiles: viewerUpdatedFiles,
       });
     }
     const failedCount = Math.max(Number(result.failedCount || 0), result.trashFailedFileIds?.length || 0);
@@ -10697,6 +10974,7 @@ const handleTrashMsgboxOk = async () => {
 
 const onTrashDedupFiles = async () => {
   if (!dedupDeleteFileIds.value.length) return;
+  const libraryId = libConfig._libraryId;
   const permanently = deletePermanently.value;
   const deletedFileIds: number[] = [];
   const affectedAlbumIds = new Set<number>();
@@ -10729,10 +11007,10 @@ const onTrashDedupFiles = async () => {
       const filesToRecord = new Map(fileList.value
         .filter(file => candidateIds.has(Number(file?.id)))
         .map(file => [Number(file.id), file]));
-      const missingIds = ids.filter(id => (isSimilarDedupTrash || selectedFileIds.has(Number(id))) && !filesToRecord.has(Number(id)));
+      const missingIds = ids.filter(id => !filesToRecord.has(Number(id)));
       for (let i = 0; i < missingIds.length; i += 500) {
         const files = await getFilesByIds(missingIds.slice(i, i + 500));
-        if (deleteRequestId !== currentContentRequestId) return;
+        if (libConfig._libraryId !== libraryId || deleteRequestId !== currentContentRequestId) return;
         if (!Array.isArray(files)) throw new Error('Failed to load selected files before deletion');
         for (const file of files) filesToRecord.set(Number(file.id), file);
       }
@@ -10741,7 +11019,9 @@ const onTrashDedupFiles = async () => {
         similarGroupId: isSimilarDedupTrash ? currentDedupGroupId : null,
         permanently,
         planToken: dedupDeletePreview.value?.token,
+        libraryId,
       });
+      if (libConfig._libraryId !== libraryId) return;
       if (result !== undefined) {
         for (const path of result?.affectedFolderPaths || []) affectedFolderPaths.add(path);
         const resultDeletedIds = Array.isArray(result?.deletedFileIds)
@@ -10765,34 +11045,66 @@ const onTrashDedupFiles = async () => {
       }
 
       const deletedIdSet = new Set(deletedFileIds);
-      fileList.value = fileList.value.filter((f) => !deletedIdSet.has(Number(f?.id)));
-      totalFileCount.value = fileList.value.length;
-      totalFileSize.value = fileList.value.reduce((total, file) => total + getMediaItemSize(file), 0);
-      selectedItemIndex.value = fileList.value.length > 0 ? Math.min(selectedItemIndex.value, fileList.value.length - 1) : -1;
-    }
-    await refreshGroupedRowsAfterDelete(deletedFileIds);
-    await refreshFolderSidebarCounts([...affectedFolderPaths]);
-    await refreshAffectedAlbums(Array.from(affectedAlbumIds));
-    await refreshLibraryTotalCount();
+      const dedupSurvivorIds = new Set<number>();
+      let needsCompanionPromotionReload = false;
+      for (const f of fileList.value) {
+        if (!isRealFileItem(f) || !f.live_photo_video_id) continue;
+        const primaryDeleted = deletedIdSet.has(Number(f.id));
+        const companionDeleted = deletedIdSet.has(Number(f.live_photo_video_id));
+        if (!primaryDeleted && companionDeleted) dedupSurvivorIds.add(Number(f.id));
+        else if (primaryDeleted && !companionDeleted) needsCompanionPromotionReload = true;
+      }
+      const dedupUpdatedFiles: any[] = [];
+      if (needsCompanionPromotionReload || !removeDeletedRows(deletedIdSet)) {
+        await updateContent(true);
+      } else {
+        if (dedupSurvivorIds.size > 0) {
+          const survivorById = new Map<number, any>();
+          for (const f of fileList.value) {
+            if (isRealFileItem(f) && dedupSurvivorIds.has(Number(f.id))) {
+              survivorById.set(Number(f.id), f);
+            }
+          }
+          const ids = [...dedupSurvivorIds];
+          for (let i = 0; i < ids.length; i += 500) {
+            const batch = await getFilesByIds(ids.slice(i, i + 500)).catch(() => null);
+            if (!Array.isArray(batch)) continue;
+            for (const updated of batch) {
+              const survivorId = Number(updated?.id);
+              clearCachedThumbnailDataUrl(survivorId, config.settings.thumbnailSize);
+              const survivor = survivorById.get(survivorId);
+              if (survivor) Object.assign(survivor, updated);
+              dedupUpdatedFiles.push(updated);
+            }
+          }
+        }
+        if (dedupUpdatedFiles.length > 0) fileInfoRevision.value++;
+      }
+      await refreshGroupedRowsAfterDelete(deletedFileIds);
+      await refreshFolderSidebarCounts([...affectedFolderPaths]);
+      await refreshAffectedAlbums(Array.from(affectedAlbumIds));
+      await refreshLibraryTotalCount();
 
-    // Search results keep their relevance order and never use date groups.
-    if (isSearchLikeView.value || tempViewMode.value === 'similar') {
-      timelineData.value = [];
-    } else {
-      getCurrentQueryTimeLine().then(data => {
-        timelineData.value = data;
-      });
-    }
+      // Search results keep their relevance order and never use date groups.
+      if (isSearchLikeView.value || tempViewMode.value === 'similar') {
+        timelineData.value = [];
+      } else {
+        getCurrentQueryTimeLine().then(data => {
+          timelineData.value = data;
+        });
+      }
 
-    if (deletedFileIds.length > 0) {
-      const compareFileCount = removeDeletedFilesFromImageViewerSession(deletedFileIds);
-      tauriEmit('files-deleted', {
-        source: 'content',
-        fileIds: deletedFileIds,
-        fileCount: fileList.value.length,
-        compareFileCount,
-        selectedIndex: selectedItemIndex.value,
-      });
+      if (deletedFileIds.length > 0) {
+        const compareFileCount = removeDeletedFilesFromImageViewerSession(deletedFileIds);
+        tauriEmit('files-deleted', {
+          source: 'content',
+          fileIds: deletedFileIds,
+          fileCount: fileList.value.length,
+          compareFileCount,
+          selectedIndex: selectedItemIndex.value,
+          updatedFiles: dedupUpdatedFiles,
+        });
+      }
     }
 
     if ((selectMode.value || isDedupTrash.value) && deletedFileIds.length > 0) {
@@ -11146,14 +11458,15 @@ const toggleFavorite = (advance = false) => {
 // set selected files' favorite status (selectMode = true)
 const selectModeSetFavorites = async (isFavorite: boolean) => {
   if (selectMode.value && selectedCount.value > 0) {
+    const libraryId = libConfig._libraryId;
     const items = await getActionableSelectedItemsForAction();
-    if (!items) return;
-    if (!await confirmLargeBatch(items.length)) return;
+    if (!items || libConfig._libraryId !== libraryId) return;
+    if (!await confirmLargeBatch(items.length) || libConfig._libraryId !== libraryId) return;
     const result = await batchUpdateFileMetadata({
       fileIds: items.map(item => item.id),
       isFavorite,
     });
-    if (result === null) return;
+    if (result === null || libConfig._libraryId !== libraryId) return;
     items.forEach(item => {
       item.is_favorite = isFavorite;
     });
@@ -11166,8 +11479,9 @@ const selectModeSetFavorites = async (isFavorite: boolean) => {
 
 const toggleSelectModeFavorite = async () => {
   if (!selectMode.value || selectedCount.value === 0) return;
+  const libraryId = libConfig._libraryId;
   const selectedItems = await getActionableSelectedItemsForAction();
-  if (!selectedItems || selectedItems.length === 0) return;
+  if (!selectedItems || selectedItems.length === 0 || libConfig._libraryId !== libraryId) return;
   const shouldFavorite = !Boolean(selectedItems[0].is_favorite);
   await selectModeSetFavorites(shouldFavorite);
 };
@@ -11176,15 +11490,16 @@ const setSelectedFileRating = (rating: number, advance = false) => setSelectedMe
 
 const selectModeSetRatings = async (rating: number) => {
   if (selectMode.value && selectedCount.value > 0) {
+    const libraryId = libConfig._libraryId;
     const normalized = Math.max(0, Math.min(5, rating));
     const items = await getActionableSelectedItemsForAction();
-    if (!items) return;
-    if (!await confirmLargeBatch(items.length)) return;
+    if (!items || libConfig._libraryId !== libraryId) return;
+    if (!await confirmLargeBatch(items.length) || libConfig._libraryId !== libraryId) return;
     const result = await batchUpdateFileMetadata({
       fileIds: items.map(item => item.id),
       rating: normalized,
     });
-    if (result === null) return;
+    if (result === null || libConfig._libraryId !== libraryId) return;
     items.forEach(item => {
       item.rating = normalized;
     });
@@ -11199,15 +11514,16 @@ const setSelectedFileCullingFlag = (flag: number, advance = false) => setSelecte
 
 const selectModeSetCullingFlags = async (cullingFlag: number) => {
   if (!selectMode.value || selectedCount.value === 0) return;
+  const libraryId = libConfig._libraryId;
   const items = await getActionableSelectedItemsForAction();
-  if (!items) return;
-  if (!await confirmLargeBatch(items.length)) return;
+  if (!items || libConfig._libraryId !== libraryId) return;
+  if (!await confirmLargeBatch(items.length) || libConfig._libraryId !== libraryId) return;
   const normalized = Math.max(0, Math.min(2, cullingFlag));
   const result = await batchUpdateFileMetadata({
     fileIds: items.map(item => item.id),
     cullingFlag: normalized,
   });
-  if (result === null) return;
+  if (result === null || libConfig._libraryId !== libraryId) return;
   items.forEach(item => {
     item.culling_flag = normalized;
   });
@@ -11307,14 +11623,15 @@ const clickRotate = () => rotateSelected(90);
 const rotateSelected = async (rotateDelta: number, singleFile = false) => {
   if (singleFile !== true && selectMode.value && selectedCount.value === 0) return;
   if (singleFile !== true && selectMode.value && selectedCount.value > 0) {
+    const libraryId = libConfig._libraryId;
     const items = await getActionableSelectedItemsForAction();
-    if (!items) return;
-    if (!await confirmLargeBatch(items.length)) return;
+    if (!items || libConfig._libraryId !== libraryId) return;
+    if (!await confirmLargeBatch(items.length) || libConfig._libraryId !== libraryId) return;
     const result = await batchUpdateFileMetadata({
       fileIds: items.map(item => item.id),
       rotateDelta,
     });
-    if (result === null) return;
+    if (result === null || libConfig._libraryId !== libraryId) return;
     items.forEach(item => {
       item.rotate = (Number(item.rotate) || 0) + rotateDelta;
     });
@@ -11442,6 +11759,11 @@ function refreshCaptureViewPresentation(dateChanged: boolean, gpsChanged: boolea
     || (querySource === 'smart' && smartQueryHasRuleField(smartParams, ['location', 'has_gps']))
   );
 
+  if (dateChanged || gpsChanged) {
+    libConfig.clearLazySidebarCounts();
+    void refreshLibraryTotalCount();
+  }
+
   const needsGroupRefresh = tempViewMode.value === 'none'
     && groupedModeActive.value
     && (
@@ -11449,8 +11771,7 @@ function refreshCaptureViewPresentation(dateChanged: boolean, gpsChanged: boolea
       || (gpsChanged && effectiveGroupBy.value === GROUP.LOCATION)
     );
 
-  const needsSortRefresh = !groupedModeActive.value
-    && dateChanged
+  const needsSortRefresh = dateChanged
     && Number(config.search.sortType) === SORT_TYPE.TAKEN_DATE
     && (tempViewMode.value === 'none' || ['camera', 'lens', 'location', 'tag', 'map'].includes(tempViewMode.value));
 
@@ -11467,13 +11788,29 @@ function refreshCaptureViewPresentation(dateChanged: boolean, gpsChanged: boolea
   refreshCurrentTempQueryView();
 }
 
+function getImageViewerSyncIds(candidateIds: Iterable<number>): number[] {
+  const idSet = candidateIds instanceof Set ? candidateIds : new Set(candidateIds);
+  if (idSet.size <= 50) return Array.from(idSet).filter(id => id > 0);
+  const session = imageViewerSession.value;
+  const sessionFiles = session.mode === 'compare' ? session.files : [];
+  const activeId = Number(fileList.value[selectedItemIndex.value]?.id);
+  const ids = new Set<number>();
+  if (activeId > 0 && idSet.has(activeId)) ids.add(activeId);
+  for (const file of sessionFiles) {
+    const id = Number(file?.id);
+    if (id > 0 && idSet.has(id)) ids.add(id);
+  }
+  return Array.from(ids);
+}
+
 function onMetadataSaved(files: any[], changes: Record<string, any>) {
   const realFiles = (files || []).filter(isRealFileItem);
-  const byId = new Set(realFiles.map(file => file.id));
+  const byId = new Set(realFiles.map(file => Number(file.id)));
   for (const file of realFiles) Object.assign(file, changes);
-  for (const file of fileList.value) if (isRealFileItem(file) && byId.has(file.id)) Object.assign(file, changes);
-  const active = fileList.value[selectedItemIndex.value];
-  if (isRealFileItem(active) && byId.has(active.id)) void syncFileMetaToImageViewer(active.id, changes);
+  for (const file of fileList.value) if (isRealFileItem(file) && byId.has(Number(file.id))) Object.assign(file, changes);
+  for (const id of getImageViewerSyncIds(byId)) {
+    void syncFileMetaToImageViewer(id, changes);
+  }
   const dateChanged = 'taken_date' in changes || 'e_date_time' in changes;
   const gpsChanged = 'gps_latitude' in changes || 'gps_longitude' in changes;
   if (dateChanged || gpsChanged) {
@@ -11483,12 +11820,21 @@ function onMetadataSaved(files: any[], changes: Record<string, any>) {
   showCommentMsgbox.value = false;
 }
 
+let openingCaptureEditDialog = false;
 async function openCaptureMetadataEditor(mode: 'date' | 'gps', singleFile = false) {
-  if (captureEditDialog.value) return;
-  const file = fileList.value[selectedItemIndex.value];
-  const files = !singleFile && selectMode.value ? await getActionableSelectedItemsForAction() : isRealFileItem(file) ? [file] : [];
-  if (!files?.length || (files.length > 1 && !await confirmLargeBatch(files.length))) return;
-  captureEditDialog.value = { mode, files };
+  if (captureEditDialog.value || openingCaptureEditDialog) return;
+  const libraryId = libConfig._libraryId;
+  openingCaptureEditDialog = true;
+  try {
+    const file = fileList.value[selectedItemIndex.value];
+    const files = !singleFile && selectMode.value ? await getActionableSelectedItemsForAction() : isRealFileItem(file) ? [file] : [];
+    if (libConfig._libraryId !== libraryId) return;
+    if (!files?.length || (files.length > 1 && !await confirmLargeBatch(files.length))) return;
+    if (libConfig._libraryId !== libraryId) return;
+    captureEditDialog.value = { mode, files };
+  } finally {
+    openingCaptureEditDialog = false;
+  }
 }
 
 function onCaptureMetadataSaved(files: any[], updatedItems: Array<Record<string, any>>) {
@@ -11516,12 +11862,11 @@ function onCaptureMetadataSaved(files: any[], updatedItems: Array<Record<string,
   };
   for (const file of files || []) apply(file);
   for (const file of fileList.value) apply(file);
-  const active = fileList.value[selectedItemIndex.value];
-  if (isRealFileItem(active)) {
-    const updated = byId.get(Number(active.id));
+  for (const id of getImageViewerSyncIds(byId.keys())) {
+    const updated = byId.get(id);
     if (updated) {
       const { id: _ignored, ...fields } = updated;
-      void syncFileMetaToImageViewer(active.id, fields);
+      void syncFileMetaToImageViewer(id, fields);
     }
   }
   captureEditDialog.value = null;
@@ -11615,8 +11960,27 @@ const selectNoneInCurrentList = () => {
 };
 
 const invertSelectionInCurrentList = async () => {
+  const libraryId = libConfig._libraryId;
+  const requestId = currentContentRequestId;
+  const previousSelected = new Set(selectedFileIds);
+  const hasPlaceholders = fileList.value.some(isPendingFileItem);
+  let allIds: number[] | null = null;
+  if (hasPlaceholders) {
+    const ids = await getCurrentQueryFileIds();
+    if (libConfig._libraryId !== libraryId || requestId !== currentContentRequestId) return;
+    if (!Array.isArray(ids)) {
+      toast.error(t('info_panel.selection_load_failed'));
+      return;
+    }
+    allIds = ids.map(Number).filter(id => Number.isFinite(id) && id > 0);
+  }
+
   selectedFileIds.clear();
-  let nextCount = 0;
+  if (allIds) {
+    for (const id of allIds) {
+      if (!previousSelected.has(id)) selectedFileIds.add(id);
+    }
+  }
   let nextSize = 0;
   for (let i = 0; i < fileList.value.length; i++) {
     const file = fileList.value[i];
@@ -11625,16 +11989,17 @@ const invertSelectionInCurrentList = async () => {
       file.isSelected = false;
       continue;
     }
-    file.isSelected = !file.isSelected;
-    if (file.isSelected) {
-      selectedFileIds.add(Number(file.id));
-      nextCount++;
+    const id = Number(file.id);
+    const nextSelected = allIds ? selectedFileIds.has(id) : !previousSelected.has(id);
+    file.isSelected = nextSelected;
+    if (nextSelected) {
+      selectedFileIds.add(id);
       nextSize += getMediaItemSize(file);
     }
   }
   recomputeLoadedGroupSelectedCounts();
-  selectedCount.value = nextCount;
-  selectedSize.value = nextCount === totalFileCount.value ? totalFileSize.value : nextSize;
+  selectedCount.value = selectedFileIds.size;
+  selectedSize.value = selectedFileIds.size === totalFileCount.value ? totalFileSize.value : nextSize;
   syncSelectionVersions();
   selectMode.value = true;
 };
@@ -12561,9 +12926,8 @@ async function openImageViewer(
         videoRef.value?.pause();  // pause video playing in preview pane
       });
 
-      imageWindow.once('tauri://close-requested', () => {
+      imageWindow.once('tauri://destroyed', () => {
         isImageViewerWindowOpen.value = false;
-        imageWindow?.close();
       });
 
       imageWindow.once('tauri://error', (e) => {
@@ -12731,23 +13095,26 @@ async function createMontageWindow() {
 async function openImageEditor(index: number) {
   const file = fileList.value[index];
   if (!file || ![1, 3].includes(Number(file.file_type)) || isPreviewOnlyDocument(file.file_path)) return;
-  if (!await requireOriginalFiles([file])) return;
   const fileId = Number(file.id || 0);
   if (fileId <= 0) return;
+  const rawMode = Number(file.file_type) === 3
+    ? getActivePreviewMediaRef()?.getRawPreviewMode?.(fileId)
+    : undefined;
+  if (rawMode !== 'pair' && !await requireOriginalFiles([file])) return;
 
   imageEditorSaveAsContexts.set(fileId, getCurrentSaveAsContext(file));
 
   const webViewLabel = 'imageeditor';
   const imageWindow = await WebviewWindow.getByLabel(webViewLabel);
   if (imageWindow) {
-    await imageWindow.emit('update-file', { fileId });
+    await imageWindow.emit('update-file', { fileId, rawMode });
     imageWindow.show();
     imageWindow.setFocus();
     return;
   }
 
   const newWindow = new WebviewWindow(webViewLabel, {
-    url: `/image-editor?fileId=${fileId}`,
+    url: `/image-editor?fileId=${fileId}${rawMode ? `&rawMode=${rawMode}` : ''}`,
     title: 'Image Editor',
     width: 1100,
     height: 700,
