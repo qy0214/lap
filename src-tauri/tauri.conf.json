@@ -1,6 +1,6 @@
 {
   "productName": "LAP Performance Experiment",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "mainBinaryName": "Lap",
   "identifier": "com.julyx10.lap",
   "build": {
