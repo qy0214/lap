@@ -838,7 +838,16 @@
       "index_faces": "Yüzleri dizine ekle",
       "reset_index": "Dizini sıfırla",
       "unnamed": "İsimsiz kişi",
-      "search": "Kişilerde ara"
+      "search": "Kişilerde ara",
+      "unassigned": "Unassigned faces",
+      "back_to_people": "Back to people",
+      "assign_pick": "Assign to person…",
+      "assign_new": "New person name",
+      "assign_do": "Assign",
+      "unassigned_empty": "No unassigned faces — everything is organized",
+      "load_more": "Load more",
+      "undo_merge": "Undo last merge",
+      "detach_from_person": "Remove faces from person"
     },
     "tag": {
       "rename": "Yeniden adlandır",

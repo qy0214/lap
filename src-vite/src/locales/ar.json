@@ -838,7 +838,16 @@
       "index_faces": "فهرسة الوجوه",
       "reset_index": "إعادة ضبط الفهرس",
       "unnamed": "شخص بدون اسم",
-      "search": "البحث عن الأشخاص"
+      "search": "البحث عن الأشخاص",
+      "unassigned": "Unassigned faces",
+      "back_to_people": "Back to people",
+      "assign_pick": "Assign to person…",
+      "assign_new": "New person name",
+      "assign_do": "Assign",
+      "unassigned_empty": "No unassigned faces — everything is organized",
+      "load_more": "Load more",
+      "undo_merge": "Undo last merge",
+      "detach_from_person": "Remove faces from person"
     },
     "tag": {
       "rename": "إعادة تسمية",

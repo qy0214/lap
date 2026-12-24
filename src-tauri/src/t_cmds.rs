@@ -6512,6 +6512,7 @@ pub fn index_faces(
     progress_state: State<t_face::FaceIndexProgressState>,
     cluster_epsilon: Option<f32>,
     acceleration: Option<String>,
+    cluster_mode: Option<String>,
 ) -> Result<(), String> {
     t_face::run_face_indexing(
         app_handle,
@@ -6521,6 +6522,7 @@ pub fn index_faces(
         (*progress_state).clone(),
         cluster_epsilon,
         acceleration,
+        cluster_mode,
     )
 }
 
@@ -6603,6 +6605,74 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
 pub fn merge_persons(source_id: i64, target_id: i64) -> Result<usize, String> {
     t_sqlite::Person::merge(source_id, target_id)
         .map_err(|e| format!("Error while merging persons: {e}"))
+}
+
+/// Clustering quality metrics (P0-1 harness) over aligned truth/prediction
+/// cluster labels. Consumed by offline evaluation runs and regression checks.
+#[tauri::command]
+pub fn evaluate_clustering_metrics(
+    truth: Vec<usize>,
+    pred: Vec<usize>,
+) -> Result<crate::t_cluster::ClusterEvalMetrics, String> {
+    crate::t_cluster::evaluate_clusters(&truth, &pred)
+        .map_err(|e| format!("Clustering evaluation failed: {e}"))
+}
+
+/// Page of faces not assigned to any person (the pending-faces UI).
+#[tauri::command]
+pub fn get_unassigned_faces_page(
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<t_sqlite::UnassignedFaceInfo>, String> {
+    t_sqlite::Face::get_unassigned_faces_page(offset, limit)
+        .map_err(|e| format!("Error while getting unassigned faces: {e}"))
+}
+
+/// Number of faces not assigned to any person.
+#[tauri::command]
+pub fn get_unassigned_face_count() -> Result<i64, String> {
+    t_sqlite::Face::get_unassigned_count()
+        .map_err(|e| format!("Error while counting unassigned faces: {e}"))
+}
+
+/// Assign faces to an existing person, or create a new person first.
+/// Returns the destination person id.
+#[tauri::command]
+pub fn assign_faces_to_person(
+    face_ids: Vec<i64>,
+    target_person_id: Option<i64>,
+    new_person_name: Option<String>,
+) -> Result<i64, String> {
+    t_sqlite::Face::assign_faces(&face_ids, target_person_id, new_person_name.as_deref())
+        .map_err(|e| format!("Error while assigning faces: {e}"))
+}
+
+/// Detach faces from any person (split-from-selection flow).
+#[tauri::command]
+pub fn detach_faces_from_person(face_ids: Vec<i64>) -> Result<usize, String> {
+    t_sqlite::Face::detach_faces_from_person(&face_ids)
+        .map_err(|e| format!("Error while detaching faces: {e}"))
+}
+
+/// Split the given faces out of a person into a new auto-named person.
+#[tauri::command]
+pub fn split_person(person_id: i64, face_ids: Vec<i64>) -> Result<i64, String> {
+    t_sqlite::Person::split_person(person_id, &face_ids)
+        .map_err(|e| format!("Error while splitting person: {e}"))
+}
+
+/// Undo the most recent person merge. Returns whether an undo happened.
+#[tauri::command]
+pub fn undo_last_person_merge() -> Result<bool, String> {
+    t_sqlite::Person::undo_last_merge()
+        .map_err(|e| format!("Error while undoing person merge: {e}"))
+}
+
+/// Whether at least one person merge can be undone.
+#[tauri::command]
+pub fn has_person_merge_undo() -> Result<bool, String> {
+    t_sqlite::Person::has_merge_undo()
+        .map_err(|e| format!("Error while checking merge undo: {e}"))
 }
 
 /// get faces for a file

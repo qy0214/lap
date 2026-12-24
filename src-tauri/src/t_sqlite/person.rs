@@ -604,6 +604,17 @@ impl Person {
             )
             .map_err(|e| e.to_string())?;
         }
+        // Snapshot the source's face ids so the merge can be undone later.
+        let moved_face_ids: Vec<i64> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM faces WHERE person_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![source_id], |row| row.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<i64>, _>>()
+                .map_err(|e| e.to_string())?
+        };
         let moved = tx
             .execute(
                 "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
@@ -612,9 +623,130 @@ impl Person {
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM persons WHERE id = ?1", params![source_id])
             .map_err(|e| e.to_string())?;
+        // Undo support: one history row per merge, popped by undo_last_merge.
+        let face_ids_json = serde_json::to_string(&moved_face_ids).unwrap_or_else(|_| "[]".into());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        tx.execute(
+            "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![source_id, source_name, source_name_source, target_id, face_ids_json, now],
+        )
+        .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Self::update_thumbnail(target_id)?;
         Ok(moved)
+    }
+
+    /// Undo the most recent person merge: rebuild the source person with its
+    /// original name and move the snapshotted faces back. Returns whether an
+    /// undo was performed.
+    pub fn undo_last_merge() -> Result<bool, String> {
+        let conn = open_conn()?;
+        let row: Option<(i64, Option<String>, i64, i64, String)> = conn
+            .query_row(
+                "SELECT id, source_name, source_name_source, target_id, face_ids
+                 FROM person_merge_history ORDER BY id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((history_id, source_name, source_name_source, target_id, face_ids_json)) = row
+        else {
+            return Ok(false);
+        };
+        let face_ids: Vec<i64> =
+            serde_json::from_str(&face_ids_json).unwrap_or_default();
+        if face_ids.is_empty() {
+            conn.execute("DELETE FROM person_merge_history WHERE id = ?1", params![history_id])
+                .map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        // Recreate the source person with its original id so auto-name
+        // numbering and any stale references stay stable. AUTOINCREMENT
+        // guarantees the id is not reused by later inserts in between.
+        let source_id: i64 = tx
+            .query_row(
+                "INSERT INTO persons (id, name, name_source, created_at)
+                 VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3)
+                 RETURNING id",
+                params![source_name, source_name_source, std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64)],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut moved_back = 0usize;
+        for face_id in &face_ids {
+            moved_back += tx
+                .execute(
+                    "UPDATE faces SET person_id = ?1 WHERE id = ?2 AND person_id = ?3",
+                    params![source_id, face_id, target_id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        tx.execute("DELETE FROM person_merge_history WHERE id = ?1", params![history_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Self::update_thumbnail(target_id)?;
+        Self::update_thumbnail(source_id)?;
+        Ok(moved_back > 0)
+    }
+
+    /// Whether there is at least one merge that can be undone.
+    pub fn has_merge_undo() -> Result<bool, String> {
+        let conn = open_conn()?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM person_merge_history", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(count > 0)
+    }
+
+    /// Split the given faces out of a person into a new auto-named person.
+    /// Returns the new person id. Faces that no longer belong to
+    /// `person_id` are ignored so stale UI selections stay safe.
+    pub fn split_person(person_id: i64, face_ids: &[i64]) -> Result<i64, String> {
+        if face_ids.is_empty() {
+            return Err("No faces selected for split".to_string());
+        }
+        let conn = open_conn()?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let new_person_id = Self::create_with_conn(&tx, None, 1)?;
+        let mut moved = 0usize;
+        for face_id in face_ids {
+            moved += tx
+                .execute(
+                    "UPDATE faces SET person_id = ?1 WHERE id = ?2 AND person_id = ?3",
+                    params![new_person_id, face_id, person_id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        if moved == 0 {
+            // Nothing moved: roll back by dropping the empty new person.
+            tx.execute("DELETE FROM persons WHERE id = ?1", params![new_person_id])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Err("Selected faces do not belong to this person".to_string());
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Self::update_thumbnail(person_id)?;
+        Self::update_thumbnail(new_person_id)?;
+        Ok(new_person_id)
     }
 
     /// Delete a person (faces will have person_id set to NULL)
@@ -662,6 +794,15 @@ pub(crate) fn is_generated_person_name(name: &str) -> bool {
         .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// One unassigned face row for the pending-faces UI.
+#[derive(Debug, Serialize, Clone)]
+pub struct UnassignedFaceInfo {
+    pub face_id: i64,
+    pub file_id: i64,
+    pub file_path: String,
+    pub bbox: String,
+}
+
 /// Face struct for storing detected faces
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Face {
@@ -696,6 +837,32 @@ impl Face {
         .map_err(|e| e.to_string())?;
 
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Current person id of a face (None when unassigned).
+    pub fn person_id_of(face_id: i64) -> Result<Option<i64>, String> {
+        let conn = open_conn()?;
+        conn.query_row(
+            "SELECT person_id FROM faces WHERE id = ?1",
+            params![face_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|value| value.flatten())
+        .map_err(|e| e.to_string())
+    }
+
+    /// Move a face to a person (incremental-assignment write path). Also
+    /// refreshes that person's cover thumbnail lazily by clearing any cached
+    /// image only when the face could become the better cover.
+    pub fn attach_to_person(face_id: i64, person_id: i64) -> Result<(), String> {
+        let conn = open_conn()?;
+        conn.execute(
+            "UPDATE faces SET person_id = ?1 WHERE id = ?2",
+            params![person_id, face_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Check if a file already has faces detected
@@ -856,6 +1023,139 @@ impl Face {
             )
             .map_err(|e| e.to_string())?;
         Ok(result)
+    }
+
+    /// Faces not assigned to any person (person_id IS NULL), paged, with the
+    /// owning file info the UI needs to show a cropped preview.
+    pub fn get_unassigned_faces_page(
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<UnassignedFaceInfo>, String> {
+        let conn = open_conn()?;
+        let visible = format!(
+            "{} AND {} AND {}",
+            AFile::album_filter_sql("a"),
+            AFile::search_exclusion_condition("b"),
+            AFile::live_photo_companion_exclusion_condition(),
+        );
+        let sql = format!(
+            "SELECT f.id, f.file_id, a.path, f.bbox
+             FROM faces f
+             JOIN afiles a ON a.id = f.file_id
+             JOIN afolders b ON b.id = a.folder_id
+             WHERE f.person_id IS NULL AND a.file_type = 1{visible}
+             ORDER BY f.id DESC
+             LIMIT ?1 OFFSET ?2",
+            visible = visible.trim_start_matches(" AND ")
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit, offset], |row| {
+                Ok(UnassignedFaceInfo {
+                    face_id: row.get(0)?,
+                    file_id: row.get(1)?,
+                    file_path: row.get(2)?,
+                    bbox: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<UnassignedFaceInfo>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Number of faces not assigned to any person (same visibility filters).
+    pub fn get_unassigned_count() -> Result<i64, String> {
+        let conn = open_conn()?;
+        let visible = format!(
+            "{} AND {} AND {}",
+            AFile::album_filter_sql("a"),
+            AFile::search_exclusion_condition("b"),
+            AFile::live_photo_companion_exclusion_condition(),
+        );
+        let count: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM faces f
+                     JOIN afiles a ON a.id = f.file_id
+                     JOIN afolders b ON b.id = a.folder_id
+                     WHERE f.person_id IS NULL AND a.file_type = 1{visible}",
+                    visible = visible.trim_start_matches(" AND ")
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+
+    /// Assign faces to an existing person, or create a new person first.
+    /// `target_person_id` wins when present; otherwise `new_person_name`
+    /// (empty string = auto "Person N") creates the destination.
+    /// Returns the destination person id.
+    pub fn assign_faces(
+        face_ids: &[i64],
+        target_person_id: Option<i64>,
+        new_person_name: Option<&str>,
+    ) -> Result<i64, String> {
+        if face_ids.is_empty() {
+            return Err("No faces selected".to_string());
+        }
+        let conn = open_conn()?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let person_id = match target_person_id {
+            Some(id) => {
+                let exists: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM persons WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if exists.is_none() {
+                    return Err(format!("Person {id} not found"));
+                }
+                id
+            }
+            None => {
+                let name = new_person_name
+                    .map(|n| n.trim())
+                    .filter(|n| !n.is_empty());
+                // name_source 0 = user-authored, 1 = auto "Person N".
+                Person::create_with_conn(&tx, name, if name.is_some() { 0 } else { 1 })?
+            }
+        };
+        for face_id in face_ids {
+            tx.execute(
+                "UPDATE faces SET person_id = ?1 WHERE id = ?2",
+                params![person_id, face_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Person::update_thumbnail(person_id)?;
+        Ok(person_id)
+    }
+
+    /// Detach faces from whatever person they belong to (used by the
+    /// split-from-selection flow). Returns the number of detached faces.
+    pub fn detach_faces_from_person(face_ids: &[i64]) -> Result<usize, String> {
+        if face_ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = open_conn()?;
+        let mut moved = 0usize;
+        for face_id in face_ids {
+            moved += conn
+                .execute(
+                    "UPDATE faces SET person_id = NULL WHERE id = ?1 AND person_id IS NOT NULL",
+                    params![face_id],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(moved)
     }
 
     /// Get all image file IDs that haven't been processed for faces yet

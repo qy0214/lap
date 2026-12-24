@@ -160,4 +160,9 @@ pub const MIN_CLUSTER_QUALITY: f32 = 0.10; // Faces below this quality are kept 
 // 640px detection pass, re-run detection on a higher-resolution decode so the
 // 112x112 ArcFace input has real detail instead of an upscaled blur.
 pub const HIGH_RES_FACE_TARGET: u32 = 1280;
+/// Upper bound for the adaptive small-face re-decode target (stage 2:
+/// the target scales with the detected face size instead of one fixed
+/// value, so very distant faces get more pixels while ordinary photos
+/// keep the fast 1280 path).
+pub const HIGH_RES_FACE_TARGET_MAX: u32 = 2048;
 pub const REFINE_FACE_MIN_SIDE: f32 = 64.0;

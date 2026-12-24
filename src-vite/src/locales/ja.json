@@ -838,7 +838,16 @@
       "index_faces": "顔をインデックス",
       "reset_index": "インデックスをリセット",
       "unnamed": "名前のない人物",
-      "search": "人物を検索"
+      "search": "人物を検索",
+      "unassigned": "Unassigned faces",
+      "back_to_people": "Back to people",
+      "assign_pick": "Assign to person…",
+      "assign_new": "New person name",
+      "assign_do": "Assign",
+      "unassigned_empty": "No unassigned faces — everything is organized",
+      "load_more": "Load more",
+      "undo_merge": "Undo last merge",
+      "detach_from_person": "Remove faces from person"
     },
     "tag": {
       "rename": "名前を変更",

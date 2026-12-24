@@ -838,7 +838,16 @@
       "index_faces": "Lập chỉ mục khuôn mặt",
       "reset_index": "Đặt lại chỉ mục",
       "unnamed": "Người chưa đặt tên",
-      "search": "Tìm người"
+      "search": "Tìm người",
+      "unassigned": "Unassigned faces",
+      "back_to_people": "Back to people",
+      "assign_pick": "Assign to person…",
+      "assign_new": "New person name",
+      "assign_do": "Assign",
+      "unassigned_empty": "No unassigned faces — everything is organized",
+      "load_more": "Load more",
+      "undo_merge": "Undo last merge",
+      "detach_from_person": "Remove faces from person"
     },
     "tag": {
       "rename": "Đổi tên",

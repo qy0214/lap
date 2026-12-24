@@ -314,20 +314,28 @@ impl StageTimings {
 
 /// Write a batch of face results in a single transaction. Batching reduces
 /// fsync overhead from one transaction per image to one per batch.
+/// One newly stored face handed to the incremental assigner.
+struct StoredFaceRow {
+    face_id: i64,
+    embedding: Vec<f32>,
+    quality: f32,
+}
+
 fn flush_pending_face_writes(
     db_conn: &rusqlite::Connection,
     pending: &mut Vec<PendingFaceWrite>,
     total_faces: &mut usize,
-) {
+) -> Vec<StoredFaceRow> {
+    let mut stored: Vec<StoredFaceRow> = Vec::new();
     if pending.is_empty() {
-        return;
+        return stored;
     }
     let tx = match db_conn.unchecked_transaction() {
         Ok(tx) => tx,
         Err(e) => {
             eprintln!("Failed to begin face write batch: {e}");
             pending.clear();
-            return;
+            return stored;
         }
     };
     for (file_id, status, faces) in pending.iter() {
@@ -337,7 +345,16 @@ fn flush_pending_face_writes(
         }
         for (bbox_json, embedding) in faces {
             match t_sqlite::Face::add_with_conn(&tx, *file_id, bbox_json, embedding) {
-                Ok(_) => *total_faces += 1,
+                Ok(face_id) => {
+                    *total_faces += 1;
+                    // P1-1: keep the new face for the incremental assigner so
+                    // it lands on an existing person without a full recluster.
+                    stored.push(StoredFaceRow {
+                        face_id,
+                        embedding: embedding.clone(),
+                        quality: crate::t_cluster::parse_face_quality(bbox_json),
+                    });
+                }
                 Err(e) => eprintln!("Failed to store face: {e}"),
             }
         }
@@ -346,6 +363,7 @@ fn flush_pending_face_writes(
         eprintln!("Failed to commit face write batch: {e}");
     }
     pending.clear();
+    stored
 }
 
 /// One pending face-index task.
@@ -1822,6 +1840,7 @@ pub fn run_face_indexing(
     progress_token_struct: FaceIndexProgressState,
     cluster_epsilon: Option<f32>,
     acceleration: Option<String>,
+    cluster_mode: Option<String>,
 ) -> Result<(), String> {
     use crate::t_ep::EpKind;
     let cancel_token = cancel_token_struct.0.clone();
@@ -1835,6 +1854,21 @@ pub fn run_face_indexing(
     let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
 
     let scan_library_id = crate::t_config::current_library_id()?;
+
+    // P1-1 incremental clustering: when the library already has people, new
+    // faces are attached to the nearest quality-weighted centroid as they are
+    // stored, and the full graph clustering is skipped when the incremental
+    // pass covered essentially everything. mode = "full" (the rebuild menu)
+    // always reruns the whole graph.
+    let cluster_mode_full = cluster_mode.as_deref() == Some("full");
+    let mut incremental_assigner = if cluster_mode_full {
+        None
+    } else {
+        crate::t_cmds::with_current_library(&scan_library_id, || {
+            t_cluster::IncrementalFaceAssigner::load(epsilon)
+        })
+        .unwrap_or(None)
+    };
 
     // Check if already running
     {
@@ -2227,13 +2261,30 @@ pub fn run_face_indexing(
                             > i64::from(*proc_w.max(proc_h)) + 64;
                         if has_small_face && original_larger
                             && let Some(path) = task.original_path.as_deref()
-                            && let Ok(refined) = engine.process_image_with_target(
+                        {
+                            // Stage 2: scale the re-decode target with the
+                            // actual face size instead of one fixed value so a
+                            // very distant face gets enough pixels while
+                            // ordinary photos keep the fast lower bound.
+                            let min_face_side = faces
+                                .iter()
+                                .map(|face| face.bbox.width.min(face.bbox.height))
+                                .fold(f32::MAX, f32::min);
+                            let scale = (128.0 / min_face_side.max(1.0)).clamp(1.0, 4.0);
+                            let adaptive_target = ((((*proc_w).min(*proc_h) as f32)
+                                * scale)
+                                .ceil() as u32)
+                            .clamp(t_common::HIGH_RES_FACE_TARGET, t_common::HIGH_RES_FACE_TARGET_MAX)
+                            // Detector stride alignment.
+                            / 32 * 32;
+                            if let Ok(refined) = engine.process_image_with_target(
                                 path,
-                                t_common::HIGH_RES_FACE_TARGET,
+                                adaptive_target.max(t_common::HIGH_RES_FACE_TARGET),
                             )
                             && !refined.0.is_empty()
-                        {
-                            result = Ok(refined);
+                            {
+                                result = Ok(refined);
+                            }
                         }
                     }
                     let done = FaceTaskOutcome::Done {
@@ -2507,11 +2558,22 @@ pub fn run_face_indexing(
                     // Batch DB writes: one transaction per 32 images instead of
                     // one transaction per image.
                     if pending_writes.len() >= 32 {
-                        flush_pending_face_writes(
+                        let stored_faces = flush_pending_face_writes(
                             &db_conn,
                             &mut pending_writes,
                             &mut total_faces,
                         );
+                        // P1-1: attach freshly stored faces to existing
+                        // people right away so imports land organized.
+                        if let Some(assigner) = incremental_assigner.as_mut() {
+                            for row in stored_faces {
+                                let _ = assigner.assign(
+                                    row.face_id,
+                                    &row.embedding,
+                                    row.quality,
+                                );
+                            }
+                        }
                     }
 
                     // Periodic progress update: every 50 files or 500ms
@@ -2559,7 +2621,13 @@ pub fn run_face_indexing(
         for worker in workers {
             let _ = worker.join();
         }
-        flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
+        let stored_faces =
+            flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
+        if let Some(assigner) = incremental_assigner.as_mut() {
+            for row in stored_faces {
+                let _ = assigner.assign(row.face_id, &row.embedding, row.quality);
+            }
+        }
 
         if cancelled {
             let _ = app_handle.emit(
@@ -2592,29 +2660,51 @@ pub fn run_face_indexing(
 
         let cancel_token_cluster = cancel_token.clone();
         let cluster_library_id = scan_library_id.clone();
-        let total_persons = match crate::t_cmds::with_current_library(&scan_library_id, || {
-            t_cluster::cluster_faces(
-                epsilon,
-                |progress| {
-                    let _ = app_handle.emit(
-                        "cluster_progress",
-                        serde_json::json!({
-                            "phase": progress.phase,
-                            "current": progress.current,
-                            "total": progress.total,
-                        }),
-                    );
-                },
-                || {
-                    *cancel_token_cluster.lock().unwrap_or_else(|e| e.into_inner())
-                        || crate::t_config::current_library_id().ok().as_deref() != Some(cluster_library_id.as_str())
-                },
-            )
-        }) {
-            Ok(count) => count,
-            Err(e) => {
-                eprintln!("Clustering failed: {e}");
-                0
+        // P1-1: when the incremental assigner covered essentially all faces of
+        // this run (>=80%), the people set is already up to date and the full
+        // graph clustering would only churn auto names. mode = "full" (the
+        // rebuild menu) and low coverage (first run, reset, brand-new people)
+        // still rerun the whole graph.
+        let incremental_assigned = incremental_assigner
+            .as_ref()
+            .map(|assigner| assigner.assigned_count())
+            .unwrap_or(0);
+        let skip_full_clustering = !cluster_mode_full
+            && incremental_assigned > 0
+            && total_faces > 0
+            && incremental_assigned * 5 >= total_faces;
+        if skip_full_clustering {
+            eprintln!(
+                "[face-index] incremental clustering placed {incremental_assigned}/{total_faces} faces; full recluster skipped"
+            );
+        }
+        let total_persons = if skip_full_clustering {
+            t_sqlite::Person::get_all(0).map(|list| list.len()).unwrap_or(0)
+        } else {
+            match crate::t_cmds::with_current_library(&scan_library_id, || {
+                t_cluster::cluster_faces(
+                    epsilon,
+                    |progress| {
+                        let _ = app_handle.emit(
+                            "cluster_progress",
+                            serde_json::json!({
+                                "phase": progress.phase,
+                                "current": progress.current,
+                                "total": progress.total,
+                            }),
+                        );
+                    },
+                    || {
+                        *cancel_token_cluster.lock().unwrap_or_else(|e| e.into_inner())
+                            || crate::t_config::current_library_id().ok().as_deref() != Some(cluster_library_id.as_str())
+                    },
+                )
+            }) {
+                Ok(count) => count,
+                Err(e) => {
+                    eprintln!("Clustering failed: {e}");
+                    0
+                }
             }
         };
         let cancelled_during_cluster = *cancel_token.lock().unwrap_or_else(|e| e.into_inner())

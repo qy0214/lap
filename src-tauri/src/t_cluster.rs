@@ -1,6 +1,7 @@
 use crate::t_common;
 use crate::t_sqlite::{is_generated_person_name, Face, Person};
 use rand::seq::SliceRandom;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 /// Clustering progress information
@@ -51,7 +52,7 @@ fn parse_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
 /// Quality proxy stored in the face bbox JSON at indexing time. Older faces
 /// without the field fall back to box size × confidence, so existing libraries
 /// upgrade without a re-index.
-fn parse_face_quality(bbox: &str) -> f32 {
+pub(crate) fn parse_face_quality(bbox: &str) -> f32 {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(bbox) else {
         return 0.5;
     };
@@ -438,6 +439,235 @@ fn merge_over_split_clusters(
 /// Stage 2: merge over-split clusters whose weighted centroids remain close.
 /// User-named people keep their names attached to the cluster containing most
 /// of their faces.
+/// Assigns freshly indexed faces to existing people without rerunning the
+/// full clustering graph (P1-1 incremental clustering). Centroids are the
+/// quality-weighted mean embedding of each person's assigned faces; a new
+/// face joins the best centroid when cosine similarity reaches `threshold`
+/// and the centroid absorbs the join.
+///
+/// Everything is runtime-adaptive: the person set comes from the current
+/// library and the threshold from the caller (the same epsilon the full
+/// clustering uses), so there is no hardware or library-size assumption.
+pub struct IncrementalFaceAssigner {
+    centroids: Vec<(i64, Vec<f32>, f32)>,
+    threshold: f32,
+    assigned: usize,
+}
+
+impl IncrementalFaceAssigner {
+    /// Build from the faces already assigned to people in the current
+    /// library. `None` when nothing is assigned yet (the first index run
+    /// must go through the full clustering).
+    pub fn load(threshold: f32) -> Result<Option<Self>, String> {
+        let rows = Face::get_all_for_clustering()?;
+        // person_id -> (weighted embedding sum, weight sum)
+        let mut map: HashMap<i64, (Vec<f32>, f32)> = HashMap::new();
+        for (face_id, _file_id, embedding_bytes, bbox, _folder, _root) in &rows {
+            let Some(person_id) = Face::person_id_of(*face_id)? else {
+                continue;
+            };
+            let Some(embedding) = embedding_bytes.as_deref().and_then(parse_embedding) else {
+                continue;
+            };
+            let quality = parse_face_quality(bbox).max(0.05);
+            let entry = map
+                .entry(person_id)
+                .or_insert_with(|| (vec![0.0; embedding.len()], 0.0));
+            if entry.0.len() != embedding.len() {
+                continue;
+            }
+            for (acc, value) in entry.0.iter_mut().zip(&embedding) {
+                *acc += value * quality;
+            }
+            entry.1 += quality;
+        }
+        if map.is_empty() {
+            return Ok(None);
+        }
+        let mut centroids = Vec::with_capacity(map.len());
+        for (person_id, (sum, weight)) in map {
+            if weight <= 0.0 {
+                continue;
+            }
+            let norm: f32 = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if norm <= 0.0 {
+                continue;
+            }
+            let centroid: Vec<f32> = sum.iter().map(|v| v / norm).collect();
+            centroids.push((person_id, centroid, weight));
+        }
+        if centroids.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            centroids,
+            threshold,
+            assigned: 0,
+        }))
+    }
+
+    /// Try to assign one newly indexed face. Returns the person id when the
+    /// face joined a centroid; the row is updated through `Face::attach_to_person`.
+    pub fn assign(&mut self, face_id: i64, embedding: &[f32], quality: f32) -> Option<i64> {
+        if self.centroids.is_empty() || embedding.is_empty() {
+            return None;
+        }
+        let mut best: Option<(i64, f32)> = None;
+        for (person_id, centroid, _weight) in &self.centroids {
+            if centroid.len() != embedding.len() {
+                continue;
+            }
+            let similarity: f32 = centroid.iter().zip(embedding).map(|(c, e)| c * e).sum();
+            if best.is_none_or(|(_, best_sim)| similarity > best_sim) {
+                best = Some((*person_id, similarity));
+            }
+        }
+        let (person_id, similarity) = best?;
+        if similarity < self.threshold {
+            return None;
+        }
+        let quality = quality.max(0.05);
+        if Face::attach_to_person(face_id, person_id).is_err() {
+            return None;
+        }
+        self.assigned += 1;
+        // Absorb the new face into its centroid (running weighted mean).
+        if let Some((_, centroid, weight)) = self
+            .centroids
+            .iter_mut()
+            .find(|(pid, _, _)| *pid == person_id)
+        {
+            for (c, e) in centroid.iter_mut().zip(embedding) {
+                *c = (*c * *weight + e * quality) / (*weight + quality);
+            }
+            let norm: f32 = centroid.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                centroid.iter_mut().for_each(|v| *v /= norm);
+            }
+            *weight += quality;
+        }
+        Some(person_id)
+    }
+
+    /// How many faces this assigner placed so far.
+    pub fn assigned_count(&self) -> usize {
+        self.assigned
+    }
+}
+
+/// Clustering quality metrics over aligned truth/prediction cluster labels
+/// (P0-1 evaluation harness). `truth[i]`/`pred[i]` are arbitrary cluster ids
+/// for the same face i.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClusterEvalMetrics {
+    pub pairs: usize,
+    pub bcubed_precision: f32,
+    pub bcubed_recall: f32,
+    pub bcubed_f1: f32,
+    pub pairwise_precision: f32,
+    pub pairwise_recall: f32,
+    pub pairwise_f1: f32,
+    pub true_clusters: usize,
+    pub predicted_clusters: usize,
+    pub cluster_count_ratio: f32,
+}
+
+/// BCubed + pairwise evaluation. The O(n^2) pairwise pass is fine for
+/// evaluation-size sets (a few thousand faces); BCubed runs per face.
+pub fn evaluate_clusters(truth: &[usize], pred: &[usize]) -> Result<ClusterEvalMetrics, String> {
+    if truth.len() != pred.len() || truth.is_empty() {
+        return Err("truth/pred length mismatch or empty".to_string());
+    }
+    let n = truth.len();
+
+    let mut bc_p_sum = 0.0f64;
+    let mut bc_r_sum = 0.0f64;
+    for i in 0..n {
+        let pred_size = pred.iter().filter(|p| **p == pred[i]).count();
+        let truth_size = truth.iter().filter(|t| **t == truth[i]).count();
+        let mut overlap = 0usize;
+        for j in 0..n {
+            if pred[j] == pred[i] && truth[j] == truth[i] {
+                overlap += 1;
+            }
+        }
+        if pred_size > 0 {
+            bc_p_sum += overlap as f64 / pred_size as f64;
+        }
+        if truth_size > 0 {
+            bc_r_sum += overlap as f64 / truth_size as f64;
+        }
+    }
+    let bcubed_precision = (bc_p_sum / n as f64) as f32;
+    let bcubed_recall = (bc_r_sum / n as f64) as f32;
+    let bcubed_f1 = if bcubed_precision + bcubed_recall > 0.0 {
+        2.0 * bcubed_precision * bcubed_recall / (bcubed_precision + bcubed_recall)
+    } else {
+        0.0
+    };
+
+    let mut tp = 0usize;
+    let mut fp = 0usize;
+    let mut fn_count = 0usize;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let same_truth = truth[i] == truth[j];
+            let same_pred = pred[i] == pred[j];
+            match (same_truth, same_pred) {
+                (true, true) => tp += 1,
+                (false, true) => fp += 1,
+                (true, false) => fn_count += 1,
+                _ => {}
+            }
+        }
+    }
+    // 0/0 means "no pairs the prediction could have gotten wrong" (e.g. a
+    // perfect over-split): by convention that is a vacuous 1.0, not 0.
+    let pairwise_precision = if tp + fp > 0 {
+        tp as f32 / (tp + fp) as f32
+    } else {
+        1.0
+    };
+    let pairwise_recall = if tp + fn_count > 0 {
+        tp as f32 / (tp + fn_count) as f32
+    } else {
+        1.0
+    };
+    let pairwise_f1 = if pairwise_precision + pairwise_recall > 0.0 {
+        2.0 * pairwise_precision * pairwise_recall / (pairwise_precision + pairwise_recall)
+    } else {
+        0.0
+    };
+
+    let count_distinct = |values: &[usize]| {
+        let mut set = std::collections::HashSet::new();
+        values.iter().for_each(|v| {
+            set.insert(*v);
+        });
+        set.len()
+    };
+    let true_clusters = count_distinct(truth);
+    let predicted_clusters = count_distinct(pred);
+    let cluster_count_ratio = if true_clusters > 0 {
+        predicted_clusters as f32 / true_clusters as f32
+    } else {
+        0.0
+    };
+
+    Ok(ClusterEvalMetrics {
+        pairs: n,
+        bcubed_precision,
+        bcubed_recall,
+        bcubed_f1,
+        pairwise_precision,
+        pairwise_recall,
+        pairwise_f1,
+        true_clusters,
+        predicted_clusters,
+        cluster_count_ratio,
+    })
+}
+
 pub fn cluster_faces<F, C>(
     threshold: f32,
     mut progress_fn: F,
@@ -941,5 +1171,41 @@ mod tests {
             0.2,
         );
         assert_eq!(named_guard.len(), 3);
+    }
+}
+#[cfg(test)]
+mod eval_tests {
+    use super::evaluate_clusters;
+
+    #[test]
+    fn perfect_clustering_scores_one() {
+        let truth = [0, 0, 1, 1, 2, 2];
+        let pred = [5, 5, 3, 3, 9, 9];
+        let metrics = evaluate_clusters(&truth, &pred).unwrap();
+        assert!((metrics.bcubed_f1 - 1.0).abs() < 1e-6);
+        assert!((metrics.pairwise_f1 - 1.0).abs() < 1e-6);
+        assert!((metrics.cluster_count_ratio - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn everything_merged_scores_low() {
+        // 3 true people collapsed into one predicted cluster.
+        let truth = [0, 0, 1, 1, 2, 2];
+        let pred = [7, 7, 7, 7, 7, 7];
+        let metrics = evaluate_clusters(&truth, &pred).unwrap();
+        assert!(metrics.pairwise_recall > 0.99);
+        assert!(metrics.pairwise_precision < 0.5);
+        assert!((metrics.cluster_count_ratio - 1.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn over_split_halves_both_sides() {
+        // Every face in its own predicted cluster.
+        let truth = [0, 0, 0, 1, 1, 1];
+        let pred = [0, 1, 2, 3, 4, 5];
+        let metrics = evaluate_clusters(&truth, &pred).unwrap();
+        assert!((metrics.pairwise_precision - 1.0).abs() < 1e-6);
+        assert!(metrics.pairwise_recall < 0.01);
+        assert!((metrics.cluster_count_ratio - 3.0).abs() < 1e-6);
     }
 }

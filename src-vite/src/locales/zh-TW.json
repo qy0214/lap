@@ -838,7 +838,16 @@
       "index_faces": "建立人臉索引",
       "reset_index": "重設索引",
       "unnamed": "未命名人物",
-      "search": "搜尋人物"
+      "search": "搜尋人物",
+      "unassigned": "未分組人臉",
+      "back_to_people": "返回人物列表",
+      "assign_pick": "指派到人物…",
+      "assign_new": "新人物名稱",
+      "assign_do": "指派",
+      "unassigned_empty": "沒有未分組的人臉——都已歸位",
+      "load_more": "載入更多",
+      "undo_merge": "復原上次合併",
+      "detach_from_person": "將所選照片中的人臉移出人物"
     },
     "tag": {
       "rename": "重新命名",

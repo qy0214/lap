@@ -57,9 +57,77 @@
       <SearchInput v-model="personSearch" :placeholder="$t('menu.person.search')" :disabled="personSearchDisabled" />
     </div>
 
+    <!-- Unassigned (pending) faces view -->
+    <div v-if="showUnassigned" class="grow flex flex-col overflow-hidden">
+      <div class="flex items-center gap-2 px-3 py-2 shrink-0">
+        <button class="btn btn-xs btn-ghost" @click="closeUnassigned">
+          ← {{ $t('menu.person.back_to_people') }}
+        </button>
+        <span class="text-xs text-base-content/50">
+          {{ unassignedCount.toLocaleString() }} {{ $t('menu.person.unassigned') }}
+        </span>
+        <div v-if="selectedFaceIds.size" class="ml-auto flex items-center gap-2">
+          <select
+            class="select select-xs"
+            :value="assignTargetId ?? ''"
+            @change="assignTargetId = Number(($event.target as HTMLSelectElement).value) || null"
+          >
+            <option value="">{{ $t('menu.person.assign_pick') }}</option>
+            <option v-for="person in allPersons" :key="person.id" :value="person.id">
+              {{ getPersonDisplayName(person) }}
+            </option>
+          </select>
+          <input
+            v-model="assignNewName"
+            type="text"
+            class="input input-xs w-32"
+            :placeholder="$t('menu.person.assign_new')"
+          />
+          <button
+            class="btn btn-xs btn-primary"
+            :disabled="unassignedLoading"
+            @click="assignSelected(assignTargetId, assignNewName)"
+          >
+            {{ $t('menu.person.assign_do') }}
+          </button>
+        </div>
+      </div>
+      <div class="grow overflow-y-auto px-2 pb-2">
+        <div class="grid grid-cols-3 gap-1">
+          <button
+            v-for="face in unassignedFaces"
+            :key="face.face_id"
+            :class="[
+              'relative aspect-square rounded overflow-hidden bg-base-300/40',
+              selectedFaceIds.has(face.face_id) ? 'ring-2 ring-primary' : '',
+            ]"
+            @click="toggleFaceSelected(face.face_id)"
+          >
+            <img
+              :src="getThumbUrl(face.file_id)"
+              class="w-full h-full object-cover"
+              loading="lazy"
+            />
+            <span
+              v-if="selectedFaceIds.has(face.face_id)"
+              class="absolute top-1 right-1 w-4 h-4 rounded-full bg-primary text-primary-content text-[10px] flex items-center justify-center"
+            >✓</span>
+          </button>
+        </div>
+        <div v-if="unassignedFaces.length === 0 && !unassignedLoading" class="text-center text-base-content/40 text-sm py-8">
+          {{ $t('menu.person.unassigned_empty') }}
+        </div>
+        <div v-if="unassignedHasMore" class="text-center py-2">
+          <button class="btn btn-xs btn-ghost" :disabled="unassignedLoading" @click="loadUnassignedPage(unassignedPage + 1)">
+            {{ $t('menu.person.load_more') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Person List -->
     <div
-      v-if="allPersons.length > 0"
+      v-else-if="allPersons.length > 0"
       class="grow overflow-x-hidden overflow-y-auto"
       @scroll="handlePersonListScroll"
     >
@@ -216,7 +284,8 @@ import PanelHeader from '@/components/PanelHeader.vue';
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
+import { getThumbUrl } from '@/common/utils';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
 import { 
@@ -250,6 +319,84 @@ const localeMsg = computed(() => messages.value[locale.value] as any);
 
 // persons
 const allPersons = ref<any[]>([]);
+
+// ---- unassigned (pending) faces view ----
+const showUnassigned = ref(false);
+const unassignedFaces = ref<any[]>([]);
+const unassignedCount = ref(0);
+const unassignedLoading = ref(false);
+const unassignedPage = ref(0);
+const unassignedHasMore = ref(false);
+const selectedFaceIds = ref<Set<number>>(new Set());
+const assignTargetId = ref<number | null>(null);
+const assignNewName = ref('');
+const canUndoMerge = ref(false);
+
+async function refreshUnassignedCount() {
+  unassignedCount.value = await getUnassignedFaceCount();
+  canUndoMerge.value = await hasPersonMergeUndo();
+}
+
+async function loadUnassignedPage(page: number) {
+  unassignedLoading.value = true;
+  try {
+    const limit = 24;
+    const rows: any[] = (await getUnassignedFacesPage(page * limit, limit)) || [];
+    unassignedFaces.value = page === 0 ? rows : [...unassignedFaces.value, ...rows];
+    unassignedHasMore.value = rows.length === limit;
+    unassignedPage.value = page;
+  } finally {
+    unassignedLoading.value = false;
+  }
+}
+
+function openUnassigned() {
+  showUnassigned.value = true;
+  selectedFaceIds.value = new Set();
+  void refreshUnassignedCount().then(() => loadUnassignedPage(0));
+}
+
+function closeUnassigned() {
+  showUnassigned.value = false;
+  selectedFaceIds.value = new Set();
+  void refreshUnassignedCount();
+}
+
+function toggleFaceSelected(faceId: number) {
+  const next = new Set(selectedFaceIds.value);
+  if (next.has(faceId)) {
+    next.delete(faceId);
+  } else {
+    next.add(faceId);
+  }
+  selectedFaceIds.value = next;
+}
+
+async function assignSelected(targetId: number | null, newName: string) {
+  const ids = [...selectedFaceIds.value];
+  if (!ids.length || (targetId == null && !newName.trim())) return;
+  unassignedLoading.value = true;
+  try {
+    await assignFacesToPerson(ids, targetId, newName.trim() || null);
+    selectedFaceIds.value = new Set();
+    assignNewName.value = '';
+    unassignedFaces.value = unassignedFaces.value.filter(
+      (face: any) => !ids.includes(face.face_id),
+    );
+    await refreshUnassignedCount();
+    await loadPersons();
+  } finally {
+    unassignedLoading.value = false;
+  }
+}
+
+async function clickUndoMerge() {
+  const undone = await undoLastPersonMerge();
+  if (undone) {
+    await refreshUnassignedCount();
+    await loadPersons();
+  }
+}
 const selectedPerson = ref<any>(null);
 const isRenamingPerson = ref(false);
 const originalPersonName = ref('');
@@ -356,6 +503,19 @@ const personPanelMenuItems = computed(() => [
     icon: IconRestore,
     action: () => clickResetFaces(),
     disabled: isIndexing.value,
+  },
+  { label: "-", action: null },
+  {
+    label: `${t('menu.person.unassigned')} (${unassignedCount.value})`,
+    icon: IconPerson,
+    action: () => openUnassigned(),
+    disabled: isIndexing.value,
+  },
+  {
+    label: t('menu.person.undo_merge'),
+    icon: IconRestore,
+    action: () => clickUndoMerge(),
+    disabled: isIndexing.value || !canUndoMerge.value,
   },
 ]);
 

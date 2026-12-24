@@ -2274,9 +2274,9 @@ export async function listenIndexFinished(callback) {
 }
 
 // index faces for all images in library
-export async function indexFaces(clusterEpsilon, acceleration) {
+export async function indexFaces(clusterEpsilon, acceleration, clusterMode) {
   try {
-    const result = await invoke('index_faces', { clusterEpsilon, acceleration });
+    const result = await invoke('index_faces', { clusterEpsilon, acceleration, clusterMode: clusterMode ?? null });
     return result;
   } catch (error) {
     console.error('Failed to index faces:', error);
@@ -2393,6 +2393,79 @@ export async function deletePerson(personId) {
     console.error('Failed to delete person:', error);
   }
   return null;
+}
+
+// faces not assigned to any person (the pending-faces UI)
+export async function getUnassignedFacesPage(offset, limit) {
+  try {
+    return await invoke('get_unassigned_faces_page', { offset, limit });
+  } catch (error) {
+    console.error('Failed to load unassigned faces:', error);
+  }
+  return [];
+}
+
+export async function getUnassignedFaceCount() {
+  try {
+    return await invoke('get_unassigned_face_count');
+  } catch (error) {
+    console.error('Failed to count unassigned faces:', error);
+  }
+  return 0;
+}
+
+// assign faces to an existing person, or create a new person first.
+// returns the destination person id.
+export async function assignFacesToPerson(faceIds, targetPersonId, newPersonName) {
+  try {
+    return await invoke('assign_faces_to_person', {
+      faceIds,
+      targetPersonId: targetPersonId ?? null,
+      newPersonName: newPersonName ?? null,
+    });
+  } catch (error) {
+    console.error('Failed to assign faces:', error);
+  }
+  return null;
+}
+
+// detach faces from any person (split-from-selection flow)
+export async function detachFacesFromPerson(faceIds) {
+  try {
+    return await invoke('detach_faces_from_person', { faceIds });
+  } catch (error) {
+    console.error('Failed to detach faces:', error);
+  }
+  return 0;
+}
+
+// split the given faces out of a person into a new auto-named person
+export async function splitPerson(personId, faceIds) {
+  try {
+    return await invoke('split_person', { personId, faceIds });
+  } catch (error) {
+    console.error('Failed to split person:', error);
+  }
+  return null;
+}
+
+// undo the most recent person merge; returns whether an undo happened
+export async function undoLastPersonMerge() {
+  try {
+    return await invoke('undo_last_person_merge');
+  } catch (error) {
+    console.error('Failed to undo merge:', error);
+  }
+  return false;
+}
+
+export async function hasPersonMergeUndo() {
+  try {
+    return await invoke('has_person_merge_undo');
+  } catch (error) {
+    console.error('Failed to check merge undo:', error);
+  }
+  return false;
 }
 
 // merge one person into another (source's faces move to target, source is deleted)

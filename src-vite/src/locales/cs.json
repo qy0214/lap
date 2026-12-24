@@ -838,7 +838,16 @@
       "index_faces": "Indexovat tváře",
       "reset_index": "Resetovat index",
       "unnamed": "Nepojmenovaná osoba",
-      "search": "Hledat osoby"
+      "search": "Hledat osoby",
+      "unassigned": "Unassigned faces",
+      "back_to_people": "Back to people",
+      "assign_pick": "Assign to person…",
+      "assign_new": "New person name",
+      "assign_do": "Assign",
+      "unassigned_empty": "No unassigned faces — everything is organized",
+      "load_more": "Load more",
+      "undo_merge": "Undo last merge",
+      "detach_from_person": "Remove faces from person"
     },
     "tag": {
       "rename": "Přejmenovat",
