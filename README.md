@@ -31,7 +31,7 @@
 | **v0.0.9** | 备份恢复与导入安全加固 | 备份目标校验禁止覆盖图库数据库或配置文件；备份条目使用唯一名称并在元数据记录映射，修复清理后重名图库在恢复时互相覆盖；恢复改为流式写临时文件并增加单库 4 GiB / 总计 16 GiB 解压上限；修复图库状态保存失败仍被缓存的问题；URL 图片导入限制响应体 64 MiB 并流式校验 | 修复安全审查发现的 5 项问题（备份覆盖、恢复条目冲突与无上限解压、状态保存缓存错误、URL 导入无上限缓冲）；本次为代码级修复与单测验证 |
 | **v0.0.10** | 同步上游 v0.4.2 | 合并上游 v0.4.2（`18f6a53e`）：本地诊断日志 `t_log`、标签 AI 自动匹配、拍摄日期/GPS 与 IPTC 位置编辑、XMP 写回与读取、RAW 预览编辑、缩略图 shrink-to-fit 与 HLG tone-map、19 种语言及图库/备份/文件操作安全加固；同时保留本分支 CUDA 加速包、thumbstore、扫描断点续扫、缩略图回填队列、URL 64 MiB 上限与备份目标防覆盖等实现 | 本次为合并同步与全量单测/类型检查验证，未重新做性能基准测试 |
 
-> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.6 的逐条更新说明可在对应 Release 页面查看。
+> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.10 的逐条更新说明可在对应 Release 页面查看。
 
 详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
 
