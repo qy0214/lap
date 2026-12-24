@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "جارٍ فهرسة الوجوه... {current}/{total}",
     "clustering": "جارٍ تجميع الوجوه...",
@@ -352,6 +359,7 @@
     "cluster_graph": "جارٍ بناء رسم التشابه: {percent}%",
     "cluster_iterate": "تكرار التجميع {current}/{total}",
     "cluster_converged": "تم التقارب عند التكرار {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "جارٍ إنشاء الأشخاص {current}/{total}",
     "cluster_thumbnail": "جارٍ إنشاء الصور المصغّرة...",
     "cancel": "إلغاء",
@@ -826,6 +834,7 @@
       "clear_history": "مسح سجل البحث"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "فهرسة الوجوه",
       "reset_index": "إعادة ضبط الفهرس",
       "unnamed": "شخص بدون اسم",
@@ -1904,7 +1913,7 @@
       "beta_hint": "نسخة تجريبية: ما زالت قيد التطوير",
       "similarity": "تشابه الوجوه",
       "cluster_threshold": "عتبة التجميع",
-      "cluster_threshold_hint": "الأعلى = أكثر صرامة وعدد أكبر من الأشخاص. الأقل = أكثر تساهلًا وقد يدمج أشخاصًا مختلفين",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "عالية جدًا (صارم)",
         "عالية",

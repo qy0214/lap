@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Indeksowanie twarzy... {current}/{total}",
     "clustering": "Grupowanie twarzy...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Budowanie grafu podobieństwa: {percent}%",
     "cluster_iterate": "Iteracja grupowania {current}/{total}",
     "cluster_converged": "Zbieżność w iteracji {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Tworzenie osoby {current}/{total}",
     "cluster_thumbnail": "Generowanie miniatur...",
     "cancel": "Anuluj",
@@ -826,6 +834,7 @@
       "clear_history": "Wyczyść historię wyszukiwania"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Indeksuj twarze",
       "reset_index": "Resetuj indeks",
       "unnamed": "Osoba bez nazwy",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Wersja beta: nadal w rozwoju",
       "similarity": "Podobieństwo twarzy",
       "cluster_threshold": "Próg grupowania",
-      "cluster_threshold_hint": "Wyższy = ściślej, więcej osób. Niższy = luźniej, może łączyć różne osoby",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Bardzo wysoki (ścisły)",
         "Wysoki",

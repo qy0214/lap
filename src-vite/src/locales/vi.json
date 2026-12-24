@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Đang lập chỉ mục khuôn mặt... {current}/{total}",
     "clustering": "Đang phân cụm khuôn mặt...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Đang dựng đồ thị tương đồng: {percent}%",
     "cluster_iterate": "Vòng lặp phân cụm {current}/{total}",
     "cluster_converged": "Đã hội tụ ở vòng lặp {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Đang tạo người {current}/{total}",
     "cluster_thumbnail": "Đang tạo ảnh thu nhỏ...",
     "cancel": "Hủy",
@@ -826,6 +834,7 @@
       "clear_history": "Xóa lịch sử tìm kiếm"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Lập chỉ mục khuôn mặt",
       "reset_index": "Đặt lại chỉ mục",
       "unnamed": "Người chưa đặt tên",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Beta: vẫn đang phát triển",
       "similarity": "Độ tương đồng khuôn mặt",
       "cluster_threshold": "Ngưỡng phân cụm",
-      "cluster_threshold_hint": "Cao hơn = nghiêm ngặt hơn, nhiều người hơn. Thấp hơn = nới lỏng hơn, có thể gộp nhầm những người khác nhau",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Rất cao (nghiêm ngặt)",
         "Cao",

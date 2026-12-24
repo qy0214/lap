@@ -314,7 +314,6 @@ fn run_pool(
                     file_id: task.file_id,
                     original_width: 0,
                     original_height: 0,
-                    used_thumb: true,
                     result,
                 };
                 if result_tx.send(done).is_err() {
@@ -332,6 +331,7 @@ fn run_pool(
             original_width: 0,
             original_height: 0,
             source: super::FaceImageSource::Bytes(bytes.clone()),
+            original_path: None,
         });
         if !queued {
             break;

@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Indexing faces... {current}/{total}",
     "clustering": "Clustering faces...",
@@ -353,6 +360,7 @@
     "cluster_graph": "Building similarity graph: {percent}%",
     "cluster_iterate": "Clustering iteration {current}/{total}",
     "cluster_converged": "Converged at iteration {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Creating person {current}/{total}",
     "cluster_thumbnail": "Generating thumbnails...",
     "cancel": "Cancel",
@@ -826,6 +834,7 @@
       "clear_history": "Clear search history"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Index faces",
       "reset_index": "Reset index",
       "unnamed": "Unnamed person",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Beta: still in development",
       "similarity": "Face similarity",
       "cluster_threshold": "Clustering threshold",
-      "cluster_threshold_hint": "Higher = stricter, more people. Lower = looser, may merge different people",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "acceleration": "Acceleration",
       "acceleration_hint": "Auto picks the GPU only when it is measurably faster than the CPU; CPU always works",
       "accel_auto": "Auto",

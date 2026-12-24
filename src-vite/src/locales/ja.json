@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "顔をインデックス中... {current}/{total}",
     "clustering": "顔をクラスタリング中...",
@@ -352,6 +359,7 @@
     "cluster_graph": "類似度グラフを構築中: {percent}%",
     "cluster_iterate": "反復 {current}/{total}",
     "cluster_converged": "反復 {current} で収束しました",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "人物を作成中 {current}/{total}",
     "cluster_thumbnail": "サムネイルを生成中...",
     "cancel": "キャンセル",
@@ -826,6 +834,7 @@
       "clear_history": "検索履歴を消去"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "顔をインデックス",
       "reset_index": "インデックスをリセット",
       "unnamed": "名前のない人物",
@@ -1904,7 +1913,7 @@
       "beta_hint": "ベータ版: まだ開発中です",
       "similarity": "顔類似度",
       "cluster_threshold": "クラスタしきい値",
-      "cluster_threshold_hint": "高いほど厳しく、人物数が増えます。低いほど緩く、別人をまとめる場合があります",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "非常に高い",
         "高い",

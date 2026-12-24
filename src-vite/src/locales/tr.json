@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Yüzler dizine ekleniyor... {current}/{total}",
     "clustering": "Yüzler kümeleniyor...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Benzerlik grafiği oluşturuluyor: %{percent}",
     "cluster_iterate": "Kümeleme yinelemesi {current}/{total}",
     "cluster_converged": "{current}. yinelemede yakınsadı",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Kişi oluşturuluyor {current}/{total}",
     "cluster_thumbnail": "Küçük resimler oluşturuluyor...",
     "cancel": "İptal",
@@ -826,6 +834,7 @@
       "clear_history": "Arama geçmişini temizle"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Yüzleri dizine ekle",
       "reset_index": "Dizini sıfırla",
       "unnamed": "İsimsiz kişi",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Beta: hâlâ geliştiriliyor",
       "similarity": "Yüz benzerliği",
       "cluster_threshold": "Kümeleme eşiği",
-      "cluster_threshold_hint": "Yüksek = daha sıkı, daha fazla kişi. Düşük = daha gevşek, farklı kişileri birleştirebilir",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Çok yüksek (sıkı)",
         "Yüksek",

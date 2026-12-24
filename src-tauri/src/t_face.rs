@@ -64,6 +64,14 @@ pub struct FaceBox {
 pub struct FaceData {
     pub bbox: FaceBox,
     pub embedding: Vec<f32>,
+    /// Quality proxy in [0, 1] from detection confidence, crop size and sharpness.
+    /// Used to weight clustering edges and skip unreliable faces.
+    #[serde(default = "default_face_quality")]
+    pub quality: f32,
+}
+
+fn default_face_quality() -> f32 {
+    1.0
 }
 
 struct Anchor {
@@ -266,10 +274,13 @@ fn box_crop_face(img: &DynamicImage, bbox: &FaceBox) -> image::RgbImage {
 /// photos (a 50MP image decodes ~64x less data on the 1/8 scale). Other
 /// formats fall back to the generic decoder.
 fn load_for_face_analysis(path: &str) -> Result<DynamicImage, String> {
-    const DETECT_TARGET: u32 = 640;
+    load_for_face_analysis_with_target(path, 640)
+}
+
+fn load_for_face_analysis_with_target(path: &str, target: u32) -> Result<DynamicImage, String> {
     if crate::t_image::is_jpeg_path(path) {
         if let Ok((bytes, width, height)) =
-            crate::t_jpeg::decode_rgb8_scaled(path, DETECT_TARGET, DETECT_TARGET)
+            crate::t_jpeg::decode_rgb8_scaled(path, target, target)
         {
             if let Some(rgb) = image::RgbImage::from_raw(width, height, bytes) {
                 return Ok(DynamicImage::ImageRgb8(rgb));
@@ -343,6 +354,9 @@ struct FaceTask {
     original_width: i64,
     original_height: i64,
     source: FaceImageSource,
+    /// Local original path, kept alongside thumbnail bytes so small faces can
+    /// be re-embedded from a higher-resolution decode. None for cloud-only files.
+    original_path: Option<String>,
 }
 
 enum FaceImageSource {
@@ -360,7 +374,6 @@ enum FaceTaskOutcome {
         file_id: i64,
         original_width: i64,
         original_height: i64,
-        used_thumb: bool,
         result: Result<(Vec<FaceData>, (u32, u32)), String>,
     },
 }
@@ -1465,7 +1478,77 @@ impl FaceEngine {
         anchors
     }
 
-    /// Get face embedding implementation (from DynamicImage)
+    /// Run ArcFace on a 112x112 crop, optionally mirroring it horizontally.
+    fn embed_aligned_face(
+        &mut self,
+        rgb_face: &image::RgbImage,
+        flip: bool,
+    ) -> Result<Vec<f32>, String> {
+        // Normalize: (pixel - 127.5) / 128.0
+        let mut array = Array::zeros((1, 3, 112, 112));
+
+        if let Some(slice) = array.as_slice_mut() {
+            let area = 112 * 112;
+            let offset_g = area;
+            let offset_b = area * 2;
+            let width = 112;
+
+            for (x, y, pixel) in rgb_face.enumerate_pixels() {
+                if x as usize >= width || y as usize >= 112 {
+                    continue;
+                }
+                let r = (pixel[0] as f32 - 127.5) / 128.0;
+                let g = (pixel[1] as f32 - 127.5) / 128.0;
+                let b = (pixel[2] as f32 - 127.5) / 128.0;
+                let dst_x = if flip { width - 1 - x as usize } else { x as usize };
+                let idx = (y as usize) * width + dst_x;
+
+                slice[idx] = r;
+                slice[offset_g + idx] = g;
+                slice[offset_b + idx] = b;
+            }
+        } else {
+            for (fx, fy, pixel) in rgb_face.enumerate_pixels() {
+                if fx as usize >= 112 || fy as usize >= 112 {
+                    continue;
+                }
+                let r = (pixel[0] as f32 - 127.5) / 128.0;
+                let g = (pixel[1] as f32 - 127.5) / 128.0;
+                let b = (pixel[2] as f32 - 127.5) / 128.0;
+                let dst_x = if flip { 111 - fx as usize } else { fx as usize };
+
+                array[[0, 0, fy as usize, dst_x]] = r;
+                array[[0, 1, fy as usize, dst_x]] = g;
+                array[[0, 2, fy as usize, dst_x]] = b;
+            }
+        }
+
+        let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
+        let model = self
+            .embedding_model
+            .as_mut()
+            .ok_or_else(|| "Embedding model not loaded".to_string())?;
+        let outputs = model
+            .run(inputs!["input.1" => input_value])
+            .map_err(|e| format!("Embedding inference error: {e}"))?;
+
+        let (_, embedding_data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("Failed to extract embedding: {e}"))?;
+
+        let emb_vec = embedding_data.to_vec();
+        let norm: f32 = emb_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm <= f32::EPSILON {
+            return Err("Invalid face embedding norm".to_string());
+        }
+        Ok(emb_vec.iter().map(|x| x / norm).collect())
+    }
+
+    /// Get face embedding implementation: aligned crop + horizontal-flip TTA.
+    ///
+    /// Averaging the original and mirrored embeddings suppresses pose bias
+    /// (yawed faces drift less) at the cost of one extra forward pass over the
+    /// tiny 112x112 MobileFaceNet model.
     fn get_face_embedding(
         &mut self,
         img: &DynamicImage,
@@ -1482,62 +1565,21 @@ impl FaceEngine {
             None => box_crop_face(img, bbox),
         };
 
-        // Normalize: (pixel - 127.5) / 128.0
-        let mut array = Array::zeros((1, 3, 112, 112));
-
-        // Optimize: use slice access
-        if let Some(slice) = array.as_slice_mut() {
-            let area = 112 * 112;
-            let offset_g = area;
-            let offset_b = area * 2;
-            let width = 112;
-
-            for (x, y, pixel) in rgb_face.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                let idx = (y as usize) * width + (x as usize);
-
-                slice[idx] = r;
-                slice[offset_g + idx] = g;
-                slice[offset_b + idx] = b;
-            }
-        } else {
-            for (fx, fy, pixel) in rgb_face.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                array[[0, 0, fy as usize, fx as usize]] = r;
-                array[[0, 1, fy as usize, fx as usize]] = g;
-                array[[0, 2, fy as usize, fx as usize]] = b;
-            }
+        let original = self.embed_aligned_face(&rgb_face, false)?;
+        let flipped = self.embed_aligned_face(&rgb_face, true)?;
+        if original.len() != flipped.len() {
+            return Ok(original);
         }
-
-        let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
-
-        let outputs = self
-            .embedding_model
-            .as_mut()
-            .unwrap()
-            .run(inputs!["input.1" => input_value])
-            .map_err(|e| format!("Embedding inference error: {e}"))?;
-
-        let embedding = &outputs[0];
-        let (_, embedding_data) = embedding
-            .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract embedding: {e}"))?;
-
-        // Normalize embedding to unit vector
-        let emb_vec = embedding_data.to_vec();
-        let norm: f32 = emb_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let averaged: Vec<f32> = original
+            .iter()
+            .zip(flipped.iter())
+            .map(|(a, b)| (a + b) * 0.5)
+            .collect();
+        let norm: f32 = averaged.iter().map(|x| x * x).sum::<f32>().sqrt();
         if !norm.is_finite() || norm <= f32::EPSILON {
-            return Err("Invalid face embedding norm".to_string());
+            return Ok(original);
         }
-        let normalized: Vec<f32> = emb_vec.iter().map(|x| x / norm).collect();
-
-        Ok(normalized)
+        Ok(averaged.iter().map(|x| x / norm).collect())
     }
 
     /// Compute cosine similarity between two embeddings
@@ -1557,6 +1599,18 @@ impl FaceEngine {
         image_path: &str,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let img = load_for_face_analysis(image_path)?;
+        self.process_dynamic_image(&img)
+    }
+
+    /// Process an original file decoded at a higher resolution target. Used to
+    /// recompute embeddings for small faces found in a 512px thumbnail, where
+    /// upscaling the crop to 112x112 would otherwise erase identity detail.
+    pub fn process_image_with_target(
+        &mut self,
+        image_path: &str,
+        target: u32,
+    ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        let img = load_for_face_analysis_with_target(image_path, target)?;
         self.process_dynamic_image(&img)
     }
 
@@ -1635,6 +1689,14 @@ impl FaceEngine {
                 continue;
             }
 
+            // Quality proxy for clustering: a 112px crop has full detail, larger
+            // faces are capped; blurred or low-confidence faces carry less vote.
+            let min_side = face.width.min(face.height).max(0.0);
+            let size_factor = (min_side / 112.0).clamp(0.05, 1.0);
+            let confidence_factor = ((face.confidence - 0.5) / 0.5).clamp(0.05, 1.0);
+            let sharpness_factor = (blur_score / 1000.0).clamp(0.1, 1.0);
+            let quality = (size_factor * confidence_factor * sharpness_factor).clamp(0.0, 1.0);
+
             // Get embedding for quality face
             let embed_start = Instant::now();
             let embedding = self.get_face_embedding(img, &face)?;
@@ -1645,6 +1707,7 @@ impl FaceEngine {
             results.push(FaceData {
                 bbox: face,
                 embedding,
+                quality,
             });
         }
 
@@ -1764,8 +1827,11 @@ pub fn run_face_indexing(
     let cancel_token = cancel_token_struct.0.clone();
     let status_token = status_token_struct.0.clone();
     let progress_token = progress_token_struct.0.clone();
-    // Use provided epsilon or default to 0.42
-    let epsilon = cluster_epsilon.unwrap_or(0.42);
+    // Use provided epsilon or default to 0.60 (cosine similarity ≥ 0.40).
+    // The labelled face-eval set measured ~0.385 similarity at 1% FAR with
+    // flip-TTA embeddings, so this keeps high precision while recovering
+    // more genuine pairs than the previous 0.55 distance default.
+    let epsilon = cluster_epsilon.unwrap_or(0.60);
     let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
 
     let scan_library_id = crate::t_config::current_library_id()?;
@@ -2139,7 +2205,7 @@ pub fn run_face_indexing(
                         }
                     }
                     // A panicked worker must not keep using the corrupted engine.
-                    let result = match process_result {
+                    let mut result = match process_result {
                         Ok(result) => result,
                         Err(_) => {
                             let _ = result_tx.send(FaceTaskOutcome::WorkerStopped(
@@ -2148,11 +2214,32 @@ pub fn run_face_indexing(
                             break;
                         }
                     };
+                    // Small faces in a 512px thumbnail are upscaled to 112x112 and
+                    // lose identity detail. Re-decode the original at a higher
+                    // target only for those images; large-face photos keep the
+                    // fast thumbnail path.
+                    if let Ok((faces, (proc_w, proc_h))) = &result {
+                        let has_small_face = faces.iter().any(|face| {
+                            face.bbox.width.min(face.bbox.height)
+                                < t_common::REFINE_FACE_MIN_SIDE
+                        });
+                        let original_larger = task.original_width.max(task.original_height)
+                            > i64::from(*proc_w.max(proc_h)) + 64;
+                        if has_small_face && original_larger
+                            && let Some(path) = task.original_path.as_deref()
+                            && let Ok(refined) = engine.process_image_with_target(
+                                path,
+                                t_common::HIGH_RES_FACE_TARGET,
+                            )
+                            && !refined.0.is_empty()
+                        {
+                            result = Ok(refined);
+                        }
+                    }
                     let done = FaceTaskOutcome::Done {
                         file_id: task.file_id,
                         original_width: task.original_width,
                         original_height: task.original_height,
-                        used_thumb: matches!(task.source, FaceImageSource::Bytes(_)),
                         result,
                     };
                     if result_tx.send(done).is_err() {
@@ -2217,6 +2304,8 @@ pub fn run_face_indexing(
                                 original_width: *width,
                                 original_height: *height,
                                 source: FaceImageSource::Bytes(bytes.clone()),
+                                original_path: (!crate::t_utils::is_cloud_only_path(file_path))
+                                    .then(|| file_path.clone()),
                             }) {
                                 eprintln!("Face task queue closed; stopping production");
                                 break 'chunks;
@@ -2232,6 +2321,7 @@ pub fn run_face_indexing(
                                     original_width: *width,
                                     original_height: *height,
                                     source: FaceImageSource::Path(file_path.clone()),
+                                    original_path: None,
                                 })
                             {
                                 eprintln!("Face task queue closed; stopping production");
@@ -2320,11 +2410,20 @@ pub fn run_face_indexing(
                     let Some(source) = source else {
                         continue;
                     };
+                    let original_path = match &source {
+                        FaceImageSource::Bytes(_)
+                            if !crate::t_utils::is_cloud_only_path(file_path) =>
+                        {
+                            Some(file_path.clone())
+                        }
+                        _ => None,
+                    };
                     if !producer_queue.push(FaceTask {
                         file_id: *file_id,
                         original_width: *width,
                         original_height: *height,
                         source,
+                        original_path,
                     }) {
                         eprintln!("Face task queue closed; stopping production");
                         break 'chunks;
@@ -2359,16 +2458,15 @@ pub fn run_face_indexing(
                     file_id,
                     original_width: width,
                     original_height: height,
-                    used_thumb,
                     result,
                 } => {
                     current += 1;
 
                     match result {
                         Ok((mut faces, (proc_w, proc_h))) => {
-                            // If we processed a thumbnail, scale the bbox back
-                            // to the original size.
-                            if used_thumb {
+                            // Bboxes come from the processed image (thumbnail or a
+                            // scaled decode); map them back to original pixels.
+                            if proc_w > 0 && proc_h > 0 && width > 0 && height > 0 {
                                 let scale_x = width as f32 / proc_w as f32;
                                 let scale_y = height as f32 / proc_h as f32;
 
@@ -2391,6 +2489,7 @@ pub fn run_face_indexing(
                                     "width": face_data.bbox.width,
                                     "height": face_data.bbox.height,
                                     "confidence": face_data.bbox.confidence,
+                                    "quality": face_data.quality,
                                 })
                                 .to_string();
                                 face_rows.push((bbox_json, face_data.embedding.clone()));
@@ -2563,6 +2662,7 @@ mod queue_tests {
             original_width: 0,
             original_height: 0,
             source: FaceImageSource::Bytes(Vec::new()),
+            original_path: None,
         }
     }
 

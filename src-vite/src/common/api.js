@@ -2395,6 +2395,17 @@ export async function deletePerson(personId) {
   return null;
 }
 
+// merge one person into another (source's faces move to target, source is deleted)
+export async function mergePersons(sourceId, targetId) {
+  try {
+    const result = await invoke('merge_persons', { sourceId, targetId });
+    return result;
+  } catch (error) {
+    console.error('Failed to merge persons:', error);
+  }
+  return null;
+}
+
 // get faces for a file
 export async function getFacesForFile(fileId) {
   try {

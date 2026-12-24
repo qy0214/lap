@@ -549,16 +549,72 @@ impl Person {
         Ok(())
     }
 
-    /// Rename a person
+    /// Rename a person. A manual rename marks the name as user-authored so it
+    /// is preserved across re-clustering and acts as a must-not-link constraint.
     pub fn rename(person_id: i64, new_name: &str) -> Result<usize, String> {
         let conn = open_conn()?;
         let result = conn
             .execute(
-                "UPDATE persons SET name = ?1 WHERE id = ?2",
+                "UPDATE persons SET name = ?1, name_source = 0 WHERE id = ?2",
                 params![new_name, person_id],
             )
             .map_err(|e| e.to_string())?;
         Ok(result)
+    }
+
+    /// Merge `source_id` into `target_id`: move all faces to the target person,
+    /// delete the source record and refresh the target thumbnail.
+    pub fn merge(source_id: i64, target_id: i64) -> Result<usize, String> {
+        if source_id == target_id {
+            return Err("Cannot merge a person into itself".to_string());
+        }
+        let conn = open_conn()?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut names: Vec<(Option<String>, i64)> = Vec::new();
+        for person_id in [source_id, target_id] {
+            let row: Option<(Option<String>, i64)> = tx
+                .query_row(
+                    "SELECT name, COALESCE(name_source, 0) FROM persons WHERE id = ?1",
+                    params![person_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(row) = row else {
+                return Err(format!("Person {person_id} not found"));
+            };
+            names.push(row);
+        }
+        // If the target still has a generated name but the source carries a
+        // meaningful (user or folder-derived) name, keep the meaningful name.
+        let is_generated = |name: &Option<String>, source: i64| {
+            source == 1
+                || name
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty() || is_generated_person_name(value))
+        };
+        let (source_name, source_name_source) = names[0].clone();
+        let (target_name, target_name_source) = names[1].clone();
+        if is_generated(&target_name, target_name_source)
+            && !is_generated(&source_name, source_name_source)
+        {
+            tx.execute(
+                "UPDATE persons SET name = ?1, name_source = ?2 WHERE id = ?3",
+                params![source_name, source_name_source, target_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let moved = tx
+            .execute(
+                "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
+                params![target_id, source_id],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM persons WHERE id = ?1", params![source_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Self::update_thumbnail(target_id)?;
+        Ok(moved)
     }
 
     /// Delete a person (faces will have person_id set to NULL)
@@ -580,19 +636,30 @@ impl Person {
     }
 
     /// Create a person inside an existing connection/transaction.
-    pub fn create_with_conn(conn: &Connection, name: Option<&str>) -> Result<i64, String> {
+    /// `name_source`: 0 = user/legacy, 1 = auto "Person N", 2 = folder-derived.
+    pub fn create_with_conn(
+        conn: &Connection,
+        name: Option<&str>,
+        name_source: i64,
+    ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
 
         conn.execute(
-            "INSERT INTO persons (name, created_at) VALUES (?1, ?2)",
-            params![name, now],
+            "INSERT INTO persons (name, created_at, name_source) VALUES (?1, ?2, ?3)",
+            params![name, now, name_source],
         )
         .map_err(|e| e.to_string())?;
 
         Ok(conn.last_insert_rowid())
     }
+}
+
+/// Default auto-generated person names ("Person 1", "Person 2", …).
+pub(crate) fn is_generated_person_name(name: &str) -> bool {
+    name.strip_prefix("Person ")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Face struct for storing detected faces
@@ -711,13 +778,23 @@ impl Face {
         Ok(faces)
     }
 
-    /// Get slim face data for clustering: (face_id, file_id, embedding_bytes)
-    /// Avoids loading full Face structs (bbox JSON, person_id, created_at) to reduce memory
+    /// Get slim face data for clustering:
+    /// (face_id, file_id, embedding_bytes, bbox_json, folder_path, album_root)
+    /// Folder paths let clustering use person-named folders as a prior without
+    /// ever touching files on disk.
     #[allow(clippy::type_complexity)]
-    pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
+    pub fn get_all_for_clustering(
+    ) -> Result<Vec<(i64, i64, Option<Vec<u8>>, String, String, String)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
-            .prepare("SELECT id, file_id, embedding FROM faces")
+            .prepare(
+                "SELECT f.id, f.file_id, f.embedding, f.bbox,
+                        COALESCE(folder.path, ''), COALESCE(album.path, '')
+                 FROM faces f
+                 LEFT JOIN afiles file ON file.id = f.file_id
+                 LEFT JOIN afolders folder ON folder.id = file.folder_id
+                 LEFT JOIN albums album ON album.id = folder.album_id",
+            )
             .map_err(|e| e.to_string())?;
 
         let faces = stmt
@@ -725,7 +802,10 @@ impl Face {
                 let id: i64 = row.get(0)?;
                 let file_id: i64 = row.get(1)?;
                 let embedding: Option<Vec<u8>> = row.get(2)?;
-                Ok((id, file_id, embedding))
+                let bbox: String = row.get(3)?;
+                let folder_path: String = row.get(4)?;
+                let album_root: String = row.get(5)?;
+                Ok((id, file_id, embedding, bbox, folder_path, album_root))
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
@@ -734,19 +814,33 @@ impl Face {
         Ok(faces)
     }
 
-    /// Reset all face assignments and delete all persons (for re-clustering)
-    pub fn reset_all_assignments() -> Result<(), String> {
+    /// Snapshot current face→person assignments (including name origin) so
+    /// re-clustering can keep user-named people and avoid merging two distinct
+    /// named people. `name_source`: 0 = user/legacy, 1 = auto, 2 = folder.
+    #[allow(clippy::type_complexity)]
+    pub fn get_person_assignments() -> Result<Vec<(i64, i64, Option<String>, i64)>, String> {
         let conn = open_conn()?;
-
-        // Clear all person_id from faces
-        conn.execute("UPDATE faces SET person_id = NULL", [])
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.id, f.person_id, p.name, COALESCE(p.name_source, 0)
+                 FROM faces f
+                 JOIN persons p ON p.id = f.person_id
+                 WHERE f.person_id IS NOT NULL",
+            )
             .map_err(|e| e.to_string())?;
-
-        // Delete all persons
-        conn.execute("DELETE FROM persons", [])
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-
-        Ok(())
+        Ok(rows)
     }
 
     /// Assign a face inside an existing connection/transaction.

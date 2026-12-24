@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Indexují se tváře… {current}/{total}",
     "clustering": "Seskupují se tváře…",
@@ -352,6 +359,7 @@
     "cluster_graph": "Vytváří se graf podobnosti: {percent} %",
     "cluster_iterate": "Seskupování – iterace {current}/{total}",
     "cluster_converged": "Konvergence při iteraci {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Vytváří se osoba {current}/{total}",
     "cluster_thumbnail": "Vytvářejí se miniatury…",
     "cancel": "Zrušit",
@@ -826,6 +834,7 @@
       "clear_history": "Vymazat historii hledání"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Indexovat tváře",
       "reset_index": "Resetovat index",
       "unnamed": "Nepojmenovaná osoba",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Beta: stále ve vývoji",
       "similarity": "Podobnost tváří",
       "cluster_threshold": "Práh seskupování",
-      "cluster_threshold_hint": "Vyšší hodnota = přísnější rozpoznávání, více osob. Nižší hodnota = volnější rozpoznávání, může sloučit různé osoby",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Velmi vysoká (přísná)",
         "Vysoká",

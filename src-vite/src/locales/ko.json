@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "얼굴 인덱싱 중... {current}/{total}",
     "clustering": "얼굴 클러스터링 중...",
@@ -352,6 +359,7 @@
     "cluster_graph": "유사도 그래프 생성 중: {percent}%",
     "cluster_iterate": "반복 {current}/{total}",
     "cluster_converged": "반복 {current}에서 수렴됨",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "인물 생성 중 {current}/{total}",
     "cluster_thumbnail": "썸네일 생성 중...",
     "cancel": "취소",
@@ -826,6 +834,7 @@
       "clear_history": "검색 기록 지우기"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "얼굴 인덱싱",
       "reset_index": "인덱스 초기화",
       "unnamed": "이름 없는 인물",
@@ -1904,7 +1913,7 @@
       "beta_hint": "베타: 아직 개발 중입니다",
       "similarity": "얼굴 유사도",
       "cluster_threshold": "클러스터 임계값",
-      "cluster_threshold_hint": "높을수록 더 엄격해 인물이 많아집니다. 낮을수록 더 느슨해 다른 사람이 합쳐질 수 있습니다",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "매우 높음",
         "높음",

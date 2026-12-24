@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Індексування облич... {current}/{total}",
     "clustering": "Кластеризація облич...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Побудова графа подібності: {percent}%",
     "cluster_iterate": "Ітерація кластеризації {current}/{total}",
     "cluster_converged": "Збіжність на ітерації {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Створення особи {current}/{total}",
     "cluster_thumbnail": "Створення мініатюр...",
     "cancel": "Скасувати",
@@ -826,6 +834,7 @@
       "clear_history": "Очистити історію пошуку"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Індексувати обличчя",
       "reset_index": "Скинути індекс",
       "unnamed": "Особа без назви",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Бета: ще в розробці",
       "similarity": "Подібність облич",
       "cluster_threshold": "Поріг кластеризації",
-      "cluster_threshold_hint": "Вище = суворіше, більше людей. Нижче = м'якше, може об'єднувати різних людей",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Дуже високий (строгий)",
         "Високий",

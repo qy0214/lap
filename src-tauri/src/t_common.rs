@@ -153,4 +153,11 @@ pub const MIN_BLUR_SCORE: f32 = 200.0; // Standard Laplacian variance threshold.
 
 // Clustering Constants
 pub const K_NEIGHBORS: usize = 80; // Prune edges to Top-K (K-NN)
-pub const MIN_SAMPLES: usize = 1; // Minimum samples per cluster
+pub const MIN_SAMPLES: usize = 2; // Single-face clusters stay unassigned instead of becoming a person
+pub const MIN_CLUSTER_QUALITY: f32 = 0.10; // Faces below this quality are kept but ignored when building the graph
+
+// Face crop refinement: when a detected face is small in the 512px thumbnail /
+// 640px detection pass, re-run detection on a higher-resolution decode so the
+// 112x112 ArcFace input has real detail instead of an upscaled blur.
+pub const HIGH_RES_FACE_TARGET: u32 = 1280;
+pub const REFINE_FACE_MIN_SIDE: f32 = 64.0;

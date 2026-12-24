@@ -6598,6 +6598,13 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
     Person::delete(person_id).map_err(|e| format!("Error while deleting person: {e}"))
 }
 
+/// merge source person into target person (moves all faces and deletes source)
+#[tauri::command]
+pub fn merge_persons(source_id: i64, target_id: i64) -> Result<usize, String> {
+    t_sqlite::Person::merge(source_id, target_id)
+        .map_err(|e| format!("Error while merging persons: {e}"))
+}
+
 /// get faces for a file
 #[tauri::command]
 pub fn get_faces_for_file(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {

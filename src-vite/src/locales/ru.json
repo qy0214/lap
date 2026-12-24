@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Индексация лиц... {current}/{total}",
     "clustering": "Кластеризация...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Построение графика сходства: {percent}%",
     "cluster_iterate": "Итерация {current}/{total}",
     "cluster_converged": "Сходимость на {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Создание персоны {current}/{total}",
     "cluster_thumbnail": "Создание миниатюр...",
     "cancel": "Отмена",
@@ -826,6 +834,7 @@
       "clear_history": "Очистить историю"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Индексировать лица",
       "reset_index": "Сбросить индекс",
       "unnamed": "Безымянный человек",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Бета: пока в разработке",
       "similarity": "Сходство лиц",
       "cluster_threshold": "Порог кластеризации",
-      "cluster_threshold_hint": "Выше = строже, больше людей. Ниже = мягче, может объединять разных людей",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Очень высокое",
         "Высокое",

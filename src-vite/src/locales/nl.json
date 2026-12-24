@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Gezichten indexeren... {current}/{total}",
     "clustering": "Gezichten groeperen...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Overeenkomstgrafiek opbouwen: {percent}%",
     "cluster_iterate": "Groeperingsronde {current}/{total}",
     "cluster_converged": "Geconvergeerd na ronde {current}",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Persoon aanmaken {current}/{total}",
     "cluster_thumbnail": "Miniaturen genereren...",
     "cancel": "Annuleren",
@@ -826,6 +834,7 @@
       "clear_history": "Zoekgeschiedenis wissen"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Gezichten indexeren",
       "reset_index": "Index resetten",
       "unnamed": "Naamloze persoon",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Bèta: nog in ontwikkeling",
       "similarity": "Gezichtsovereenkomst",
       "cluster_threshold": "Groeperingsdrempel",
-      "cluster_threshold_hint": "Hoger = strenger, meer personen. Lager = ruimer, kan verschillende personen samenvoegen",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Zeer hoog (streng)",
         "Hoog",

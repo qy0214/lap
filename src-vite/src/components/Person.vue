@@ -143,6 +143,48 @@
 
   </div>
 
+  <!-- Merge person dialog -->
+  <ModalDialog
+    v-if="showMergeDialog"
+    class="w-100"
+    :title="$t('merge_person.title', { person: mergeSource ? getPersonDisplayName(mergeSource) : '' })"
+    @cancel="closeMergeDialog"
+  >
+    <div class="flex flex-col gap-2 min-h-0">
+      <div class="text-xs text-base-content/60">{{ $t('merge_person.description') }}</div>
+      <SearchInput v-model="mergeSearch" :placeholder="$t('merge_person.search')" />
+      <div class="max-h-72 overflow-y-auto">
+        <div v-if="mergeLoading" class="text-center text-xs text-base-content/50 py-4">
+          {{ $t('tooltip.loading') }}
+        </div>
+        <div v-else-if="mergeCandidates.length === 0" class="text-center text-xs text-base-content/50 py-4">
+          {{ $t('merge_person.empty') }}
+        </div>
+        <button
+          v-for="candidate in mergeCandidates"
+          :key="candidate.id"
+          type="button"
+          class="w-full flex items-center gap-2 px-2 h-10 rounded-box text-left hover:bg-base-200"
+          :class="mergeTarget && mergeTarget.id === candidate.id ? 'bg-base-200 ring-1 ring-primary' : ''"
+          @click="mergeTarget = candidate"
+        >
+          <div class="w-8 h-8 rounded-full overflow-hidden bg-base-300/70 shrink-0 flex items-center justify-center">
+            <img v-if="candidate.thumbnail" :src="'data:image/jpeg;base64,' + candidate.thumbnail" class="w-full h-full object-cover" />
+            <IconPerson v-else class="w-5 h-5 text-base-content/30" />
+          </div>
+          <span class="flex-1 truncate">{{ getPersonDisplayName(candidate) }}</span>
+          <span v-if="candidate.count" class="text-xs text-base-content/50">{{ candidate.count.toLocaleString() }}</span>
+        </button>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button class="t-button-default" @click="closeMergeDialog">{{ $t('msgbox.cancel') }}</button>
+        <button class="t-button-primary" :disabled="!mergeTarget || mergeBusy" @click="confirmMergePersons">
+          {{ $t('merge_person.confirm') }}
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
+
   <!-- Delete person confirmation -->
   <MessageBox
     v-if="showDeletePersonMsgbox"
@@ -174,7 +216,7 @@ import PanelHeader from '@/components/PanelHeader.vue';
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, deletePerson, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
 import { 
@@ -185,10 +227,12 @@ import {
   IconRestore,
   IconUpdate,
   IconClose,
+  IconLink,
 } from '@/common/icons';
 
 import ContextMenu from '@/components/ContextMenu.vue';
 import MessageBox from '@/components/MessageBox.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
 import SortMenuButton from '@/components/SortMenuButton.vue';
 
 const props = defineProps({
@@ -288,6 +332,8 @@ const clusterProgressText = computed(() => {
       return t('face_index.cluster_iterate', { current, total });
     case 'converged':
       return t('face_index.cluster_converged', { current });
+    case 'merge':
+      return t('face_index.cluster_merge', { current, total });
     case 'assign':
       return t('face_index.cluster_assign', { current, total });
     case 'thumbnail':
@@ -316,6 +362,86 @@ const personPanelMenuItems = computed(() => [
 // message boxes
 const showDeletePersonMsgbox = ref(false);
 const showResetFacesMsgbox = ref(false);
+const showMergeDialog = ref(false);
+const mergeSource = ref<any>(null);
+const mergeTarget = ref<any>(null);
+const mergeCandidates = ref<any[]>([]);
+const mergeSearch = ref('');
+const mergeLoading = ref(false);
+const mergeBusy = ref(false);
+let mergeSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function loadMergeCandidates() {
+  mergeLoading.value = true;
+  try {
+    const page = await getPersonsPage({
+      sort: config.settings.personSort,
+      offset: 0,
+      limit: 100,
+      search: mergeSearch.value.trim(),
+      refreshSummary: null,
+    });
+    if (page) {
+      mergeCandidates.value = page.persons.filter((p: any) => p.id !== mergeSource.value?.id);
+    }
+  } finally {
+    mergeLoading.value = false;
+  }
+}
+
+function openMergeDialog(person: any) {
+  if (!person) return;
+  mergeSource.value = person;
+  mergeTarget.value = null;
+  mergeSearch.value = '';
+  showMergeDialog.value = true;
+  void loadMergeCandidates();
+}
+
+function closeMergeDialog() {
+  showMergeDialog.value = false;
+  mergeSource.value = null;
+  mergeTarget.value = null;
+  mergeCandidates.value = [];
+  if (mergeSearchTimer) {
+    clearTimeout(mergeSearchTimer);
+    mergeSearchTimer = null;
+  }
+}
+
+watch(mergeSearch, () => {
+  if (!showMergeDialog.value) return;
+  if (mergeSearchTimer) clearTimeout(mergeSearchTimer);
+  mergeSearchTimer = setTimeout(() => {
+    mergeSearchTimer = null;
+    void loadMergeCandidates();
+  }, 200);
+});
+
+async function confirmMergePersons() {
+  if (!mergeSource.value || !mergeTarget.value || mergeBusy.value) return;
+  mergeBusy.value = true;
+  const source = mergeSource.value;
+  const target = mergeTarget.value;
+  try {
+    const moved = await mergePersons(source.id, target.id);
+    if (moved === null || moved === undefined) return;
+    const selectedWasSource = selectedPerson.value?.id === source.id
+      || libConfig.person?.id === source.id;
+    closeMergeDialog();
+    if (selectedWasSource && libConfig.person) {
+      libConfig.person.id = target.id;
+      libConfig.person.name = target.name;
+    }
+    await loadPersons();
+    if (selectedWasSource) {
+      const preserved = allPersons.value.find((p: any) => p.id === target.id);
+      if (preserved) selectPerson(preserved);
+    }
+  } finally {
+    mergeBusy.value = false;
+  }
+}
 
 // more menuitems
 const getMoreMenuItems = () => [
@@ -323,6 +449,11 @@ const getMoreMenuItems = () => [
     label: localeMsg.value.menu?.person?.rename || 'Rename',
     icon: IconRename,
     action: () => startRenamePerson(selectedPerson.value),
+  },
+  {
+    label: localeMsg.value.menu?.person?.merge || 'Merge into...',
+    icon: IconLink,
+    action: () => openMergeDialog(selectedPerson.value),
   },
   { label: "-", action: null },
   {
@@ -546,8 +677,8 @@ async function clickIndexFaces() {
     const face = config.settings.face;
     const thresholdIndex = face?.clusterThresholdIndex ?? 2; // Default: Medium (index 2)
     // Use getter for thresholds to ensure we get the latest values, even if state is old
-    const thresholds = config.faceClusterThresholds ?? [0.35, 0.45, 0.55, 0.65];
-    const clusterEpsilon = thresholds[thresholdIndex] ?? 0.55;
+    const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
+    const clusterEpsilon = thresholds[thresholdIndex] ?? 0.60;
     await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto');
     await loadPersons();
     await checkFaceStats();

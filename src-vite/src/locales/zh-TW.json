@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "將 {person} 合併到其他人物",
+    "description": "此人物的人臉將全部併入所選人物，原人物會被刪除，且無法復原。",
+    "search": "搜尋人物",
+    "empty": "沒有其他人物",
+    "confirm": "合併"
+  },
   "face_index": {
     "indexing": "正在建立人臉索引... {current}/{total}",
     "clustering": "正在分群人臉...",
@@ -353,6 +360,7 @@
     "cluster_graph": "正在建立相似度圖：{percent}%",
     "cluster_iterate": "分群迭代 {current}/{total}",
     "cluster_converged": "於第 {current} 次迭代收斂",
+    "cluster_merge": "正在合併相似人物簇: {current}/{total}",
     "cluster_assign": "正在建立人物 {current}/{total}",
     "cluster_thumbnail": "正在產生縮圖...",
     "cancel": "取消",
@@ -826,6 +834,7 @@
       "clear_history": "清除搜尋紀錄"
     },
     "person": {
+      "merge": "合併到…",
       "index_faces": "建立人臉索引",
       "reset_index": "重設索引",
       "unnamed": "未命名人物",
@@ -1904,7 +1913,7 @@
       "beta_hint": "測試版：仍開發中",
       "similarity": "人臉相似度",
       "cluster_threshold": "分群閾值",
-      "cluster_threshold_hint": "越高＝越嚴格、人物越多。越低＝越寬鬆，可能合併不同人物",
+      "cluster_threshold_hint": "更嚴格（閾值更低）會產生更多人物、更少誤合併；更寬鬆（閾值更高）可能合併不同的人",
       "acceleration": "加速方式",
       "acceleration_hint": "自動：僅在 GPU 實測更快時啟用；僅 CPU 始終可用",
       "accel_auto": "自動",

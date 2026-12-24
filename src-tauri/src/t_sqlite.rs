@@ -45,6 +45,7 @@ type FileFlagsEntry = (i64, bool, bool, bool);
 // Person and face queries, split out to keep this file navigable. The types move
 // with their `impl` blocks and are re-exported, so every call path is unchanged.
 mod person;
+pub(crate) use person::is_generated_person_name;
 pub use person::{Face, Person, PersonPage, PersonPageRequest};
 
 // Album queries, split out for the same reason; the type stays here.
@@ -7042,7 +7043,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 34);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 35);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));

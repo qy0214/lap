@@ -345,6 +345,13 @@
       }
     }
   },
+  "merge_person": {
+    "title": "Merge {person} into another person",
+    "description": "All faces of this person will move to the selected person. The original person is deleted and this cannot be undone.",
+    "search": "Search people",
+    "empty": "No other people found",
+    "confirm": "Merge"
+  },
   "face_index": {
     "indexing": "Arcok indexelése... {current}/{total}",
     "clustering": "Arcok csoportosítása...",
@@ -352,6 +359,7 @@
     "cluster_graph": "Hasonlósági gráf készítése: {percent}%",
     "cluster_iterate": "Csoportosítás: {current}/{total}",
     "cluster_converged": "Konvergált a(z) {current}. iterációnál",
+    "cluster_merge": "Merging similar clusters: {current}/{total}",
     "cluster_assign": "Személy létrehozása: {current}/{total}",
     "cluster_thumbnail": "Bélyegképek készítése...",
     "cancel": "Mégse",
@@ -826,6 +834,7 @@
       "clear_history": "Keresési előzmények törlése"
     },
     "person": {
+      "merge": "Merge into...",
       "index_faces": "Arcok indexelése",
       "reset_index": "Index alaphelyzetbe állítása",
       "unnamed": "Névtelen személy",
@@ -1904,7 +1913,7 @@
       "beta_hint": "Béta: fejlesztés alatt",
       "similarity": "Arcok hasonlósága",
       "cluster_threshold": "Csoportosítási küszöb",
-      "cluster_threshold_hint": "Magasabb = szigorúbb, több személy. Alacsonyabb = lazább, különböző személyeket is összevonhat",
+      "cluster_threshold_hint": "Stricter (lower threshold) creates more people and fewer false merges; looser (higher threshold) may merge different people.",
       "cluster_threshold_options": [
         "Nagyon magas (szigorú)",
         "Magas",
