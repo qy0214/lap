@@ -1254,7 +1254,7 @@ Expected: FAIL —— 找不到模块 `@/components/PersonGrid.vue`。
           </div>
           <div class="mt-1 flex items-baseline gap-2 min-w-0">
             <span class="text-xs truncate">
-              {{ cluster.name || $t('menu.person.grid_unnamed') }}
+              {{ cluster.name || $t('menu.person.unnamed') }}
             </span>
             <span class="text-[10px] text-base-content/40 shrink-0">
               {{ (cluster.count || 0).toLocaleString() }}
@@ -1566,7 +1566,7 @@ Expected: FAIL —— 找不到模块 `@/components/PersonMergeDialog.vue`。
             :data-testid="'merge-target-' + cluster.id"
           />
           <span class="text-xs truncate">
-            {{ cluster.name || $t('menu.person.grid_unnamed') }}
+            {{ cluster.name || $t('menu.person.unnamed') }}
           </span>
           <span class="ml-auto text-[10px] text-base-content/40 shrink-0">
             {{ (cluster.count || 0).toLocaleString() }}
@@ -1946,7 +1946,6 @@ git commit -m "feat(person): show the cluster grid in the content area"
 
 | key | 英文值 |
 |---|---|
-| `grid_unnamed` | `Unnamed` |
 | `grid_empty` | `No people found` |
 | `grid_empty_search` | `No matching people` |
 | `grid_load_more` | `Load more` |
@@ -1960,9 +1959,11 @@ git commit -m "feat(person): show the cluster grid in the content area"
 | `merge_dialog_name_hint` | `Leave empty to keep the inherited name` |
 | `merge_dialog_confirm` | `Merge` |
 | `merge_dialog_cancel` | `Cancel` |
-| `back_to_grid` | `Back to people` |
+| `back_to_grid` | `Back to grid` |
 
-已存在的 key 直接复用，不要新增同义 key：`menu.person.undo_merge`（左栏已有）、`menu.person.unassigned`、`menu.person.search`。
+已存在的 key 直接复用，不要新增同义 key：`menu.person.undo_merge`（左栏已有）、`menu.person.unassigned`、`menu.person.search`、`menu.person.unnamed`。
+
+> **执行后修订（2026-12-25）**：本表原列的 `grid_unnamed` 在评审修复轮里被删掉（它与既有 `menu.person.unnamed` 是同义 key，违反上面那条规则），网格与合并弹框改用 `menu.person.unnamed`；`back_to_grid` 的英文值从 `Back to people` 改为 `Back to grid`（它与既有的 `menu.person.back_to_people` 是两个不同动作），同时 17 个非中文 locale 的 `back_to_people` 补上了真实翻译。详见 `.superpowers/sdd/2026-12-25-person-cluster-grid-merge/progress.md`。
 
 - [ ] **Step 1: 给 19 个 locale 加 key**
 
