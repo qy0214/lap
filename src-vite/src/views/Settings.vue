@@ -528,10 +528,17 @@
                   </span>
                 </div>
                 <div class="ui-section-label-desp">{{ $t('settings.face_recognition.cluster_threshold_hint') }}</div>
+                <div v-if="clusterThresholdSummary" class="ui-section-label-desp">{{ clusterThresholdSummary }}</div>
               </div>
+              <div class="flex flex-col items-end gap-1 shrink-0">
                 <select class="select select-bordered select-sm min-w-32" v-model="config.settings.face.clusterThresholdIndex" :disabled="!config.settings.face.enabled">
                   <option v-for="(option, index) in faceClusterOptions" :key="index" :value="option.value">{{ option.label }}</option>
-              </select>
+                </select>
+                <label class="flex items-center gap-2 text-xs">
+                  <input type="checkbox" class="toggle toggle-primary toggle-xs" v-model="config.settings.face.autoCalibrate" :disabled="!config.settings.face.enabled" />
+                  <span>{{ $t('settings.face_recognition.auto_calibrate') }}</span>
+                </label>
+              </div>
             </div>
             <div v-if="config.settings.face.enabled" class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
@@ -540,12 +547,24 @@
                 </div>
                 <div class="ui-section-label-desp">{{ $t('settings.face_recognition.acceleration_hint') }}</div>
                 <div v-if="faceAccelSummary" class="ui-section-label-desp">{{ faceAccelSummary }}</div>
+                <div v-if="computeBackendSummary" class="ui-section-label-desp">{{ computeBackendSummary }}</div>
               </div>
-              <select class="select select-bordered select-sm min-w-32" v-model="config.settings.face.acceleration" :disabled="!config.settings.face.enabled">
-                <option value="auto">{{ $t('settings.face_recognition.accel_auto') }}</option>
-                <option value="cpu">{{ $t('settings.face_recognition.accel_cpu') }}</option>
-                <option value="gpu">{{ $t('settings.face_recognition.accel_gpu') }}</option>
-              </select>
+              <div class="flex items-center gap-2 shrink-0">
+                <select class="select select-bordered select-sm min-w-32" v-model="config.settings.face.acceleration" :disabled="!config.settings.face.enabled || backendBusy">
+                  <option value="auto">{{ $t('settings.face_recognition.accel_auto') }}</option>
+                  <option value="cpu">{{ $t('settings.face_recognition.accel_cpu') }}</option>
+                  <option value="cuda">{{ $t('settings.face_recognition.accel_cuda') }}</option>
+                  <option value="directml">{{ $t('settings.face_recognition.accel_directml') }}</option>
+                </select>
+                <button
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :disabled="backendBusy"
+                  @click="reprobeBackend"
+                >
+                  <span v-if="backendBusy" class="loading loading-spinner loading-xs"></span>
+                  <span v-else>{{ $t('settings.face_recognition.accel_reprobe') }}</span>
+                </button>
+              </div>
             </div>
             <div v-if="config.settings.face.enabled" class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
@@ -959,6 +978,10 @@ import {
   resetDbStorageDir,
   isFaceIndexing,
   getFaceAccelInfo,
+  getComputeBackendStatus,
+  setComputeBackend,
+  reprobeComputeBackend,
+  getFaceClusterThreshold,
   gpuPackStatus,
   gpuPackPlan,
   gpuPackInstall,
@@ -1635,6 +1658,92 @@ const faceAccelSummary = computed(() => {
   return t('settings.face_recognition.accel_effective_cpu', { workers });
 });
 
+// Compute backend (execution provider): what the user asked for, what
+// actually runs and the probes behind the decision.
+const computeBackendStatus = ref<any>(null);
+const backendBusy = ref(false);
+const computeBackendSummary = computed(() => {
+  const status = computeBackendStatus.value;
+  if (!status) return '';
+  // No decision yet: the startup probe may still be running, and the page
+  // must not claim a backend that was never decided.
+  if (!status.decided) return t('settings.face_recognition.backend_unknown');
+  const effective = status.effective === 'cuda'
+    ? t('settings.face_recognition.backend_cuda')
+    : status.effective === 'directml'
+      ? t('settings.face_recognition.backend_directml')
+      : t('settings.face_recognition.backend_cpu');
+  const device = status.device !== null && status.device !== undefined
+    ? t('settings.face_recognition.backend_device', { device: status.device })
+    : '';
+  return [effective, device].filter(Boolean).join(' · ');
+});
+
+async function refreshComputeBackend() {
+  computeBackendStatus.value = await getComputeBackendStatus();
+}
+
+async function storeComputeBackend(preference: string) {
+  backendBusy.value = true;
+  try {
+    await setComputeBackend(preference);
+    await refreshComputeBackend();
+  } catch (error) {
+    console.error('Failed to store the compute backend:', error);
+  } finally {
+    backendBusy.value = false;
+  }
+  // The new preference needs a fresh probe. The backend runs it in the
+  // background (a probe takes up to a couple of minutes), so the page keeps
+  // polling in the background instead of blocking.
+  void waitForDecision();
+}
+
+/// Poll the status until the background probe has produced a decision. The
+/// budget covers the worst case (a CPU baseline plus two GPU probes).
+async function waitForDecision() {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (computeBackendStatus.value?.decided) return;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await refreshComputeBackend();
+  }
+}
+
+async function reprobeBackend() {
+  backendBusy.value = true;
+  try {
+    computeBackendStatus.value = await reprobeComputeBackend();
+  } catch (error) {
+    console.error('Compute backend probe failed:', error);
+    backendBusy.value = false;
+    return;
+  }
+  // The probe runs in the background: the page polls until it decided.
+  await waitForDecision();
+  backendBusy.value = false;
+}
+
+// The threshold the last clustering run really used (the per-library
+// calibration may have moved it).
+const clusterThresholdInfo = ref<any>(null);
+const clusterThresholdSummary = computed(() => {
+  const info = clusterThresholdInfo.value;
+  if (!info) return '';
+  const requested = Number(info.requested_threshold ?? 0);
+  const effective = Number(info.effective_threshold ?? requested);
+  if (!info.auto_calibrated) {
+    return t('settings.face_recognition.threshold_effective', { value: effective.toFixed(2) });
+  }
+  return t('settings.face_recognition.threshold_calibrated', {
+    requested: requested.toFixed(2),
+    effective: effective.toFixed(2),
+  });
+});
+
+async function refreshClusterThreshold() {
+  clusterThresholdInfo.value = await getFaceClusterThreshold();
+}
+
 // Optional CUDA accelerator pack: bundled with nothing; downloaded on demand
 // from NVIDIA's official redistribution endpoints and verified by SHA-256.
 const cudaPackInstalled = ref<any>(null);
@@ -2011,6 +2120,22 @@ onMounted(async () => {
   await syncImageSearchModelStatus();
   faceAccelInfo.value = await getFaceAccelInfo();
   await refreshCudaPack();
+  await refreshClusterThreshold();
+  // The app config is the single source of truth for the backend; the
+  // page mirrors it. The old "gpu" value became "cuda" when the store was
+  // loaded, so the select always has a matching entry here.
+  await refreshComputeBackend();
+  const status = computeBackendStatus.value;
+  // Only a status that was actually read may mirror its preference: a failed
+  // read must not push a backend choice into the app config.
+  if (status?.preference) {
+    config.settings.face.acceleration = status.preference;
+  }
+  // The startup probe runs in the background: without polling the page would
+  // keep claiming that nothing was probed yet.
+  if (!computeBackendStatus.value?.decided) {
+    void waitForDecision();
+  }
   unlistenCudaPack = await listenGpuPackProgress((event: any) => {
     const payload = event?.payload || {};
     const done = Number(payload.done || 0);
@@ -2236,6 +2361,16 @@ watch(() => config.settings.face.enabled, (newValue) => {
 });
 watch(() => config.settings.face.clusterThresholdIndex, (newValue) => {
   emit('settings-faceClusterThresholdIndex-changed', newValue);
+});
+watch(() => config.settings.face.acceleration, (newValue) => {
+  // The backend preference also lives in the app config, so the background
+  // probe and the clustering backend follow the same choice.
+  if (typeof newValue !== 'string' || !newValue) return;
+  // Mirroring the backend state into the select is not a user choice: the
+  // backend already stores that value, and writing it back would drop the
+  // cached decision for nothing.
+  if (computeBackendStatus.value?.preference === newValue) return;
+  void storeComputeBackend(newValue);
 });
 
 // Handle keyboard shortcuts

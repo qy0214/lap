@@ -5,10 +5,13 @@
  * date:    2024-08-08
  */
 use crate::t_config::{self, AppConfig, Library, LibraryInfo, LibraryState};
+use crate::t_cluster;
+use crate::t_ep;
 use crate::t_face;
 use crate::t_gpu_pack;
 use crate::t_image;
 use crate::t_montage;
+use crate::t_ort;
 use crate::metadata::apple_sidecar::{
     apple_aae_sidecar_paths, build_apple_sidecar_rename_plan, delete_apple_aae_sidecars,
     collect_original_rename_db_names, collect_replaced_file_ids_for_targets,
@@ -6511,9 +6514,9 @@ pub fn index_faces(
     status_state: State<t_face::FaceIndexingStatus>,
     progress_state: State<t_face::FaceIndexProgressState>,
     cluster_epsilon: Option<f32>,
-    acceleration: Option<String>,
     cluster_mode: Option<String>,
     model_profile: Option<String>,
+    auto_calibrate: Option<bool>,
 ) -> Result<(), String> {
     t_face::run_face_indexing(
         app_handle,
@@ -6522,9 +6525,9 @@ pub fn index_faces(
         (*status_state).clone(),
         (*progress_state).clone(),
         cluster_epsilon,
-        acceleration,
         cluster_mode,
         model_profile,
+        auto_calibrate,
     )
 }
 
@@ -6532,6 +6535,96 @@ pub fn index_faces(
 #[tauri::command]
 pub fn get_face_accel_info() -> Option<t_face::FaceAccelInfo> {
     t_face::get_face_accel_info()
+}
+
+/// The compute backend state, shown in the settings page: what the user asked
+/// for and what actually runs.
+#[derive(Clone, serde::Serialize)]
+pub struct ComputeBackendStatus {
+    /// The user preference: auto / cpu / cuda / directml.
+    pub preference: String,
+    /// The provider that actually runs: cpu / cuda / directml.
+    pub effective: String,
+    /// The device of the effective provider, when it has one.
+    pub device: Option<i32>,
+    /// Unix millis of the cached decision.
+    pub decided_at: Option<u64>,
+    /// The probes behind the decision.
+    pub probes: Vec<t_ep::EpProbe>,
+    /// The accelerator pack is installed.
+    pub pack_installed: bool,
+    /// The accelerator pack's runtime is the one loaded right now.
+    pub pack_active: bool,
+    /// A decision is cached and still matches the preference.
+    pub decided: bool,
+}
+
+fn compute_backend_status() -> ComputeBackendStatus {
+    let decision = t_ep::cached_decision();
+    let effective = decision
+        .as_ref()
+        .map_or("cpu", |decision| decision.effective.as_str())
+        .to_string();
+    let device = decision.as_ref().and_then(|decision| decision.device);
+    let decided_at = decision.as_ref().map(|decision| decision.decided_at);
+    let probes = decision
+        .as_ref()
+        .map(|decision| decision.probes.clone())
+        .unwrap_or_default();
+    ComputeBackendStatus {
+        preference: t_ep::preference(),
+        effective,
+        device,
+        decided_at,
+        probes,
+        pack_installed: t_gpu_pack::status().is_some(),
+        pack_active: matches!(t_ort::ensure(), Ok(library) if library.from_pack),
+        decided: decision.is_some(),
+    }
+}
+
+/// The compute backend status: the preference, the effective provider and
+/// the probes behind the decision.
+#[tauri::command]
+pub fn get_compute_backend_status() -> ComputeBackendStatus {
+    compute_backend_status()
+}
+
+/// Store the compute backend preference. The cached decision is dropped, so
+/// the next probe answers the new question; the probe runs in the background
+/// and the page polls the status until a decision exists.
+#[tauri::command]
+pub async fn set_compute_backend(preference: String) -> Result<ComputeBackendStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        t_ep::set_preference(&preference)?;
+        Ok::<ComputeBackendStatus, String>(compute_backend_status())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    tauri::async_runtime::spawn_blocking(|| {
+        t_ep::ensure_decision(false);
+    });
+    Ok(status)
+}
+
+/// Probe the machine again and cache the decision.
+///
+/// The probe takes minutes (every provider is tried in a child process), so it
+/// runs in the background: the command drops the stale decision and returns
+/// the current status, and the page polls until a decision exists.
+#[tauri::command]
+pub async fn reprobe_compute_backend() -> Result<ComputeBackendStatus, String> {
+    t_ep::clear_cached_decision();
+    tauri::async_runtime::spawn_blocking(|| {
+        t_ep::ensure_decision(true);
+    });
+    Ok(compute_backend_status())
+}
+
+/// The threshold the last clustering run really used.
+#[tauri::command]
+pub fn get_face_cluster_threshold() -> Option<t_cluster::ClusterOutcome> {
+    t_cluster::last_cluster_outcome()
 }
 
 /// get face indexing stats

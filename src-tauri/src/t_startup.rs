@@ -125,6 +125,23 @@ pub fn finish_startup(app: AppHandle, model: i64) {
             eprintln!("Failed to start AI Engine: {error}");
             report_ai_dependency_error();
         }
+        // Probe the machine for the fastest execution provider. The decision
+        // is cached, so the clustering backend can follow it and the settings
+        // page can show what actually runs. It runs in its own background
+        // task: the probe spawns child processes and must not hold up the
+        // library refresh below.
+        tauri::async_runtime::spawn_blocking(|| {
+            let decision = crate::t_ep::ensure_decision(false);
+            crate::t_log::info(
+                "ep",
+                &format!(
+                    "compute backend: requested {} -> effective {} (device {:?})",
+                    decision.requested,
+                    decision.effective.as_str(),
+                    decision.device
+                ),
+            );
+        });
         if let Some(library_id) = library_id {
             let _ = crate::t_cmds::with_current_library(&library_id, || {
                 if t_sqlite::is_database_corrupted() {

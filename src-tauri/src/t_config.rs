@@ -407,6 +407,15 @@ pub struct AppConfig {
     pub thumbnail_cache_dir: Option<String>,
     pub current_library_id: String,
     pub libraries: Vec<Library>,
+    /// Compute backend preference for the face pipeline: "auto", "cpu",
+    /// "cuda" or "directml". "auto" probes the machine and caches the
+    /// decision.
+    #[serde(default = "default_compute_backend")]
+    pub compute_backend: String,
+}
+
+fn default_compute_backend() -> String {
+    "auto".to_string()
 }
 
 fn default_last_selected_item_index() -> i64 {
@@ -423,6 +432,7 @@ impl Default for AppConfig {
             db_storage_dir: None,
             thumbnail_cache_dir: None,
             current_library_id: "default".to_string(),
+            compute_backend: default_compute_backend(),
             libraries: vec![Library {
                 id: "default".to_string(),
                 name: "Default Library".to_string(),
@@ -605,6 +615,38 @@ pub(crate) fn set_thumbnail_cache_dir(directory: Option<String>) -> Result<(), S
     })
 }
 
+/// Normalize a compute backend preference to one of the four known values.
+/// Anything unknown means "auto", which probes the machine.
+pub fn normalize_compute_backend(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "cpu" | "off" | "disabled" => "cpu",
+        "cuda" | "nvidia" => "cuda",
+        "directml" | "dml" => "directml",
+        // The old "gpu" value meant "any working GPU"; CUDA is the strongest
+        // provider and DirectML stays the fallback.
+        "gpu" | "force_gpu" => "cuda",
+        _ => "auto",
+    }
+    .to_string()
+}
+
+/// The stored compute backend preference. "auto" when nothing was stored.
+pub fn get_compute_backend() -> String {
+    load_app_config()
+        .map(|config| normalize_compute_backend(&config.compute_backend))
+        .unwrap_or_else(|_| default_compute_backend())
+}
+
+/// Store the compute backend preference and return the normalized value.
+pub fn set_compute_backend(value: &str) -> Result<String, String> {
+    let normalized = normalize_compute_backend(value);
+    update_app_config(|config| {
+        config.compute_backend = normalized.clone();
+        Ok(())
+    })?;
+    Ok(normalized)
+}
+
 fn save_app_config_locked(config: &AppConfig) -> Result<(), String> {
     let config_path = get_config_file_path()?;
     let content = serde_json::to_string_pretty(config)
@@ -766,6 +808,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
         thumbnail_cache_dir: None,
         current_library_id,
         libraries,
+        compute_backend: default_compute_backend(),
     })
 }
 

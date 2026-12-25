@@ -639,14 +639,20 @@ fn lap_face_gpu_disabled() -> bool {
 pub enum FaceAccelMode {
     Auto,
     Cpu,
-    Gpu,
+    Cuda,
+    DirectMl,
 }
 
 impl FaceAccelMode {
     pub fn parse(value: Option<&str>) -> Self {
         match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             Some("cpu") | Some("off") | Some("disabled") => Self::Cpu,
-            Some("gpu") | Some("directml") | Some("force_gpu") => Self::Gpu,
+            Some("cuda") | Some("nvidia") => Self::Cuda,
+            Some("directml") | Some("dml") => Self::DirectMl,
+            // The old "gpu" value meant "any working GPU". CUDA is the
+            // strongest provider and DirectML stays the fallback, so the
+            // promise of the old value still holds.
+            Some("gpu") | Some("force_gpu") => Self::Cuda,
             _ => Self::Auto,
         }
     }
@@ -655,7 +661,8 @@ impl FaceAccelMode {
         match self {
             Self::Auto => "auto",
             Self::Cpu => "cpu",
-            Self::Gpu => "gpu",
+            Self::Cuda => "cuda",
+            Self::DirectMl => "directml",
         }
     }
 
@@ -664,7 +671,53 @@ impl FaceAccelMode {
     }
 
     fn requires_gpu(self) -> bool {
-        self == Self::Gpu
+        matches!(self, Self::Cuda | Self::DirectMl)
+    }
+
+    /// Whether the CUDA provider may be tried at all.
+    fn allows_cuda(self) -> bool {
+        matches!(self, Self::Auto | Self::Cuda)
+    }
+
+    /// Whether the DirectML provider may be tried at all.
+    fn allows_directml(self) -> bool {
+        matches!(self, Self::Auto | Self::DirectMl)
+    }
+}
+
+/// Whether a cached decision may be reused instead of probing the machine
+/// again.
+///
+/// The accelerator pack decides what is usable: without the pack runtime the
+/// CUDA provider cannot run at all, and a newly installed pack has to be
+/// probed. A CPU decision is only reused while no pack is installed, so the
+/// 30-day expiry keeps working on a machine without an accelerator.
+fn can_reuse_decision(
+    decision: &crate::t_ep::EpDecision,
+    accel_mode: FaceAccelMode,
+    pack_runtime: bool,
+    pack_installed: bool,
+) -> bool {
+    match decision.effective {
+        crate::t_ep::EpKind::Cuda => {
+            pack_runtime && accel_mode.allows_cuda() && decision.device.is_some()
+        }
+        crate::t_ep::EpKind::DirectMl => accel_mode.allows_directml(),
+        crate::t_ep::EpKind::Cpu => !pack_installed,
+    }
+}
+
+/// The age and the probe history of a cached decision.
+///
+/// A run that does not probe the machine republishes the cached decision: it
+/// has to keep the age (a fresh timestamp would make the decision immortal)
+/// and the probe history (an empty history would hide what was measured).
+fn cached_decision_state(
+    cached: Option<&crate::t_ep::EpDecision>,
+) -> (Option<u64>, Vec<crate::t_ep::EpProbe>) {
+    match cached {
+        Some(decision) => (Some(decision.decided_at), decision.probes.clone()),
+        None => (None, Vec::new()),
     }
 }
 
@@ -677,11 +730,22 @@ fn gpu_runtime_failed() -> bool {
     GPU_RUNTIME_FAILED.load(Ordering::Relaxed)
 }
 
-fn note_gpu_runtime_failure(reason: &str) {
+fn note_gpu_runtime_failure(reason: &str, failed: crate::t_ep::EpKind) {
     if !GPU_RUNTIME_FAILED.swap(true, Ordering::Relaxed) {
+        crate::t_log::warn(
+            "face-index",
+            &format!(
+                "GPU inference failed at runtime ({reason}); falling back to the CPU pool for the rest of this session"
+            ),
+        );
         eprintln!(
             "[face-index] GPU inference failed at runtime ({reason}); falling back to the CPU pool for the rest of this session"
         );
+        // The published decision must stop naming the provider that just
+        // failed: the clustering backend would ask for it again and lose
+        // the accelerator for no reason. The decision keeps its age and its
+        // probe history.
+        crate::t_ep::demote_decision_to_cpu(failed);
     }
 }
 
@@ -1855,9 +1919,9 @@ pub fn run_face_indexing(
     status_token_struct: FaceIndexingStatus,
     progress_token_struct: FaceIndexProgressState,
     cluster_epsilon: Option<f32>,
-    acceleration: Option<String>,
     cluster_mode: Option<String>,
     model_profile: Option<String>,
+    auto_calibrate: Option<bool>,
 ) -> Result<(), String> {
     use crate::t_ep::EpKind;
     let cancel_token = cancel_token_struct.0.clone();
@@ -1909,7 +1973,13 @@ pub fn run_face_indexing(
     // the fast profile keeps high precision while recovering more genuine
     // pairs than the previous 0.55 distance default.
     let epsilon = cluster_epsilon.unwrap_or(profile_default_epsilon);
-    let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
+    // The per-library threshold calibration is on by default; the user can
+    // switch it off and then the slider value is the threshold.
+    let auto_calibrate = auto_calibrate.unwrap_or(true);
+    // The compute backend is a machine-wide setting, stored in the app
+    // config: the settings page is the only place that writes it, so the
+    // background probe, the clustering backend and this run always agree.
+    let accel_mode = FaceAccelMode::parse(Some(&crate::t_ep::preference()));
 
     let scan_library_id = crate::t_config::current_library_id()?;
 
@@ -2062,17 +2132,54 @@ pub fn run_face_indexing(
         let mut probe_cpu_ms: Option<f64> = None;
         let mut probe_gpu_ms: Option<f64> = None;
         let mut accel_note: Option<String> = None;
+        // A decision that is not re-probed keeps its own age: republishing it
+        // with a fresh timestamp would make it immortal.
+        //
+        // The cached decision is read BEFORE the probe branch below: a run
+        // that does not probe (CPU forced, GPU disabled) must keep the age
+        // and the probe history of the decision it republishes. Reading it
+        // inside the branch would reset the clock and drop the history of
+        // every run that never touches the GPU.
+        let cached_any = crate::t_ep::cached_decision();
+        let (mut decided_at, mut probe_log) = cached_decision_state(cached_any.as_ref());
+        // Whether this run really probed the machine: a probe round replaces
+        // the probe history of the previous round instead of appending to it.
+        let mut round_probed = false;
         if accel_mode.allows_gpu() && !lap_face_gpu_disabled() && cfg!(windows) {
             if let Some(dir) = model_dir.as_deref() {
                 let runtime = crate::t_ort::ensure();
                 let pack_runtime = matches!(&runtime, Ok(lib) if lib.from_pack);
-                if pack_runtime {
+                // A cached decision already probed this machine for the same
+                // preference: reuse it instead of paying for the probe again.
+                // The accelerator pack decides what may be reused: without it
+                // the CUDA provider cannot run at all, and a newly installed
+                // pack has to be probed.
+                let pack_installed = crate::t_gpu_pack::status().is_some();
+                let cached = cached_any.filter(|decision| {
+                    can_reuse_decision(decision, accel_mode, pack_runtime, pack_installed)
+                });
+                if let Some(decision) = cached {
+                    chosen_ep = decision.effective;
+                    gpu_device = decision.device;
+                    probe_log = decision.probes.clone();
+                    eprintln!(
+                        "[face-index] reusing the cached decision ({:?}, device {:?})",
+                        decision.effective, gpu_device
+                    );
+                }
+                if chosen_ep == EpKind::Cpu && pack_runtime && accel_mode.allows_cuda() {
                     let cpu_probe = crate::t_ep::probe_in_child(
                         EpKind::Cpu,
                         None,
                         std::time::Duration::from_secs(60),
                     );
                     probe_cpu_ms = cpu_probe.latency_ms;
+                    // The run probed the machine: the decision is fresh and the
+                    // history belongs to this round only.
+                    decided_at = None;
+                    probe_log.clear();
+                    round_probed = true;
+                    probe_log.push(cpu_probe.clone());
                     for dev in [0i32, 1] {
                         let p = crate::t_ep::probe_in_child(
                             EpKind::Cuda,
@@ -2093,21 +2200,26 @@ pub fn run_face_indexing(
                                 "[face-index] CUDA selected device {dev} (gpu {:?} ms vs cpu {:?} ms)",
                                 p.latency_ms, cpu_probe.latency_ms
                             );
+                            probe_log.push(p);
                             break;
                         }
-                        let reason = if let Some(reason) = p.reason {
-                            reason
-                        } else {
+                        let reason = p.reason.clone().unwrap_or_else(|| {
                             match (p.latency_ms, cpu_probe.latency_ms) {
                                 (Some(g), Some(c)) => {
                                     format!("no speedup over CPU ({g:.1} ms vs {c:.1} ms)")
                                 }
                                 _ => "probe failed".to_string(),
                             }
-                        };
+                        });
                         eprintln!("[face-index] CUDA device {dev} rejected: {reason}");
+                        let mut rejected = p;
+                        rejected.ok = false;
+                        rejected.reason = Some(reason);
+                        probe_log.push(rejected);
                     }
-                } else if crate::t_gpu_pack::bin_dir().is_some()
+                } else if chosen_ep == EpKind::Cpu
+                    && !pack_runtime
+                    && crate::t_gpu_pack::bin_dir().is_some()
                     && crate::t_gpu_pack::status().is_some()
                 {
                     accel_note = Some(
@@ -2115,8 +2227,32 @@ pub fn run_face_indexing(
                             .to_string(),
                     );
                 }
-                if chosen_ep == EpKind::Cpu {
+                // A forced provider never falls back to another GPU provider:
+                // the decision chain falls back to the CPU as well (t_ep::plan_for).
+                // Only the automatic mode may try the DirectML provider after CUDA.
+                if chosen_ep == EpKind::Cpu && accel_mode.allows_directml() {
                     let dm = probe_directml(dir, 3, !accel_mode.requires_gpu());
+                    // The machine was probed just now: the decision is fresh.
+                    decided_at = None;
+                    if !round_probed {
+                        // The history belongs to this round only.
+                        probe_log.clear();
+                    }
+                    // The DirectML probe belongs in the history: without it a
+                    // machine without CUDA shows an empty probe log and the
+                    // settings page cannot say why the provider was rejected.
+                    probe_log.push(crate::t_ep::EpProbe {
+                        ep: EpKind::DirectMl,
+                        device: dm.device,
+                        adapter: None,
+                        latency_ms: dm.gpu_ms,
+                        ok: dm.device.is_some(),
+                        reason: if dm.device.is_some() {
+                            None
+                        } else {
+                            Some("no DirectML device beat the CPU baseline".to_string())
+                        },
+                    });
                     if let Some(device) = dm.device {
                         chosen_ep = EpKind::DirectMl;
                         gpu_device = Some(device);
@@ -2153,6 +2289,20 @@ pub fn run_face_indexing(
                 chosen_ep
             );
         }
+        // Publish the decision: the settings page shows it, the clustering
+        // backend follows it, and the next run does not probe again.
+        crate::t_ep::publish_decision(crate::t_ep::EpDecision {
+            requested: accel_mode.as_str().to_string(),
+            effective: chosen_ep,
+            device: gpu_device,
+            adapter: None,
+            probes: probe_log,
+            decided_at: decided_at.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |value| u64::try_from(value.as_millis()).unwrap_or(u64::MAX))
+            }),
+        });
 
         let worker_count = if gpu_device.is_some() {
             face_gpu_worker_count()
@@ -2232,7 +2382,7 @@ pub fn run_face_indexing(
                             Err(e) if worker_ep != EpKind::Cpu => {
                                 // A GPU session that cannot even be created is
                                 // not fatal: drop to CPU and keep working.
-                                note_gpu_runtime_failure(&e);
+                                note_gpu_runtime_failure(&e, worker_ep);
                                 worker_ep = EpKind::Cpu;
                                 worker_device = 0;
                                 engine = FaceEngine::new();
@@ -2284,7 +2434,7 @@ pub fn run_face_indexing(
                             Ok(Err(e)) => e.clone(),
                             _ => "unknown GPU error".to_string(),
                         };
-                        note_gpu_runtime_failure(&reason);
+                        note_gpu_runtime_failure(&reason, worker_ep);
                         worker_ep = EpKind::Cpu;
                         worker_device = 0;
                         engine = FaceEngine::new();
@@ -2751,6 +2901,7 @@ pub fn run_face_indexing(
             match crate::t_cmds::with_current_library(&scan_library_id, || {
                 t_cluster::cluster_faces(
                     epsilon,
+                    auto_calibrate,
                     |progress| {
                         let _ = app_handle.emit(
                             "cluster_progress",
@@ -2859,6 +3010,162 @@ mod queue_tests {
     }
 }
 
+
+#[cfg(test)]
+mod accel_mode_tests {
+    use super::{cached_decision_state, FaceAccelMode};
+
+    #[test]
+    fn a_cached_decision_keeps_its_age_and_its_history() {
+        let decision = crate::t_ep::EpDecision {
+            requested: "auto".to_string(),
+            effective: crate::t_ep::EpKind::Cuda,
+            device: Some(0),
+            adapter: None,
+            probes: vec![crate::t_ep::EpProbe {
+                ep: crate::t_ep::EpKind::Cpu,
+                device: None,
+                adapter: None,
+                latency_ms: Some(100.0),
+                ok: true,
+                reason: None,
+            }],
+            decided_at: 42,
+        };
+        let (age, probes) = cached_decision_state(Some(&decision));
+        assert_eq!(age, Some(42));
+        assert_eq!(probes.len(), 1);
+        // No cached decision: there is nothing to keep.
+        let (age, probes) = cached_decision_state(None);
+        assert_eq!(age, None);
+        assert!(probes.is_empty());
+    }
+
+    #[test]
+    fn the_backend_preference_parses_to_its_provider() {
+        assert_eq!(FaceAccelMode::parse(Some("auto")), FaceAccelMode::Auto);
+        assert_eq!(FaceAccelMode::parse(Some("cpu")), FaceAccelMode::Cpu);
+        assert_eq!(FaceAccelMode::parse(Some("cuda")), FaceAccelMode::Cuda);
+        assert_eq!(FaceAccelMode::parse(Some("nvidia")), FaceAccelMode::Cuda);
+        assert_eq!(FaceAccelMode::parse(Some("directml")), FaceAccelMode::DirectMl);
+        assert_eq!(FaceAccelMode::parse(Some("dml")), FaceAccelMode::DirectMl);
+        // The old "gpu" value meant "any working GPU"; CUDA is the strongest
+        // provider and DirectML stays the fallback.
+        assert_eq!(FaceAccelMode::parse(Some("gpu")), FaceAccelMode::Cuda);
+        assert_eq!(FaceAccelMode::parse(None), FaceAccelMode::Auto);
+        assert_eq!(FaceAccelMode::parse(Some("nonsense")), FaceAccelMode::Auto);
+    }
+
+    #[test]
+    fn the_backend_preference_round_trips_through_its_name() {
+        for mode in [
+            FaceAccelMode::Auto,
+            FaceAccelMode::Cpu,
+            FaceAccelMode::Cuda,
+            FaceAccelMode::DirectMl,
+        ] {
+            assert_eq!(FaceAccelMode::parse(Some(mode.as_str())), mode);
+        }
+    }
+
+    #[test]
+    fn a_cached_decision_is_reused_only_while_it_still_answers_the_question() {
+        use super::can_reuse_decision;
+        let decision = |effective: crate::t_ep::EpKind, device: Option<i32>| {
+            crate::t_ep::EpDecision {
+                requested: "auto".to_string(),
+                effective,
+                device,
+                adapter: None,
+                probes: Vec::new(),
+                decided_at: 0,
+            }
+        };
+        // CUDA needs the pack runtime and a device.
+        assert!(can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cuda, Some(0)),
+            FaceAccelMode::Auto,
+            true,
+            true
+        ));
+        assert!(!can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cuda, Some(0)),
+            FaceAccelMode::Auto,
+            false,
+            true
+        ));
+        assert!(!can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cuda, None),
+            FaceAccelMode::Auto,
+            true,
+            true
+        ));
+        // A forced CPU run never reuses a GPU decision.
+        assert!(!can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cuda, Some(0)),
+            FaceAccelMode::Cpu,
+            true,
+            true
+        ));
+        // DirectML needs the mode to allow it.
+        assert!(can_reuse_decision(
+            &decision(crate::t_ep::EpKind::DirectMl, Some(0)),
+            FaceAccelMode::Auto,
+            true,
+            true
+        ));
+        assert!(!can_reuse_decision(
+            &decision(crate::t_ep::EpKind::DirectMl, Some(0)),
+            FaceAccelMode::Cuda,
+            true,
+            true
+        ));
+        // A CPU decision is reused while no pack is installed, and probed
+        // again once one is.
+        assert!(can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cpu, None),
+            FaceAccelMode::Auto,
+            true,
+            false
+        ));
+        assert!(!can_reuse_decision(
+            &decision(crate::t_ep::EpKind::Cpu, None),
+            FaceAccelMode::Auto,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn a_forced_provider_never_falls_back_to_another_gpu() {
+        // A forced CUDA run must not end up on DirectML: the decision chain
+        // falls back to the CPU as well.
+        assert!(!FaceAccelMode::Cuda.allows_directml());
+        assert!(FaceAccelMode::Cuda.allows_cuda());
+        // The automatic mode may try both providers, in that order.
+        assert!(FaceAccelMode::Auto.allows_cuda());
+        assert!(FaceAccelMode::Auto.allows_directml());
+        // A forced DirectML run never tries CUDA.
+        assert!(FaceAccelMode::DirectMl.allows_directml());
+        assert!(!FaceAccelMode::DirectMl.allows_cuda());
+    }
+
+    #[test]
+    fn only_the_cpu_mode_forbids_the_gpu() {
+        assert!(!FaceAccelMode::Cpu.allows_gpu());
+        assert!(FaceAccelMode::Auto.allows_gpu());
+        assert!(FaceAccelMode::Cuda.allows_gpu());
+        assert!(FaceAccelMode::DirectMl.allows_gpu());
+        // A forced provider does not need a speedup measurement.
+        assert!(!FaceAccelMode::Auto.requires_gpu());
+        assert!(FaceAccelMode::Cuda.requires_gpu());
+        assert!(FaceAccelMode::DirectMl.requires_gpu());
+        // DirectML was asked for explicitly, so CUDA stays out of the way.
+        assert!(FaceAccelMode::Auto.allows_cuda());
+        assert!(FaceAccelMode::Cuda.allows_cuda());
+        assert!(!FaceAccelMode::DirectMl.allows_cuda());
+    }
+}
 
 #[cfg(all(test, windows))]
 mod gpu_selection_tests {

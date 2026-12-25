@@ -248,8 +248,10 @@ export const useConfigStore = defineStore('configStore', {
         enabled: false, // enable face recognition in image search
         // Cluster threshold index: 0=Very High, 1=High, 2=Medium, 3=Low
         clusterThresholdIndex: 2, // Default: Medium
-        // Face indexing acceleration: auto (probe decides) / cpu / gpu
+        // Face indexing acceleration: auto (probe decides) / cpu / cuda / directml
         acceleration: 'auto',
+        // Per-library automatic threshold calibration
+        autoCalibrate: true,
       },
       importXmpSidecars: true,
       defaultCreator: '',
@@ -477,23 +479,30 @@ export const useConfigStore = defineStore('configStore', {
     // face recognition settings
     setFaceEnabled(enabled) {
       if (!this.settings.face) {
-        this.settings.face = { enabled, clusterThresholdIndex: 2, acceleration: 'auto' };
+        this.settings.face = { enabled, clusterThresholdIndex: 2, acceleration: 'auto', autoCalibrate: true };
       } else {
         this.settings.face.enabled = enabled;
       }
     },
     setFaceClusterThresholdIndex(index) {
       if (!this.settings.face) {
-        this.settings.face = { enabled: true, clusterThresholdIndex: index, acceleration: 'auto' };
+        this.settings.face = { enabled: true, clusterThresholdIndex: index, acceleration: 'auto', autoCalibrate: true };
       } else {
         this.settings.face.clusterThresholdIndex = index;
       }
     },
     setFaceAcceleration(acceleration) {
       if (!this.settings.face) {
-        this.settings.face = { enabled: true, clusterThresholdIndex: 2, acceleration };
+        this.settings.face = { enabled: true, clusterThresholdIndex: 2, acceleration, autoCalibrate: true };
       } else {
         this.settings.face.acceleration = acceleration;
+      }
+    },
+    setFaceAutoCalibrate(autoCalibrate) {
+      if (!this.settings.face) {
+        this.settings.face = { enabled: true, clusterThresholdIndex: 2, acceleration: 'auto', autoCalibrate };
+      } else {
+        this.settings.face.autoCalibrate = autoCalibrate;
       }
     },
 
@@ -529,6 +538,16 @@ export const useConfigStore = defineStore('configStore', {
           }
           delete settings.lightTheme;
           delete settings.darkTheme;
+          // The face acceleration used to be "gpu" ("any working GPU"). The
+          // backend now names the providers, and "cuda" is the strongest
+          // one, so the old value is migrated while the store is loaded.
+          // The migration happens here, before the settings page watches the
+          // value: it must not look like a user choice.
+          if (settings.face && typeof settings.face.acceleration === 'string') {
+            if (settings.face.acceleration === 'gpu' || settings.face.acceleration === 'force_gpu') {
+              settings.face.acceleration = 'cuda';
+            }
+          }
         }
         const info = state?.infoPanel;
         if (info) {

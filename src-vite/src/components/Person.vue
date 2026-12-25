@@ -849,7 +849,7 @@ async function clickIndexFaces(modelProfile?: string) {
     // Use getter for thresholds to ensure we get the latest values, even if state is old
     const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
     const clusterEpsilon = useProfileDefaults ? null : (thresholds[thresholdIndex] ?? 0.60);
-    await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto', undefined, modelProfile);
+    await indexFaces(clusterEpsilon, undefined, modelProfile, face?.autoCalibrate !== false);
     await loadPersons();
     await checkFaceStats();
   } catch (e) {

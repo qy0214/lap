@@ -118,6 +118,60 @@ fn the_accelerator_is_only_used_when_it_pays_off() {
     assert!(!super::gpu_pays_off(100_000, 0));
 }
 
+/// Store a decision in the (temporary) test profile.
+fn store_test_decision(effective: crate::t_ep::EpKind) {
+    store_test_decision_for("auto", effective);
+}
+
+/// Store a decision that answers a specific preference.
+fn store_test_decision_for(requested: &str, effective: crate::t_ep::EpKind) {
+    let decided_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| u64::try_from(value.as_millis()).unwrap_or(u64::MAX));
+    crate::t_ep::store_decision(&crate::t_ep::EpDecision {
+        requested: requested.to_string(),
+        effective,
+        device: Some(0),
+        adapter: None,
+        probes: Vec::new(),
+        decided_at,
+    });
+}
+
+/// The production path follows the cached decision, and the user's
+/// preference can veto it.
+#[test]
+fn the_clustering_backend_follows_the_cached_decision() {
+    let _ = crate::t_ep::set_preference("auto");
+    store_test_decision(crate::t_ep::EpKind::Cuda);
+    assert_eq!(
+        super::cached_provider(),
+        Some(crate::t_ep::EpKind::Cuda)
+    );
+    // A forced CPU preference vetoes a cached GPU decision. The decision
+    // file still holds it: the veto has to come from the preference, not
+    // from the missing file.
+    let _ = crate::t_ep::set_preference("cpu");
+    store_test_decision_for("cpu", crate::t_ep::EpKind::Cuda);
+    assert_eq!(super::cached_provider(), None);
+    // Leave the test profile as it was found.
+    crate::t_ep::clear_cached_decision();
+    let _ = crate::t_ep::set_preference("auto");
+}
+
+/// The cached decision really reaches the GPU engine. Needs the accelerator
+/// pack, so it is an opt-in test.
+#[test]
+#[ignore = "needs the CUDA accelerator pack"]
+fn the_clustering_backend_uses_the_gpu_when_the_decision_says_so() {
+    let _ = crate::t_ep::set_preference("auto");
+    store_test_decision(crate::t_ep::EpKind::Cuda);
+    let engine = super::build_engine(super::cached_provider(), 512);
+    assert_eq!(engine.kind(), SimKind::Cuda);
+    crate::t_ep::clear_cached_decision();
+    let _ = crate::t_ep::set_preference("auto");
+}
+
 /// The GPU backend must agree with the CPU backend. Needs the CUDA
 /// accelerator pack, so it is an opt-in test.
 #[test]

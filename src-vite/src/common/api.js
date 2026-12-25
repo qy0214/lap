@@ -2274,14 +2274,49 @@ export async function listenIndexFinished(callback) {
 }
 
 // index faces for all images in library
-export async function indexFaces(clusterEpsilon, acceleration, clusterMode, modelProfile) {
+export async function indexFaces(clusterEpsilon, clusterMode, modelProfile, autoCalibrate) {
   try {
-    const result = await invoke('index_faces', { clusterEpsilon, acceleration, clusterMode: clusterMode ?? null, modelProfile: modelProfile ?? null });
+    const result = await invoke('index_faces', {
+      clusterEpsilon,
+      clusterMode: clusterMode ?? null,
+      modelProfile: modelProfile ?? null,
+      autoCalibrate: autoCalibrate ?? null,
+    });
     return result;
   } catch (error) {
     console.error('Failed to index faces:', error);
   }
   return null;
+}
+
+// compute backend status: the preference, the provider that runs and the probes
+export async function getComputeBackendStatus() {
+  try {
+    return await invoke('get_compute_backend_status');
+  } catch (error) {
+    console.error('Failed to read the compute backend status:', error);
+    return null;
+  }
+}
+
+// store the compute backend preference (auto / cpu / cuda / directml)
+export async function setComputeBackend(preference) {
+  return await invoke('set_compute_backend', { preference });
+}
+
+// probe the machine again and cache the decision
+export async function reprobeComputeBackend() {
+  return await invoke('reprobe_compute_backend');
+}
+
+// the threshold the last clustering run really used
+export async function getFaceClusterThreshold() {
+  try {
+    return await invoke('get_face_cluster_threshold');
+  } catch (error) {
+    console.error('Failed to read the cluster threshold:', error);
+    return null;
+  }
 }
 
 // effective acceleration path of the last face indexing run

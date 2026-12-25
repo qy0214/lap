@@ -267,6 +267,32 @@ pub async fn run() {
         std::process::exit(code);
     }
 
+    // Compute backend status (preference, effective provider, probes):
+    //   lap ep-status [--force]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(std::string::String::as_str) == Some("ep-status") {
+            attach_bench_console();
+            let mut force = false;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--force" => force = true,
+                    other => {
+                        bench_eprintln(&format!(
+                            "unknown argument {other}\nUsage: lap ep-status [--force]"
+                        ));
+                        std::process::exit(2);
+                    }
+                }
+                index += 1;
+            }
+            let status = t_ep::status_json(force);
+            bench_println(&serde_json::to_string_pretty(&status).unwrap_or_default());
+            std::process::exit(0);
+        }
+    }
+
     // Catalog maintenance: report or drop rows whose file is gone.
     //   lap prune-missing --album 1 [--apply]
     {
@@ -739,6 +765,10 @@ pub async fn run() {
             t_cmds::get_library_info,
             t_cmds::get_device_profile,
             t_cmds::get_face_accel_info,
+            t_cmds::get_compute_backend_status,
+            t_cmds::set_compute_backend,
+            t_cmds::reprobe_compute_backend,
+            t_cmds::get_face_cluster_threshold,
             t_cmds::gpu_pack_status,
             t_cmds::gpu_pack_plan,
             t_cmds::gpu_pack_install,

@@ -165,6 +165,7 @@ pub fn run(options: &BenchOptions) -> Result<serde_json::Value, String> {
                     "gflops": (flops / gpu_ms / 1e6 * 100.0).round() / 100.0,
                     "faces_per_s": (rows as f64 / (gpu_ms / 1000.0) * 100.0).round() / 100.0,
                     "same_group_top1": (same_group_top1(&gpu_result.indices, &dataset.groups, rows, k) * 10000.0).round() / 10000.0,
+                    "same_identity_top1": (same_group_top1(&gpu_result.indices, &dataset.identities, rows, k) * 10000.0).round() / 10000.0,
                 });
             }
             Err(error) => {
@@ -174,6 +175,10 @@ pub fn run(options: &BenchOptions) -> Result<serde_json::Value, String> {
     }
 
     let groups = dataset.groups.iter().collect::<std::collections::BTreeSet<_>>();
+    let identities = dataset
+        .identities
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>();
     let files = dataset
         .file_ids
         .iter()
@@ -193,6 +198,7 @@ pub fn run(options: &BenchOptions) -> Result<serde_json::Value, String> {
             "queried_rows": rows,
             "dim": dim,
             "groups": groups.len(),
+            "identities": identities.len(),
             "files": files,
             "mean_quality": mean(&dataset.quality),
             "mean_detection_confidence": mean(&dataset.confidence),
@@ -204,6 +210,7 @@ pub fn run(options: &BenchOptions) -> Result<serde_json::Value, String> {
             "gflops": (flops / cpu_ms / 1e6 * 100.0).round() / 100.0,
             "faces_per_s": (rows as f64 / (cpu_ms / 1000.0) * 100.0).round() / 100.0,
             "same_group_top1": (same_group_top1(&cpu_result.indices, &dataset.groups, rows, k) * 10000.0).round() / 10000.0,
+            "same_identity_top1": (same_group_top1(&cpu_result.indices, &dataset.identities, rows, k) * 10000.0).round() / 10000.0,
         },
         "gpu": gpu_report,
         "agreement": agreement,
@@ -286,6 +293,7 @@ mod tests {
                 .collect();
             rows.push(DumpFace {
                 group: u32::try_from(index % 5).unwrap_or(0),
+                identity: u32::try_from(index % 5).unwrap_or(0),
                 file_index: u32::try_from(index).unwrap_or(u32::MAX),
                 embedding,
                 quality: 0.8,

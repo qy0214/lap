@@ -1947,7 +1947,18 @@
         "高",
         "中 (推荐)",
         "低 (宽松)"
-      ]
+      ],
+      "auto_calibrate": "按图库自动校准阈值",
+      "accel_cuda": "CUDA（NVIDIA）",
+      "accel_directml": "DirectML（Windows）",
+      "accel_reprobe": "重新探测",
+      "backend_cuda": "当前生效后端：CUDA",
+      "backend_directml": "当前生效后端：DirectML",
+      "backend_cpu": "当前生效后端：CPU",
+      "backend_device": "设备 {device}",
+      "threshold_effective": "当前生效阈值：{value}",
+      "threshold_calibrated": "当前生效阈值：{effective}（由 {requested} 自动校准）",
+      "backend_unknown": "尚未探测"
     },
     "about": {
       "title": "关于",

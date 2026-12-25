@@ -862,13 +862,19 @@ pub fn evaluate_embedding_dataset(
         folder_keys: vec![None; n],
         folder_parents: Vec::new(),
         folder_depths: Vec::new(),
+        // The harness measures the clustering algorithm at the threshold it
+        // is given. The per-library calibration is a separate mechanism with
+        // its own tests, so it stays out of the comparison numbers.
+        auto_calibrate: false,
     };
     let mut rng = StdRng::seed_from_u64(0x1A9F_E8A1);
+    let mut outcome = ClusterOutcome::default();
     // The evaluation harness always runs the exact CPU path: the gate numbers
     // must be reproducible and must not depend on an accelerator being present.
     let clusters = cluster_embeddings_core(
         inputs,
         threshold,
+        &mut outcome,
         &mut rng,
         |_progress| {},
         || false,
@@ -1307,6 +1313,20 @@ pub struct ClusterCoreInputs {
     pub folder_keys: Vec<Option<usize>>,
     pub folder_parents: Vec<Option<usize>>,
     pub folder_depths: Vec<u32>,
+    /// Whether the per-library threshold calibration may move the threshold.
+    /// The user can turn it off; the default is on.
+    pub auto_calibrate: bool,
+}
+
+/// What the clustering pipeline did with the threshold.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct ClusterOutcome {
+    /// The threshold the user asked for.
+    pub requested_threshold: f32,
+    /// The threshold the graph was actually built with.
+    pub effective_threshold: f32,
+    /// The per-library calibration moved the threshold.
+    pub auto_calibrated: bool,
 }
 
 /// Approximate neighbour lists through the HNSW index. This is the
@@ -1405,112 +1425,24 @@ fn hnsw_candidate_lists(
     Ok(candidate_lists)
 }
 
-/// Pure clustering pipeline: quality-filtered HNSW k-NN graph -> Chinese
-/// Whispers -> quality-weighted centroid merge -> MIN_SAMPLES filter.
-/// Returns clusters as face-index lists; the caller owns naming and
-/// persistence. A cancelled run returns an empty list (the caller then
-/// keeps the old database state instead of writing).
-pub fn cluster_embeddings_core<F, C>(
-    inputs: ClusterCoreInputs,
+/// Exact neighbour lists on the CPU: every eligible pair is compared.
+///
+/// Used for small libraries and as the fallback when the accelerator fails
+/// at runtime: a broken GPU must never fail a whole clustering run.
+#[allow(clippy::too_many_arguments)]
+fn exact_cpu_candidate_lists(
+    parsed_embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    folder_keys: &[Option<usize>],
+    folder_parents: &[Option<usize>],
+    folder_depths: &[u32],
+    eligible: &[bool],
     threshold: f32,
-    rng: &mut dyn RngCore,
-    mut progress_fn: F,
-    is_cancelled_fn: C,
-    mut sim: Option<&mut dyn crate::t_cluster_sim::SimEngine>,
-) -> Result<Vec<Vec<usize>>, String>
-where
-    F: FnMut(ClusterProgress),
-    C: Fn() -> bool,
-{
-    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
-    const MERGE_EPSILON_RATIO: f32 = 0.8;
-
-    let ClusterCoreInputs {
-        embeddings: parsed_embeddings,
-        qualities,
-        file_ids,
-        custom_person_ids,
-        folder_keys: face_folder_keys,
-        folder_parents,
-        folder_depths,
-    } = inputs;
-    let n = parsed_embeddings.len();
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    let dim = parsed_embeddings
-        .iter()
-        .filter_map(|embedding| embedding.as_ref())
-        .next()
-        .map_or(0, Vec::len);
-
-    let eligible: Vec<bool> = (0..n)
-        .map(|index| {
-            parsed_embeddings[index].is_some()
-                && qualities[index] >= t_common::MIN_CLUSTER_QUALITY
-        })
-        .collect();
-
-    // 4a. Per-library threshold calibration (P1-2): exact best-neighbor
-    // similarities on a deterministic face sample, then a valley check on
-    // that distribution moves the threshold for THIS library (see
-    // `calibrate_cluster_threshold`). The graph below is then built with the
-    // calibrated threshold.
-    let best_sims = match sim.as_deref_mut() {
-        Some(engine) => {
-            let sampled = calibration_sample_indices(&eligible);
-            engine_best_neighbor_sims(
-                engine,
-                &parsed_embeddings,
-                &file_ids,
-                &custom_person_ids,
-                &eligible,
-                &sampled,
-                dim,
-            )
-        }
-        None => collect_best_neighbor_sims(
-            &parsed_embeddings,
-            &file_ids,
-            &custom_person_ids,
-            &eligible,
-        ),
-    };
-    let threshold = calibrate_cluster_threshold(&best_sims, threshold);
-
-    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
-    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-    // Exact brute-force top-K for small/medium libraries: deterministic
-    // (HNSW's approximate, insertion-order-dependent results made the same
-    // threshold produce different graphs between runs), and higher quality -
-    // the true top-K neighbors instead of an approximation. Production
-    // libraries past this size fall back to the approximate index below.
-    const EXACT_KNN_MAX_FACES: usize = 4096;
-    // With an engine the dense similarity work moves to it: the GPU builds the
-    // exact neighbour graph for libraries of any size it can hold, the CPU
-    // engine keeps the small-library behaviour. Without an engine the
-    // exhaustive CPU path below applies.
-    let engine_limit = sim
-        .as_deref()
-        .map_or(0, |engine| engine.max_exact_faces());
-    let use_engine = n <= engine_limit && n > 0;
-    if use_engine {
-        let engine = sim.ok_or_else(|| "similarity engine missing".to_string())?;
-        candidate_lists = engine_candidate_lists(
-            engine,
-            &parsed_embeddings,
-            &qualities,
-            &file_ids,
-            &custom_person_ids,
-            &face_folder_keys,
-            &folder_parents,
-            &folder_depths,
-            &eligible,
-            threshold,
-            dim,
-            K_NEIGHBORS,
-        )?;
-    } else if n <= EXACT_KNN_MAX_FACES {
+    n: usize,
+    neighbors: usize,
+) -> Vec<Vec<(usize, f32)>> {
         let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
         let eligible_indices: Vec<usize> = (0..n).filter(|&i| eligible[i]).collect();
         let workers = 8usize.min(eligible_indices.len().max(1) / 64 + 1).max(1);
@@ -1523,7 +1455,7 @@ where
         let file_ids_ref = &file_ids;
         let custom_ref = &custom_person_ids;
         let qualities_ref = &qualities;
-        let folder_keys_ref = &face_folder_keys;
+        let folder_keys_ref = &folder_keys;
         let folder_parents_ref = &folder_parents;
         let folder_depths_ref = &folder_depths;
         let eligible_ref = &eligible_indices;
@@ -1578,8 +1510,8 @@ where
                                 folder_parents_ref,
                                 folder_depths_ref,
                             );
-                            insert_top_k(&mut local[i], (j, weight), K_NEIGHBORS);
-                            insert_top_k(&mut local[j], (i, weight), K_NEIGHBORS);
+                            insert_top_k(&mut local[i], (j, weight), neighbors);
+                            insert_top_k(&mut local[j], (i, weight), neighbors);
                         }
                     }
                     local
@@ -1589,28 +1521,220 @@ where
             for local in handles.into_iter().map(|h| h.join().unwrap_or_default()) {
                 for (index, list) in local.into_iter().enumerate() {
                     for edge in list {
-                        insert_top_k(&mut merged[index], edge, K_NEIGHBORS);
+                        insert_top_k(&mut merged[index], edge, neighbors);
                     }
                 }
             }
             merged
         });
-        candidate_lists = lists;
+        lists
+}
+
+/// The CPU neighbour lists: exact for small libraries, approximate (HNSW)
+/// for the big ones.
+#[allow(clippy::too_many_arguments)]
+fn cpu_candidate_lists(
+    parsed_embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    folder_keys: &[Option<usize>],
+    folder_parents: &[Option<usize>],
+    folder_depths: &[u32],
+    eligible: &[bool],
+    threshold: f32,
+    n: usize,
+    neighbors: usize,
+    is_cancelled_fn: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<(usize, f32)>>, String> {
+    const EXACT_KNN_MAX_FACES: usize = 4096;
+    if n <= EXACT_KNN_MAX_FACES {
+        Ok(exact_cpu_candidate_lists(
+            parsed_embeddings,
+            qualities,
+            file_ids,
+            custom_person_ids,
+            folder_keys,
+            folder_parents,
+            folder_depths,
+            eligible,
+            threshold,
+            n,
+            neighbors,
+        ))
     } else {
-    candidate_lists = hnsw_candidate_lists(
-        &parsed_embeddings,
-        &qualities,
-        &file_ids,
-        &custom_person_ids,
-        &face_folder_keys,
-        &folder_parents,
-        &folder_depths,
-        &eligible,
-        threshold,
-        n,
-        &is_cancelled_fn,
-    )?;
-    } // HNSW path for large libraries
+        hnsw_candidate_lists(
+            parsed_embeddings,
+            qualities,
+            file_ids,
+            custom_person_ids,
+            folder_keys,
+            folder_parents,
+            folder_depths,
+            eligible,
+            threshold,
+            n,
+            is_cancelled_fn,
+        )
+    }
+}
+
+/// Pure clustering pipeline: quality-filtered HNSW k-NN graph -> Chinese
+/// Whispers -> quality-weighted centroid merge -> MIN_SAMPLES filter.
+/// Returns clusters as face-index lists; the caller owns naming and
+/// persistence. A cancelled run returns an empty list (the caller then
+/// keeps the old database state instead of writing).
+pub fn cluster_embeddings_core<F, C>(
+    inputs: ClusterCoreInputs,
+    threshold: f32,
+    outcome: &mut ClusterOutcome,
+    rng: &mut dyn RngCore,
+    mut progress_fn: F,
+    is_cancelled_fn: C,
+    mut sim: Option<&mut dyn crate::t_cluster_sim::SimEngine>,
+) -> Result<Vec<Vec<usize>>, String>
+where
+    F: FnMut(ClusterProgress),
+    C: Fn() -> bool,
+{
+    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
+    const MERGE_EPSILON_RATIO: f32 = 0.8;
+
+    outcome.requested_threshold = threshold;
+    let ClusterCoreInputs {
+        embeddings: parsed_embeddings,
+        qualities,
+        file_ids,
+        custom_person_ids,
+        folder_keys: face_folder_keys,
+        folder_parents,
+        folder_depths,
+        auto_calibrate,
+    } = inputs;
+    let n = parsed_embeddings.len();
+    if n == 0 {
+        // Nothing to cluster: the threshold the user asked for is still the
+        // threshold that was in effect.
+        outcome.effective_threshold = threshold;
+        return Ok(Vec::new());
+    }
+    let dim = parsed_embeddings
+        .iter()
+        .filter_map(|embedding| embedding.as_ref())
+        .next()
+        .map_or(0, Vec::len);
+
+    let eligible: Vec<bool> = (0..n)
+        .map(|index| {
+            parsed_embeddings[index].is_some()
+                && qualities[index] >= t_common::MIN_CLUSTER_QUALITY
+        })
+        .collect();
+
+    // 4a. Per-library threshold calibration (P1-2): exact best-neighbor
+    // similarities on a deterministic face sample, then a valley check on
+    // that distribution moves the threshold for THIS library (see
+    // `calibrate_cluster_threshold`). The graph below is then built with the
+    // calibrated threshold.
+    let best_sims = match sim.as_deref_mut() {
+        Some(engine) => {
+            let sampled = calibration_sample_indices(&eligible);
+            engine_best_neighbor_sims(
+                engine,
+                &parsed_embeddings,
+                &file_ids,
+                &custom_person_ids,
+                &eligible,
+                &sampled,
+                dim,
+            )
+        }
+        None => collect_best_neighbor_sims(
+            &parsed_embeddings,
+            &file_ids,
+            &custom_person_ids,
+            &eligible,
+        ),
+    };
+    // The user can turn the per-library calibration off; then the slider
+    // value is the threshold, unchanged.
+    let calibrated = if auto_calibrate {
+        calibrate_cluster_threshold(&best_sims, threshold)
+    } else {
+        threshold
+    };
+    outcome.effective_threshold = calibrated;
+    outcome.auto_calibrated = (calibrated - threshold).abs() > f32::EPSILON;
+    let threshold = calibrated;
+
+    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
+    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    // With an engine the dense similarity work moves to it: the GPU builds the
+    // exact neighbour graph for libraries of any size it can hold, the CPU
+    // engine keeps the small-library behaviour. Without an engine the CPU
+    // path applies.
+    let engine_limit = sim
+        .as_deref()
+        .map_or(0, |engine| engine.max_exact_faces());
+    let use_engine = n <= engine_limit && n > 0;
+    if use_engine {
+        let engine = sim.ok_or_else(|| "similarity engine missing".to_string())?;
+        match engine_candidate_lists(
+            engine,
+            &parsed_embeddings,
+            &qualities,
+            &file_ids,
+            &custom_person_ids,
+            &face_folder_keys,
+            &folder_parents,
+            &folder_depths,
+            &eligible,
+            threshold,
+            dim,
+            K_NEIGHBORS,
+        ) {
+            Ok(lists) => candidate_lists = lists,
+            Err(error) => {
+                // The accelerator failed at runtime. A broken GPU must never
+                // fail a clustering run: the CPU path takes over.
+                crate::t_log::warn(
+                    "cluster",
+                    &format!(
+                        "similarity backend failed ({error}); the CPU path takes over, so the neighbour graph may differ from the accelerated one"
+                    ),
+                );
+                candidate_lists = cpu_candidate_lists(
+                    &parsed_embeddings,
+                    &qualities,
+                    &file_ids,
+                    &custom_person_ids,
+                    &face_folder_keys,
+                    &folder_parents,
+                    &folder_depths,
+                    &eligible,
+                    threshold,
+                    n,
+                    K_NEIGHBORS,
+                    &is_cancelled_fn,
+                )?;
+            }
+        }
+    } else {
+        candidate_lists = cpu_candidate_lists(
+            &parsed_embeddings,
+            &qualities,
+            &file_ids,
+            &custom_person_ids,
+            &face_folder_keys,
+            &folder_parents,
+            &folder_depths,
+            &eligible,
+            threshold,
+            n,
+            K_NEIGHBORS,
+            &is_cancelled_fn,
+        )?;
+    }
 
     progress_fn(ClusterProgress {
         phase: "graph".to_string(),
@@ -1765,8 +1889,29 @@ where
     Ok(valid_clusters)
 }
 
+/// The threshold of the last clustering run, so the settings page can show
+/// which threshold was really used.
+static LAST_CLUSTER_OUTCOME: std::sync::OnceLock<std::sync::Mutex<Option<ClusterOutcome>>> =
+    std::sync::OnceLock::new();
+
+fn record_cluster_outcome(outcome: ClusterOutcome) {
+    let state = LAST_CLUSTER_OUTCOME.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = state.lock() {
+        *guard = Some(outcome);
+    }
+}
+
+/// The outcome of the last clustering run, if there was one.
+pub fn last_cluster_outcome() -> Option<ClusterOutcome> {
+    LAST_CLUSTER_OUTCOME
+        .get()
+        .and_then(|state| state.lock().ok())
+        .and_then(|guard| *guard)
+}
+
 pub fn cluster_faces<F, C>(
     threshold: f32,
+    auto_calibrate: bool,
     mut progress_fn: F,
     is_cancelled_fn: C,
 ) -> Result<usize, String>
@@ -1803,6 +1948,13 @@ where
     let mut slim_faces = Face::get_all_for_clustering()?;
     let n = slim_faces.len();
     if n == 0 {
+        // Nothing to cluster: the threshold the user asked for is still the
+        // threshold that was in effect.
+        record_cluster_outcome(ClusterOutcome {
+            requested_threshold: threshold,
+            effective_threshold: threshold,
+            auto_calibrated: false,
+        });
         return Ok(0);
     }
 
@@ -1888,6 +2040,7 @@ where
     // filter), shared with the P0-1 offline evaluation harness. Naming and
     // persistence continue below. A cancelled run yields an empty cluster
     // list, which leaves the database untouched.
+    let mut outcome = ClusterOutcome::default();
     let valid_clusters = cluster_embeddings_core(
         ClusterCoreInputs {
             embeddings: parsed_embeddings,
@@ -1897,13 +2050,16 @@ where
             folder_keys: face_folder_keys,
             folder_parents,
             folder_depths,
+            auto_calibrate,
         },
         threshold,
+        &mut outcome,
         &mut rand::thread_rng(),
         &mut progress_fn,
         &is_cancelled_fn,
         Some(engine.as_mut()),
     )?;
+    record_cluster_outcome(outcome);
     if is_cancelled_fn() {
         return Ok(0);
     }
@@ -2293,6 +2449,80 @@ mod calibration_tests {
         assert!(calibrated >= 0.45, "got {calibrated}");
         let calibrated_low = calibrate_cluster_threshold(&sims, 0.30);
         assert!(calibrated_low <= 0.40, "got {calibrated_low}");
+    }
+
+    /// A library whose best-neighbour distribution is bimodal: one tight
+    /// group with genuine neighbours and a set of isolated faces whose
+    /// nearest neighbour is an impostor.
+    fn bimodal_inputs(auto_calibrate: bool) -> super::ClusterCoreInputs {
+        let mut embeddings = Vec::new();
+        let mut qualities = Vec::new();
+        let mut file_ids = Vec::new();
+        for index in 0..80usize {
+            let angle = (index % 8) as f32 * 0.005;
+            embeddings.push(Some(vec![angle.cos(), angle.sin()]));
+            qualities.push(0.9);
+            file_ids.push(i64::try_from(index).unwrap_or(0));
+        }
+        // Isolated faces: each one points in its own direction, so the
+        // nearest neighbour of every one of them is an impostor.
+        for index in 0..30usize {
+            let angle = index as f32 * 0.21;
+            embeddings.push(Some(vec![angle.cos(), angle.sin()]));
+            qualities.push(0.9);
+            file_ids.push(i64::try_from(index + 80).unwrap_or(0));
+        }
+        let count = embeddings.len();
+        super::ClusterCoreInputs {
+            embeddings,
+            qualities,
+            file_ids,
+            custom_person_ids: vec![None; count],
+            folder_keys: vec![None; count],
+            folder_parents: Vec::new(),
+            folder_depths: Vec::new(),
+            auto_calibrate,
+        }
+    }
+
+    #[test]
+    fn the_calibration_can_be_switched_off() {
+        use super::{cluster_embeddings_core, ClusterOutcome};
+        let mut outcome = ClusterOutcome::default();
+        let mut rng = super::StdRng::seed_from_u64(0x1A9F_E8A1);
+        cluster_embeddings_core(
+            bimodal_inputs(false),
+            0.60,
+            &mut outcome,
+            &mut rng,
+            |_progress| {},
+            || false,
+            None,
+        )
+        .expect("clustering");
+        // Off: the slider value is the threshold, unchanged.
+        assert!((outcome.effective_threshold - 0.60).abs() < 1e-6);
+        assert!(!outcome.auto_calibrated);
+    }
+
+    #[test]
+    fn the_calibration_stays_inside_its_clamp() {
+        use super::{cluster_embeddings_core, ClusterOutcome};
+        let mut outcome = ClusterOutcome::default();
+        let mut rng = super::StdRng::seed_from_u64(0x1A9F_E8A1);
+        cluster_embeddings_core(
+            bimodal_inputs(true),
+            0.60,
+            &mut outcome,
+            &mut rng,
+            |_progress| {},
+            || false,
+            None,
+        )
+        .expect("clustering");
+        assert!(outcome.effective_threshold >= 0.45, "got {outcome:?}");
+        assert!(outcome.effective_threshold <= 0.70, "got {outcome:?}");
+        assert!((outcome.requested_threshold - 0.60).abs() < 1e-6);
     }
 }
 

@@ -662,7 +662,11 @@ pub fn gpu_pays_off(faces: usize, dim: usize) -> bool {
 /// The clustering pipeline follows it: a machine that runs the models on the
 /// GPU can also run the clustering there.
 pub fn cached_provider() -> Option<crate::t_ep::EpKind> {
-    crate::t_ep::load_cached_decision().map(|decision| decision.effective)
+    let decision = crate::t_ep::cached_decision()?;
+    if !crate::t_ep::preference_allows(decision.effective) {
+        return None;
+    }
+    Some(decision.effective)
 }
 
 #[cfg(test)]

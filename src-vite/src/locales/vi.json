@@ -1947,7 +1947,18 @@
       "cuda_pack_failed": "Could not install the CUDA accelerator pack",
       "accel_effective_cpu": "Last run: CPU, {workers} workers",
       "accel_effective_gpu": "Last run: DirectML on device {device}, {workers} workers",
-      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers"
+      "accel_effective_cuda": "Last run: CUDA on device {device}, {workers} workers",
+      "auto_calibrate": "Adjust the threshold automatically for each library",
+      "accel_cuda": "CUDA (NVIDIA)",
+      "accel_directml": "DirectML (Windows)",
+      "accel_reprobe": "Probe again",
+      "backend_cuda": "Running on CUDA",
+      "backend_directml": "Running on DirectML",
+      "backend_cpu": "Running on CPU",
+      "backend_device": "device {device}",
+      "threshold_effective": "Threshold in use: {value}",
+      "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
+      "backend_unknown": "Not probed yet"
     },
     "about": {
       "title": "Giới thiệu",
