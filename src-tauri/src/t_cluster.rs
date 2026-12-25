@@ -203,6 +203,16 @@ fn insert_top_k(candidates: &mut Vec<(usize, f32)>, edge: (usize, f32), max_edge
     if max_edges == 0 {
         return;
     }
+    // The same neighbour must never be counted twice. A list that holds one
+    // edge twice has fewer distinct neighbours than its length suggests,
+    // which silently weakens the graph.
+    if let Some(slot) = candidates.iter_mut().find(|(to, _)| *to == edge.0) {
+        if edge.1 > slot.1 {
+            slot.1 = edge.1;
+            candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        return;
+    }
     if candidates.len() < max_edges {
         candidates.push(edge);
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -989,24 +999,41 @@ fn engine_best_neighbor_sims(
         };
         queries.extend(embedding.iter().take(dim));
     }
-    let Ok(result) = engine.topk(&queries, dim, &base, n, CANDIDATES) else {
-        return Vec::new();
-    };
     let mut best = vec![0.0f32; sampled.len()];
-    for (row, &index) in sampled.iter().enumerate() {
-        for candidate in 0..CANDIDATES {
-            let neighbour = result.indices[row * CANDIDATES + candidate];
-            if neighbour == usize::MAX || !eligible[neighbour] {
-                continue;
-            }
-            if !pair_allowed(index, neighbour, file_ids, custom_person_ids) {
-                continue;
-            }
-            let similarity = result.values[row * CANDIDATES + candidate];
-            if similarity > best[row] {
-                best[row] = similarity;
+    // The engine returns the k most similar columns. That is enough as soon
+    // as the k-th value drops to the best allowed similarity found so far:
+    // every column beyond the list is then no better than the best one
+    // already in hand. A denser neighbourhood needs a longer list, so the
+    // count grows until the answer cannot change any more.
+    let mut k = CANDIDATES.min(n).max(1);
+    loop {
+        let Ok(result) = engine.topk(&queries, dim, &base, n, k) else {
+            return Vec::new();
+        };
+        for (row, &index) in sampled.iter().enumerate() {
+            for candidate in 0..k {
+                let neighbour = result.indices[row * k + candidate];
+                if neighbour == usize::MAX || !eligible[neighbour] {
+                    continue;
+                }
+                if !pair_allowed(index, neighbour, file_ids, custom_person_ids) {
+                    continue;
+                }
+                let similarity = result.values[row * k + candidate];
+                if similarity > best[row] {
+                    best[row] = similarity;
+                }
             }
         }
+        if k >= n {
+            break;
+        }
+        let complete = (0..sampled.len())
+            .all(|row| result.values[row * k + k - 1] <= best[row]);
+        if complete {
+            break;
+        }
+        k = (k * 4).min(n);
     }
     best
 }
@@ -1034,8 +1061,24 @@ fn engine_candidate_lists(
     let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
     let base = engine_base_matrix(embeddings, eligible, n, dim);
     let (queries, rows) = engine_query_matrix(embeddings, eligible, dim);
-    let candidates = (neighbors * OVERFETCH).min(n).max(1);
-    let result = engine.topk(&queries, dim, &base, n, candidates)?;
+    // A pair is only usable when its similarity passes the threshold, so
+    // once the k-th value drops to that floor every usable pair is inside
+    // the list. Until then the list has to grow, otherwise a dense
+    // neighbourhood could lose edges that the exhaustive path would find.
+    let floor = 1.0 - threshold;
+    let mut candidates = (neighbors * OVERFETCH).min(n).max(1);
+    let result = loop {
+        let result = engine.topk(&queries, dim, &base, n, candidates)?;
+        if candidates >= n {
+            break result;
+        }
+        let complete = (0..rows.len())
+            .all(|row| result.values[row * candidates + candidates - 1] <= floor);
+        if complete {
+            break result;
+        }
+        candidates = (candidates * 4).min(n);
+    };
     let mut lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
     for (row, &index) in rows.iter().enumerate() {
         for candidate in 0..candidates {
@@ -2084,7 +2127,120 @@ mod tests {
         );
         assert_eq!(named_guard.len(), 3);
     }
-}
+
+    /// The engine path must find exactly the same edges as an exhaustive
+    /// scan.
+    ///
+    /// The hard case is a dense neighbourhood: many faces are more similar
+    /// than the ones the graph should keep, so the engine's candidate list
+    /// has to grow until no usable edge can hide behind it. Without that,
+    /// a good edge with a lower similarity but a better quality would be
+    /// lost and the clustering would differ from the exhaustive path.
+    #[test]
+    fn the_engine_path_matches_an_exhaustive_scan() {
+        const DIM: usize = 16;
+        const THRESHOLD: f32 = 0.3;
+        const NEIGHBORS: usize = 16;
+
+        fn normalized(values: Vec<f32>) -> Vec<f32> {
+            let length = values.iter().map(|value| value * value).sum::<f32>().sqrt();
+            values.into_iter().map(|value| value / length).collect()
+        }
+
+        /// A unit vector whose first component is close to `similarity`.
+        fn face(index: usize, similarity: f32) -> Vec<f32> {
+            let mut values = vec![0.0f32; DIM];
+            values[0] = similarity;
+            let rest = (1.0 - similarity * similarity).max(0.0).sqrt();
+            for (position, slot) in values.iter_mut().enumerate().skip(1) {
+                *slot = rest * (((index * 7 + position * 3) % 11) as f32 / 11.0 - 0.5);
+            }
+            normalized(values)
+        }
+
+        let mut embeddings: Vec<Option<Vec<f32>>> = Vec::new();
+        let mut qualities: Vec<f32> = Vec::new();
+        // The face everything else is compared against.
+        embeddings.push(Some(face(1, 0.95)));
+        qualities.push(1.0);
+        // 100 faces that are more similar but have a poor quality.
+        for index in 0..100usize {
+            embeddings.push(Some(face(index + 10, 0.95)));
+            qualities.push(0.2);
+        }
+        // 100 faces that are less similar but have the best quality: the
+        // graph should prefer them.
+        for index in 0..100usize {
+            embeddings.push(Some(face(index + 200, 0.85)));
+            qualities.push(1.0);
+        }
+        // 20 unrelated faces.
+        for index in 0..20usize {
+            embeddings.push(Some(face(index + 500, 0.1)));
+            qualities.push(0.5);
+        }
+        let n = embeddings.len();
+        let file_ids: Vec<i64> = (0..n)
+            .map(|index| i64::try_from(index).unwrap_or(0))
+            .collect();
+        let custom_person_ids: Vec<Option<i64>> = vec![None; n];
+        let folder_keys: Vec<Option<usize>> = vec![None; n];
+        let eligible: Vec<bool> = vec![true; n];
+
+        let mut engine = crate::t_cluster_sim::CpuSimEngine::new();
+        let engine_lists = engine_candidate_lists(
+            &mut engine,
+            &embeddings,
+            &qualities,
+            &file_ids,
+            &custom_person_ids,
+            &folder_keys,
+            &[],
+            &[],
+            &eligible,
+            THRESHOLD,
+            DIM,
+            NEIGHBORS,
+        )
+        .expect("engine candidate lists");
+
+        // The exhaustive reference: every pair, no candidate list at all.
+        let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
+        let mut reference: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+        for left in 0..n {
+            for right in (left + 1)..n {
+                let (Some(left_embedding), Some(right_embedding)) =
+                    (embeddings[left].as_ref(), embeddings[right].as_ref())
+                else {
+                    continue;
+                };
+                let similarity: f32 = left_embedding
+                    .iter()
+                    .zip(right_embedding.iter())
+                    .map(|(a, b)| a * b)
+                    .sum();
+                if 1.0 - similarity >= THRESHOLD {
+                    continue;
+                }
+                let mut weight = similarity
+                    * similarity
+                    * quality_factor(qualities[left])
+                    * quality_factor(qualities[right]);
+                weight *= folder_prior_boost(
+                    folder_keys[left],
+                    folder_keys[right],
+                    &[],
+                    &[],
+                );
+                insert_top_k(&mut reference[left], (right, weight), NEIGHBORS);
+                insert_top_k(&mut reference[right], (left, weight), NEIGHBORS);
+            }
+        }
+        assert_eq!(
+            engine_lists, reference,
+            "the engine path must find the same edges as the exhaustive scan"
+        );
+    }}
 #[cfg(test)]
 mod calibration_tests {
     use super::calibrate_cluster_threshold;
@@ -2421,4 +2577,5 @@ mod algorithm_bench {
         }
         report("D5_same_photo", 0.55, &faces);
     }
+
 }

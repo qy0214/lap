@@ -180,6 +180,8 @@ lap sim-bench --dataset <dataset.bin> [--ep auto|cuda|cpu] [--k 64] [--limit 0] 
 4. **开发/测试构建看不到加速包**（§8.1 点名的那个）。根因是 `t_gpu_pack::bin_dir()` 只认当前 profile 的安装目录，而 debug/测试用 `com.julyx10.lap.debug`，于是 cuDNN 找不到、CUDA provider 起不来。修法：支持 `LAP_PACK_BIN` 显式覆盖（与 `t_ort` 的 `LAP_ORT_DLL` 同一套机制）。
 5. **GPU 后端每分一块就重建一次查询矩阵**。查询矩阵在所有块里都一样，提到循环外。
 6. **GPU 后端把图库当成"够大才用"**。按设计补了规模阈值：`gpu_pays_off(faces, dim)` 用"一次会话固定开销 ≈ 2 ms"与"CPU 引擎 ≈ 20 GFLOP/s"估算交叉点（512 维时约 200 张脸），低于阈值直接走 CPU，避免"为了用 GPU 反而更慢"。
+7. **引擎路径会把同一条边插两次**。候选表按权重保留前 K 条，而引擎路径对每个查询行都做一次双向插入，于是同一个邻居被计入两次：列表长度是 K，实际不同邻居只有一半，**图被悄悄削弱**。修法：`insert_top_k` 拒绝重复目标（同一条边只算一次），这同时修掉了 HNSW 路径里同类的问题。
+8. **过取的候选数可能不够**。引擎只返回最相似的 k 列，密集邻域里"相似度过阈值、但排在 k 名开外"的边会被丢掉，与穷举路径不一致。修法：候选数按 4 倍递增，直到第 k 名的相似度掉到阈值对应的相似度下限——那一刻起所有可用边必然都在表内，答案可证明完整；并补了"密集场景下引擎路径 == 穷举扫描"的单测（221 张脸、100 个高相似低质量 + 100 个低相似高质量的邻居）。
 
 ### 12.3 诚实声明
 
@@ -246,7 +248,7 @@ lap sim-bench --dataset <dataset.bin> [--ep auto|cuda|cpu] [--k 64] [--limit 0] 
 | 门禁 | 结果 |
 |---|---|
 | `cargo clippy --all-targets -- -D warnings` | 0 |
-| `cargo test --lib` | **585 passed / 0 failed / 14 ignored**（基线 576 / 0 / 12） |
+| `cargo test --lib` | **586 passed / 0 failed / 13 ignored**（基线 576 / 0 / 12） |
 | cast 棘轮 | 34 / 36 / 53（与基线持平，未升） |
 | unwrap 棘轮 | 154 ≤ 166（未升；顺带修正了棘轮脚本把纯测试文件算成生产代码的问题） |
 | 前端 typecheck × 3 / test:all / test:component / test:locales / build | 全绿 |
