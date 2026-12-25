@@ -4,10 +4,10 @@ import fs from 'node:fs';
 
 // The shipped locales are plain JSON next to the English source of truth, so a
 // renamed or dropped key shows up as a silently missing label for every other
-// language. English is authoritative; zh-CN and zh-TW are expected to be
-// complete, the rest are ratcheted: a locale may never fall further behind the
-// English key set than the baseline recorded here (shrink it when you fill keys
-// in, never grow it).
+// language. English is authoritative and every locale must carry every English
+// key: the ratchet below is fully wound (0 for all of them), so a locale that
+// falls behind fails this gate immediately (shrink it when you fill keys in,
+// never grow it).
 const DIR = new URL('../src/locales/', import.meta.url);
 
 function flatten(object, prefix = '', out = {}) {
@@ -36,8 +36,8 @@ const missing = (locale) => {
 };
 
 const BASELINE = {
-  ar: 37, cs: 37, de: 37, es: 37, fr: 37, hu: 37, it: 37, ja: 37, ko: 37,
-  nl: 37, pl: 37, pt: 37, ru: 37, tr: 37, uk: 37, vi: 37,
+  ar: 0, cs: 0, de: 0, es: 0, fr: 0, hu: 0, it: 0, ja: 0, ko: 0,
+  nl: 0, pl: 0, pt: 0, ru: 0, tr: 0, uk: 0, vi: 0,
 };
 
 test('Chinese locales carry every English key', () => {
