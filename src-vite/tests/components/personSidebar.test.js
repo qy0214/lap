@@ -41,6 +41,7 @@ vi.mock('@/common/api', () => ({
 
 import Person from '@/components/Person.vue';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
+import { useToast } from '@/common/toast';
 import en from '@/locales/en.json';
 
 const PERSON = { id: 1, name: 'Source', count: 3, thumbnail: null };
@@ -73,6 +74,12 @@ describe('Person sidebar cluster invalidation', () => {
     usePersonBrowse().reset();
     hasPersonMergeUndo.mockReset();
     hasPersonMergeUndo.mockResolvedValue(false);
+    mergePersons.mockReset();
+    mergePersons.mockResolvedValue(3);
+    undoLastPersonMerge.mockReset();
+    undoLastPersonMerge.mockResolvedValue(1);
+    // The toast store is shared between the cases.
+    useToast().items.splice(0);
   });
 
   it('invalidates the shared revision after a merge, so the grid reloads', async () => {
@@ -115,6 +122,35 @@ describe('Person sidebar cluster invalidation', () => {
     // Without the undo state following the revision the menu item would stay
     // disabled and the merge would have no undo entry point at all.
     expect(undoMenuItem(wrapper).disabled).toBe(false);
+  });
+
+  it('shows an error toast when the sidebar merge fails', async () => {
+    mergePersons.mockRejectedValueOnce(new Error('merge failed'));
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    const revision = usePersonBrowse().revision.value;
+    wrapper.vm.mergeSource = PERSON;
+    wrapper.vm.mergeTarget = TARGET;
+    await wrapper.vm.confirmMergePersons();
+
+    const errorToast = useToast().items.find((item) => item.type === 'error');
+    expect(errorToast).toBeTruthy();
+    expect(errorToast.message).toContain('merge failed');
+    // Nothing was merged, so the cluster list did not change.
+    expect(usePersonBrowse().revision.value).toBe(revision);
+  });
+
+  it('shows an error toast when the sidebar undo fails', async () => {
+    undoLastPersonMerge.mockRejectedValueOnce(new Error('undo failed'));
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    await wrapper.vm.clickUndoMerge();
+
+    const errorToast = useToast().items.find((item) => item.type === 'error');
+    expect(errorToast).toBeTruthy();
+    expect(errorToast.message).toContain('undo failed');
   });
 
   it('invalidates the shared revision after assigning pending faces', async () => {

@@ -286,6 +286,7 @@ import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
 import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
 import { getThumbUrl } from '@/common/utils';
+import { useToast } from '@/common/toast';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
@@ -317,6 +318,10 @@ const emit = defineEmits(['editDataChanged']);
 /// i18n
 const { locale, messages, t: translate } = useI18n();
 const localeMsg = computed(() => messages.value[locale.value] as any);
+
+// The backend returns the reason a merge or an undo failed, so the user has
+// to see it instead of watching a click that looks like it did nothing.
+const toast = useToast();
 
 // persons
 const allPersons = ref<any[]>([]);
@@ -410,6 +415,9 @@ async function clickUndoMerge() {
     }
   } catch (e) {
     console.error('undoLastPersonMerge error:', e);
+    // The undo command rejects on a backend failure, so the user has to be
+    // told - otherwise the click looks like it did nothing.
+    toast.error(String(e));
   }
 }
 const selectedPerson = ref<any>(null);
@@ -621,6 +629,11 @@ async function confirmMergePersons() {
       // target - openPerson reloads the target's photos.
       selectPerson(target);
     }
+  } catch (error) {
+    console.error('mergePersons error:', error);
+    // The merge command rejects on a backend failure, so the user has to be
+    // told - otherwise the dialog just stays open with no explanation.
+    toast.error(String(error));
   } finally {
     mergeBusy.value = false;
   }

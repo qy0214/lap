@@ -2499,14 +2499,14 @@ export async function hasPersonMergeUndo() {
 }
 
 // merge one person into another (source's faces move to target, source is deleted)
+// The promise rejects on failure so the caller can show the reason.
 export async function mergePersons(sourceId, targetId) {
   try {
-    const result = await invoke('merge_persons', { sourceId, targetId });
-    return result;
+    return await invoke('merge_persons', { sourceId, targetId });
   } catch (error) {
     console.error('Failed to merge persons:', error);
+    throw error;
   }
-  return null;
 }
 
 // merge several persons into one target person.
