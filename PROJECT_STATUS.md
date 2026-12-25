@@ -205,6 +205,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - P1-2 聚类算法升级（12-25，`d78e71be`）：图构建加 **k-reciprocal 重排**（top-K 互反边 ×1.5 加权并记录真实余弦相似度）；质心合并改为**迭代式 AHC**（每轮用当前质心重derive候选对，最多 12 轮，链式合并不再依赖初始快照）；新增**桥接证据守卫**：质心距离 ≥0.25 的合并必须存在一张脸对两个簇同时有 ≥2 条互反强边（sim ≥0.85）——单条噪声边伪造不了桥，一张脸也不可能同时与两个真实身份强关联。确定性合成基准（`algorithm_bench`，--ignored）：D2 硬负例误合并率 v1 1.000 → v2 0.667，其余四个场景持平全对。
 - **真实数据 A/B（4444444444 目录，1049 张对齐裁剪，全部同一人；仅作回归参照，不作调参目标，见上方方法论约束）**：三次采样对比（A=随机1000、B=随机1000、C=全量1049）× R50/MBF 双模型 × 5 档阈值，v1 与 v2 簇数/F1 逐点几乎一致（仅 mbf_B@0.42 差 1 簇，属 RNG 噪声级）。结论：**v2 无过拆回归，保留为主路径**（不加 AB 开关）。真实数据揭示的真正瓶颈是同一人跨年代/跨站的类内方差（同人 cos 均值 0.687、p01 仅 0.176），R50@0.60 仍拆成 4 簇——需要每库自适应阈值校准（P1-2 尾项），已列入待办。
 - **P0-1 真实数据评测链路已通**：`Lap.exe face-eval --dir <目录> --folders N --per-folder M --dump-crops <dir>`（真实 det_10g+对齐）→ `.verify/embed_real_crops.py`（离线 R50/MBF 嵌入出 JSON）→ `t_cluster.rs` 追加 `.verify/real_eval_snippet.rs` 后跑 `cargo test --lib real_data_eval -- --ignored --nocapture`（LAP_EVAL_DATASET 指向 JSON）；v1/v2 对比 = `git show eee571a3:./src/t_cluster.rs` 覆盖后同 snippet 复跑。
+- **多身份泛化基线（hegre-archives，40 身份 × 267 张对齐裁剪，子目录=身份标签）**：v1/v2 逐点持平（差异均为噪声级），**升级未引入过拟合**。首个真实多身份聚类基线数字：R50@0.45–0.55 pF1 0.610–0.630、簇数比 1.25–1.675×；MBF@0.55 pF1 0.635、簇数比 1.775×。该集是极难真实数据（小脸/老扫描），过拆是主要误差形态——印证 P1-2 尾项（每库自适应阈值校准、密度微簇）方向。
 - 当前门禁：Rust 单测 572 passed / 0 failed / 11 ignored（**须 `RUST_TEST_THREADS=1`，并行有与本分支无关的环境性 flaky**）；`cargo clippy --all-targets -- -D warnings` 通过（顺带修掉 v0.0.11 遗留的 4 处：IncrementalFaceAssigner::load 死代码删除、Person.vue 两处 `@click` 包装、`get_all_for_clustering_tagged` type_complexity allow）；`count_unwraps` 154≤166；cast 基线 21/33/44 → **34/36/53**（v0.0.11 提交时未同步，已在 HEAD 上复核为既有增量，harness 本身未新增 dangerous cast）；前端 `typecheck:vue`/`typecheck:js` 0 错误，`test:all` 570 passed，`test:locales` 通过，`build` 通过。
 
 ### 9.2 尚未验证（不得当作结论）
@@ -237,7 +238,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **P1-2 聚类算法升级评估**（🟡 k-reciprocal + 迭代 AHC + 桥接守卫已落地并替换主路径；HDBSCAN 式密度微簇与每库自适应阈值未做）
   - ✅ `d78e71be`：k-reciprocal 重排 + 迭代式 AHC + 桥接证据守卫，合成基准 D2 误合并 1.000→0.667、其余持平，真实单一人数据 A/B 无回归（见 §9.1）。
   - ⏳ HDBSCAN 式密度微簇（替代 CW）未实现——CW 的簇数与桥接守卫组合已消除本基准中的误合并，密度微簇的边际收益待真实多身份标注集验证后再评估。
-  - ⏳ 每库自适应阈值校准未做：真实数据 A/B 显示同一人跨年代类内方差大（cos p01=0.176），固定阈值必然过拆，这是下一个真实收益点。
+  - ⏳ 每库自适应阈值校准未做：单一图库（同人 cos p01=0.176）与多身份难集（hegre-archives pF1 0.61–0.63、簇数 1.25–1.775×）都指向固定阈值过拆，这是下一个真实收益点。
 - **P2-1 模型升级验证**（✅ v0.0.11 `097d1756` 已落地）
   - AdaFace IR-18/50/101 + ArcFace R50 离线评测完成，R50 当选高精度档（'accurate' profile，默认 ε 0.45）；迁移 37 按 embedding_model 标记向量空间，切换档位先清另一空间行；⏳ R50 档默认阈值尚未在真实大库重标定。
 - **P2-2 小脸与质量增强**
