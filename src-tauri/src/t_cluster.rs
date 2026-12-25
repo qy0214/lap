@@ -881,6 +881,192 @@ pub fn evaluate_embedding_dataset(
     evaluate_clusters(&truth, &pred)
 }
 
+/// Best eligible-neighbor similarity for a deterministic stride sample of
+/// eligible faces (exact cosine, parallel over sample chunks with scoped
+/// threads). Deterministic on purpose: the calibration decision must not
+/// depend on HNSW's approximate, insertion-order-dependent search results,
+/// which made the trigger flip between runs at the decision boundary.
+fn collect_best_neighbor_sims(
+    embeddings: &[Option<Vec<f32>>],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    eligible: &[bool],
+) -> Vec<f32> {
+    const MAX_CALIBRATION_SAMPLES: usize = 512;
+    const CALIBRATION_WORKERS: usize = 8;
+    let eligible_indices: Vec<usize> = (0..eligible.len()).filter(|&i| eligible[i]).collect();
+    if eligible_indices.is_empty() {
+        return Vec::new();
+    }
+    let step = eligible_indices.len().div_ceil(MAX_CALIBRATION_SAMPLES);
+    let sampled: Vec<usize> = if step <= 1 {
+        eligible_indices.clone()
+    } else {
+        eligible_indices.iter().step_by(step).copied().collect()
+    };
+    let mut best = vec![0.0f32; sampled.len()];
+    let workers = CALIBRATION_WORKERS.min(sampled.len()).max(1);
+    let chunk = sampled.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (worker, out) in best.chunks_mut(chunk).enumerate() {
+            let start = worker * chunk;
+            let samples = &sampled[start..start + out.len()];
+            let eligible_ref = &eligible_indices;
+            let embeddings_ref = &embeddings;
+            let file_ids_ref = &file_ids;
+            let custom_ref = &custom_person_ids;
+            scope.spawn(move || {
+                for (slot, &i) in out.iter_mut().zip(samples.iter()) {
+                    let Some(emb_i) = embeddings_ref[i].as_deref() else {
+                        continue;
+                    };
+                    let mut best_sim = 0.0f32;
+                    for &j in eligible_ref.iter() {
+                        if j == i || file_ids_ref[i] == file_ids_ref[j] {
+                            continue;
+                        }
+                        if let (Some(left_person), Some(right_person)) =
+                            (custom_ref[i], custom_ref[j])
+                        {
+                            if left_person != right_person {
+                                continue;
+                            }
+                        }
+                        let Some(emb_j) = embeddings_ref[j].as_deref() else {
+                            continue;
+                        };
+                        let similarity: f32 = emb_i.iter().zip(emb_j.iter()).map(|(a, b)| a * b).sum();
+                        if similarity > best_sim {
+                            best_sim = similarity;
+                        }
+                    }
+                    *slot = best_sim;
+                }
+            });
+        }
+    });
+    best
+}
+
+/// Non-negative float to index conversion used by the histogram binning.
+/// The value is clamped into a non-negative range before the conversion, so
+/// the truncation is exact and the sign can never be lost.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn non_negative_f32_to_usize(value: f32) -> usize {
+    value.clamp(0.0, 1.0e9) as usize
+}
+
+/// Per-library adaptive threshold calibration (P1-2): valley detection on
+/// the best-eligible-neighbor similarity distribution. A library containing
+/// several identities is bimodal (impostor nearest-neighbor similarities vs
+/// genuine ones); the smoothed histogram valley between the two modes is the
+/// similarity where "nearest neighbor is a different person" turns into
+/// "nearest neighbor is the same person". A library that is effectively one
+/// identity (or too small) has no valley and keeps the user threshold, so
+/// the calibration generalizes instead of forcing a shape onto the data.
+/// Returns a threshold clamped around the user's choice; the user slider
+/// stays meaningful (calibration may move it at most 0.15 down / 0.10 up).
+#[allow(clippy::cast_possible_truncation)]
+fn calibrate_cluster_threshold(best_sims: &[f32], user_threshold: f32) -> f32 {
+    const MIN_FACES: usize = 64;
+    const BINS: usize = 50;
+    const BIN_WIDTH: f32 = 0.02;
+    if best_sims.len() < MIN_FACES {
+        return user_threshold;
+    }
+    #[cfg(test)]
+    eprintln!("calib entry: n={} user={:.2}", best_sims.len(), user_threshold);
+    let total = best_sims.len() as f32;
+    let mut histogram = [0.0f32; BINS];
+    for sim in best_sims {
+        let bin = non_negative_f32_to_usize(sim.clamp(0.0, 0.999) / BIN_WIDTH).min(BINS - 1);
+        histogram[bin] += 1.0;
+    }
+    // 3-bin moving average so single noisy bins cannot fake a valley.
+    let smoothed: Vec<f32> = (0..BINS)
+        .map(|bin| {
+            let lo = bin.saturating_sub(1);
+            let hi = (bin + 2).min(BINS);
+            let count = (hi - lo) as f32;
+            histogram[lo..hi].iter().sum::<f32>() / count
+        })
+        .collect();
+    let peak = (0..BINS)
+        .max_by(|a, b| smoothed[*a].total_cmp(&smoothed[*b]))
+        .unwrap_or(0);
+    if peak < 5 {
+        #[cfg(test)]
+        eprintln!("calib exit: peak<5 peak={peak}");
+        return user_threshold;
+    }
+    // Left mode: strongest LOCAL maximum at least 0.10 below the main peak
+    // (a shoulder on the main mode's slope is not a mode), holding a real
+    // minority of faces (>= max(4, 3%)). No qualifying local maximum means
+    // the distribution is unimodal and the user threshold stands.
+    let min_mode = non_negative_f32_to_usize((4.0f32).max(total * 0.03));
+    let left_mode = (1..peak - 5)
+        .filter(|bin| {
+            smoothed[*bin] >= smoothed[*bin - 1] && smoothed[*bin] >= smoothed[*bin + 1]
+        })
+        .max_by(|a, b| smoothed[*a].total_cmp(&smoothed[*b]))
+        .unwrap_or(0);
+    // Mass of the left mode: raw counts in a +/-2-bin window around it.
+    // (Smoothed per-bin counts under-count a narrow mode.)
+    let mode_lo = left_mode.saturating_sub(2);
+    let mode_hi = (left_mode + 3).min(BINS);
+    let mode_mass: f32 = histogram[mode_lo..mode_hi].iter().sum();
+    if mode_mass < min_mode as f32 {
+        #[cfg(test)]
+        eprintln!("calib exit: small left mode peak={peak} left={left_mode} mass={mode_mass} min={min_mode}");
+        return user_threshold;
+    }
+    // Valley: smoothest bin between the two modes. A wide empty gap is flat
+    // at the minimum, so among the minimal bins take the one closest to the
+    // midpoint of the two modes - the true valley of a bimodal distribution.
+    let midpoint = (left_mode + peak) / 2;
+    let valley = (left_mode + 1..peak)
+        .min_by(|a, b| {
+            smoothed[*a]
+                .total_cmp(&smoothed[*b])
+                .then_with(|| {
+                    let da = a.abs_diff(midpoint);
+                    let db = b.abs_diff(midpoint);
+                    da.cmp(&db)
+                })
+        })
+        .unwrap_or(peak);
+    if valley <= left_mode
+        || valley >= peak
+        || smoothed[valley] >= smoothed[left_mode]
+        || smoothed[valley] >= smoothed[peak]
+    {
+        #[cfg(test)]
+        eprintln!("calib exit: valley condition valley={valley} left={left_mode} peak={peak} svm={:.2} slm={:.2} spk={:.2}", smoothed[valley], smoothed[left_mode], smoothed[peak]);
+        return user_threshold;
+    }
+    #[cfg(test)]
+    eprintln!(
+        "calib dbg: n={} peak={} (sm {:.2}) left={} (sm {:.2} mass {:.2}) valley={} (sm {:.2}) mid={}",
+        best_sims.len(), peak, smoothed[peak], left_mode, smoothed[left_mode], mode_mass, valley, smoothed[valley], midpoint
+    );
+    let calibrated = (valley as f32 + 0.5) * BIN_WIDTH;
+    let lower = (user_threshold - 0.15).max(0.40);
+    let upper = (user_threshold + 0.10).min(0.70);
+    let calibrated = calibrated.clamp(lower, upper);
+    if (calibrated - user_threshold).abs() < 0.02 {
+        user_threshold
+    } else {
+        crate::t_log::info(
+            "cluster",
+            &format!(
+                "auto threshold: user {:.2} -> calibrated {:.2} ({} face-NN similarities, valley at {:.2})",
+                user_threshold, calibrated, best_sims.len(), calibrated
+            ),
+        );
+        calibrated
+    }
+}
+
 /// Inputs to the pure face-clustering pipeline, index-aligned per face. The
 /// pipeline is database-free so the offline evaluation harness (P0-1) and the
 /// production path share one implementation.
@@ -934,8 +1120,114 @@ where
         })
         .collect();
 
+    // 4a. Per-library threshold calibration (P1-2): exact best-neighbor
+    // similarities on a deterministic face sample, then a valley check on
+    // that distribution moves the threshold for THIS library (see
+    // `calibrate_cluster_threshold`). The graph below is then built with the
+    // calibrated threshold.
+    let best_sims = collect_best_neighbor_sims(
+        &parsed_embeddings,
+        &file_ids,
+        &custom_person_ids,
+        &eligible,
+    );
+    let threshold = calibrate_cluster_threshold(&best_sims, threshold);
+
     //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
     let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    // Exact brute-force top-K for small/medium libraries: deterministic
+    // (HNSW's approximate, insertion-order-dependent results made the same
+    // threshold produce different graphs between runs), and higher quality -
+    // the true top-K neighbors instead of an approximation. Production
+    // libraries past this size fall back to the approximate index below.
+    const EXACT_KNN_MAX_FACES: usize = 4096;
+    if n <= EXACT_KNN_MAX_FACES {
+        let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
+        let eligible_indices: Vec<usize> = (0..n).filter(|&i| eligible[i]).collect();
+        let workers = 8usize.min(eligible_indices.len().max(1) / 64 + 1).max(1);
+        let chunk = eligible_indices.len().div_ceil(workers);
+        // The scoped threads only ever READ the shared inputs, so every
+        // captured value is a shared reference (Copy). Capturing the owned
+        // vectors by value would move them out of the enclosing scope on the
+        // first worker and fail to compile on the second one.
+        let embeddings_ref = &parsed_embeddings;
+        let file_ids_ref = &file_ids;
+        let custom_ref = &custom_person_ids;
+        let qualities_ref = &qualities;
+        let folder_keys_ref = &face_folder_keys;
+        let folder_parents_ref = &folder_parents;
+        let folder_depths_ref = &folder_depths;
+        let eligible_ref = &eligible_indices;
+        let lists: Vec<Vec<(usize, f32)>> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for worker in 0..workers {
+                let start = worker * chunk;
+                let stop = (start + chunk).min(eligible_ref.len());
+                if start >= stop {
+                    break;
+                }
+                let slice = &eligible_ref[start..stop];
+                handles.push(scope.spawn(move || {
+                    let mut local: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+                    for &i in slice {
+                        let Some(emb_i) = embeddings_ref[i].as_deref() else {
+                            continue;
+                        };
+                        for &j in eligible_ref.iter() {
+                            if j <= i {
+                                continue;
+                            }
+                            if file_ids_ref[i] == file_ids_ref[j] {
+                                continue;
+                            }
+                            if let (Some(left_person), Some(right_person)) =
+                                (custom_ref[i], custom_ref[j])
+                            {
+                                if left_person != right_person {
+                                    continue;
+                                }
+                            }
+                            let Some(emb_j) = embeddings_ref[j].as_deref() else {
+                                continue;
+                            };
+                            let similarity: f32 = emb_i
+                                .iter()
+                                .zip(emb_j.iter())
+                                .map(|(a, b)| a * b)
+                                .sum::<f32>()
+                                .max(0.0);
+                            if 1.0 - similarity >= threshold {
+                                continue;
+                            }
+                            let mut weight = similarity
+                                * similarity
+                                * quality_factor(qualities_ref[i])
+                                * quality_factor(qualities_ref[j]);
+                            weight *= folder_prior_boost(
+                                folder_keys_ref[i],
+                                folder_keys_ref[j],
+                                folder_parents_ref,
+                                folder_depths_ref,
+                            );
+                            insert_top_k(&mut local[i], (j, weight), K_NEIGHBORS);
+                            insert_top_k(&mut local[j], (i, weight), K_NEIGHBORS);
+                        }
+                    }
+                    local
+                }));
+            }
+            let mut merged = vec![Vec::new(); n];
+            for local in handles.into_iter().map(|h| h.join().unwrap_or_default()) {
+                for (index, list) in local.into_iter().enumerate() {
+                    for edge in list {
+                        insert_top_k(&mut merged[index], edge, K_NEIGHBORS);
+                    }
+                }
+            }
+            merged
+        });
+        candidate_lists = lists;
+    } else {
     // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
     // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
     // same cosine metric rebuilds the graph in O(N log N), so libraries with
@@ -1011,6 +1303,8 @@ where
             }
         }
     }
+    } // HNSW path for large libraries
+
     progress_fn(ClusterProgress {
         phase: "graph".to_string(),
         current: 100,
@@ -1493,6 +1787,61 @@ mod tests {
         assert_eq!(named_guard.len(), 3);
     }
 }
+#[cfg(test)]
+mod calibration_tests {
+    use super::calibrate_cluster_threshold;
+    use super::StdRng;
+    use super::SeedableRng;
+    use rand::Rng;
+
+    fn sample(modes: &[(f32, f32, usize)], seed: u64) -> Vec<f32> {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut sims = Vec::new();
+        for &(mean, spread, count) in modes {
+            for _ in 0..count {
+                let noise: f32 = (0..3).map(|_| rng.r#gen::<f32>() - 0.5).sum::<f32>();
+                sims.push((mean + spread * noise / 1.5).clamp(0.0, 0.999));
+            }
+        }
+        sims
+    }
+
+    #[test]
+    fn bimodal_library_finds_valley() {
+        // 100 genuine faces (NN sim ~0.88) + 25 impostor-NN faces (~0.42):
+        // the valley sits between the modes, well above the low 0.42 default.
+        let sims = sample(&[(0.88, 0.05, 100), (0.42, 0.06, 40)], 7);
+        let calibrated = calibrate_cluster_threshold(&sims, 0.55);
+        assert!(calibrated > 0.55, "got {calibrated}");
+        assert!(calibrated <= 0.65, "got {calibrated}");
+    }
+
+    #[test]
+    fn single_identity_library_keeps_user_threshold() {
+        // Unimodal high distribution (one person): no valley, no change.
+        let sims = sample(&[(0.84, 0.05, 100)], 11);
+        assert!((calibrate_cluster_threshold(&sims, 0.60) - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tiny_library_keeps_user_threshold() {
+        let sims = sample(&[(0.85, 0.06, 30), (0.45, 0.08, 10)], 13);
+        let _ = &sims;
+        assert!((calibrate_cluster_threshold(&sims, 0.55) - 0.55).abs() < 1e-6);
+    }
+
+    #[test]
+    fn calibration_respects_user_slider_clamp() {
+        // Even an extreme valley cannot move the threshold more than
+        // 0.15 down / 0.10 up from the user's choice.
+        let sims = sample(&[(0.90, 0.05, 90), (0.35, 0.10, 10)], 17);
+        let calibrated = calibrate_cluster_threshold(&sims, 0.60);
+        assert!(calibrated >= 0.45, "got {calibrated}");
+        let calibrated_low = calibrate_cluster_threshold(&sims, 0.30);
+        assert!(calibrated_low <= 0.40, "got {calibrated_low}");
+    }
+}
+
 #[cfg(test)]
 mod eval_tests {
     use super::evaluate_clusters;
