@@ -145,10 +145,15 @@ function mountContent() {
     fallbackWarn: false,
     messages: { en },
   });
-  return shallowMount(Content, {
+  // Spy on the composer so a test can pin the exact key a label is built from.
+  // The template resolves `$t` through the composer at call time, so the spy
+  // sees every lookup the rendered tree makes.
+  const tSpy = vi.spyOn(i18n.global, 't');
+  const wrapper = shallowMount(Content, {
     props: {},
     global: { plugins: [i18n], stubs: { GridView: GridViewStub } },
   });
+  return { wrapper, tSpy };
 }
 
 // The title-bar button that returns from the photo layer to the cluster grid.
@@ -169,7 +174,7 @@ describe('Content cluster grid', () => {
   });
 
   it('shows the cluster grid instead of the file grid in the people section', async () => {
-    const wrapper = mountContent();
+    const { wrapper } = mountContent();
     await flushPromises();
 
     expect(wrapper.findComponent(PersonGrid).exists()).toBe(true);
@@ -177,7 +182,7 @@ describe('Content cluster grid', () => {
   });
 
   it('shows the file grid and the back button on the photo level', async () => {
-    const wrapper = mountContent();
+    const { wrapper, tSpy } = mountContent();
     await flushPromises();
 
     usePersonBrowse().openPerson(7, 'Alice');
@@ -187,10 +192,13 @@ describe('Content cluster grid', () => {
     expect(wrapper.findComponent(PersonGrid).exists()).toBe(false);
     expect(wrapper.findComponent(GridViewStub).exists()).toBe(true);
     expect(findBackButton(wrapper)).toBeTruthy();
+    // The label alone is not enough: the people list and the people grid are
+    // different actions, so the key itself has to be pinned.
+    expect(tSpy).toHaveBeenCalledWith('menu.person.back_to_grid');
   });
 
   it('returns to the cluster grid when the back button is clicked', async () => {
-    const wrapper = mountContent();
+    const { wrapper } = mountContent();
     await flushPromises();
 
     usePersonBrowse().openPerson(7, 'Alice');

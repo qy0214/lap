@@ -840,7 +840,7 @@
       "unnamed": "Nepojmenovaná osoba",
       "search": "Hledat osoby",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Zpět na seznam osob",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Indexovat obličeje (vysoká přesnost)",
-      "grid_unnamed": "Bez názvu",
       "grid_empty": "Nenalezeny žádné osoby",
       "grid_empty_search": "Žádné odpovídající osoby",
       "grid_load_more": "Načíst další",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Ponechte prázdné pro zachování přebratého názvu",
       "merge_dialog_confirm": "Sloučit",
       "merge_dialog_cancel": "Zrušit",
-      "back_to_grid": "Zpět na osoby"
+      "back_to_grid": "Zpět na mřížku"
     },
     "tag": {
       "rename": "Přejmenovat",

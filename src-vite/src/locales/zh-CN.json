@@ -849,7 +849,6 @@
       "undo_merge": "撤销上次合并",
       "detach_from_person": "将所选照片中的人脸移出人物",
       "index_faces_hq": "人脸索引（高精度）",
-      "grid_unnamed": "未命名",
       "grid_empty": "未找到人物",
       "grid_empty_search": "没有匹配的人物",
       "grid_load_more": "加载更多",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "留空则沿用继承的名称",
       "merge_dialog_confirm": "合并",
       "merge_dialog_cancel": "取消",
-      "back_to_grid": "返回人物列表"
+      "back_to_grid": "返回网格"
     },
     "tag": {
       "rename": "重命名",

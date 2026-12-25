@@ -840,7 +840,7 @@
       "unnamed": "Особа без назви",
       "search": "Шукати людей",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Назад до списку людей",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Індексувати обличчя (висока точність)",
-      "grid_unnamed": "Без імені",
       "grid_empty": "Не знайдено людей",
       "grid_empty_search": "Не знайдено відповідних людей",
       "grid_load_more": "Завантажити ще",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Залиште порожнім, щоб зберегти успадковану назву",
       "merge_dialog_confirm": "Об’єднати",
       "merge_dialog_cancel": "Скасувати",
-      "back_to_grid": "Назад до людей"
+      "back_to_grid": "Назад до сітки"
     },
     "tag": {
       "rename": "Перейменувати",

@@ -840,7 +840,7 @@
       "unnamed": "Người chưa đặt tên",
       "search": "Tìm người",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Quay lại danh sách người",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Chỉ mục khuôn mặt (độ chính xác cao)",
-      "grid_unnamed": "Chưa đặt tên",
       "grid_empty": "Không tìm thấy người nào",
       "grid_empty_search": "Không có người phù hợp",
       "grid_load_more": "Tải thêm",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Để trống để giữ tên được kế thừa",
       "merge_dialog_confirm": "Hợp nhất",
       "merge_dialog_cancel": "Hủy",
-      "back_to_grid": "Quay lại danh sách người"
+      "back_to_grid": "Quay lại lưới"
     },
     "tag": {
       "rename": "Đổi tên",

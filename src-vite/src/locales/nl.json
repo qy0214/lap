@@ -840,7 +840,7 @@
       "unnamed": "Naamloze persoon",
       "search": "Personen zoeken",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Terug naar de personenlijst",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Gezichten indexeren (hoge nauwkeurigheid)",
-      "grid_unnamed": "Naamloos",
       "grid_empty": "Geen personen gevonden",
       "grid_empty_search": "Geen overeenkomende personen",
       "grid_load_more": "Meer laden",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Laat leeg om de overgenomen naam te behouden",
       "merge_dialog_confirm": "Samenvoegen",
       "merge_dialog_cancel": "Annuleren",
-      "back_to_grid": "Terug naar personen"
+      "back_to_grid": "Terug naar het raster"
     },
     "tag": {
       "rename": "Wijzig naam",

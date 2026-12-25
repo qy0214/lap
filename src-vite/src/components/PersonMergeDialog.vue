@@ -29,7 +29,7 @@
           <IconPerson class="w-4 h-4 text-base-content/30" />
         </div>
         <span class="text-xs truncate">
-          {{ cluster.name || $t('menu.person.grid_unnamed') }}
+          {{ cluster.name || $t('menu.person.unnamed') }}
         </span>
         <span class="ml-auto text-[10px] text-base-content/40 shrink-0">
           {{ (cluster.count || 0).toLocaleString() }}

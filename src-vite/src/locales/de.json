@@ -840,7 +840,7 @@
       "unnamed": "Unbenannte Person",
       "search": "Personen suchen",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Zurück zur Personenliste",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Gesichter indexieren (hohe Genauigkeit)",
-      "grid_unnamed": "Unbenannt",
       "grid_empty": "Keine Personen gefunden",
       "grid_empty_search": "Keine passenden Personen",
       "grid_load_more": "Mehr laden",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Leer lassen, um den übernommenen Namen beizubehalten",
       "merge_dialog_confirm": "Zusammenführen",
       "merge_dialog_cancel": "Abbrechen",
-      "back_to_grid": "Zurück zu den Personen"
+      "back_to_grid": "Zurück zum Raster"
     },
     "tag": {
       "rename": "Umbenennen",

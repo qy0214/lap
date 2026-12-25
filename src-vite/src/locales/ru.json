@@ -840,7 +840,7 @@
       "unnamed": "Безымянный человек",
       "search": "Поиск людей",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Назад к списку людей",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Индексировать лица (высокая точность)",
-      "grid_unnamed": "Без имени",
       "grid_empty": "Не найдено ни одного человека",
       "grid_empty_search": "Не найдено подходящих людей",
       "grid_load_more": "Загрузить ещё",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Оставьте пустым, чтобы сохранить унаследованное имя",
       "merge_dialog_confirm": "Объединить",
       "merge_dialog_cancel": "Отмена",
-      "back_to_grid": "Назад к людям"
+      "back_to_grid": "Назад к сетке"
     },
     "tag": {
       "rename": "Переименовать",

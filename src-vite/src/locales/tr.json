@@ -840,7 +840,7 @@
       "unnamed": "İsimsiz kişi",
       "search": "Kişilerde ara",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Kişi listesine dön",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Yüzleri indeksle (yüksek doğruluk)",
-      "grid_unnamed": "Adsız",
       "grid_empty": "Kişi bulunamadı",
       "grid_empty_search": "Uygun kişi bulunamadı",
       "grid_load_more": "Daha fazla yükle",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Devralınan adı korumak için boş bırakın",
       "merge_dialog_confirm": "Birleştir",
       "merge_dialog_cancel": "İptal",
-      "back_to_grid": "Kişilere dön"
+      "back_to_grid": "Izgaraya dön"
     },
     "tag": {
       "rename": "Yeniden adlandır",

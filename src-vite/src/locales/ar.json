@@ -840,7 +840,7 @@
       "unnamed": "شخص بدون اسم",
       "search": "البحث عن الأشخاص",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "العودة إلى قائمة الأشخاص",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "فهرسة الوجوه (دقة عالية)",
-      "grid_unnamed": "بدون اسم",
       "grid_empty": "لم يتم العثور على أشخاص",
       "grid_empty_search": "لا يوجد أشخاص مطابقون",
       "grid_load_more": "تحميل المزيد",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "اتركه فارغًا للحفاظ على الاسم الموروث",
       "merge_dialog_confirm": "دمج",
       "merge_dialog_cancel": "إلغاء",
-      "back_to_grid": "العودة إلى الأشخاص"
+      "back_to_grid": "العودة إلى الشبكة"
     },
     "tag": {
       "rename": "إعادة تسمية",

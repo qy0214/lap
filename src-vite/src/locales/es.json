@@ -840,7 +840,7 @@
       "unnamed": "Persona sin nombre",
       "search": "Buscar personas",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Volver a la lista de personas",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Indexar rostros (alta precisión)",
-      "grid_unnamed": "Sin nombre",
       "grid_empty": "No se encontraron personas",
       "grid_empty_search": "No hay personas coincidentes",
       "grid_load_more": "Cargar más",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Déjalo vacío para conservar el nombre heredado",
       "merge_dialog_confirm": "Combinar",
       "merge_dialog_cancel": "Cancelar",
-      "back_to_grid": "Volver a las personas"
+      "back_to_grid": "Volver a la cuadrícula"
     },
     "tag": {
       "rename": "Renombrar",

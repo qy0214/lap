@@ -65,7 +65,7 @@
           </div>
           <div class="mt-1 flex items-baseline gap-2 min-w-0">
             <span class="text-xs truncate">
-              {{ cluster.name || $t('menu.person.grid_unnamed') }}
+              {{ cluster.name || $t('menu.person.unnamed') }}
             </span>
             <span class="text-[10px] text-base-content/40 shrink-0">
               {{ (cluster.count || 0).toLocaleString() }}

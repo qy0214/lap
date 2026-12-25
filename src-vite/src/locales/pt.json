@@ -840,7 +840,7 @@
       "unnamed": "Pessoa sem nome",
       "search": "Pesquisar pessoas",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Voltar para a lista de pessoas",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Indexar rostos (alta precisão)",
-      "grid_unnamed": "Sem nome",
       "grid_empty": "Nenhuma pessoa encontrada",
       "grid_empty_search": "Nenhuma pessoa correspondente",
       "grid_load_more": "Carregar mais",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Deixe vazio para manter o nome herdado",
       "merge_dialog_confirm": "Mesclar",
       "merge_dialog_cancel": "Cancelar",
-      "back_to_grid": "Voltar para as pessoas"
+      "back_to_grid": "Voltar para a grade"
     },
     "tag": {
       "rename": "Renomear",

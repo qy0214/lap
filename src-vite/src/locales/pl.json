@@ -840,7 +840,7 @@
       "unnamed": "Osoba bez nazwy",
       "search": "Szukaj osób",
       "unassigned": "Unassigned faces",
-      "back_to_people": "Back to people",
+      "back_to_people": "Powrót do listy osób",
       "assign_pick": "Assign to person…",
       "assign_new": "New person name",
       "assign_do": "Assign",
@@ -849,7 +849,6 @@
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
       "index_faces_hq": "Indeksuj twarze (wysoka dokładność)",
-      "grid_unnamed": "Bez nazwy",
       "grid_empty": "Nie znaleziono osób",
       "grid_empty_search": "Brak pasujących osób",
       "grid_load_more": "Wczytaj więcej",
@@ -863,7 +862,7 @@
       "merge_dialog_name_hint": "Pozostaw puste, aby zachować przejętą nazwę",
       "merge_dialog_confirm": "Scal",
       "merge_dialog_cancel": "Anuluj",
-      "back_to_grid": "Powrót do osób"
+      "back_to_grid": "Powrót do siatki"
     },
     "tag": {
       "rename": "Zmień nazwę",
