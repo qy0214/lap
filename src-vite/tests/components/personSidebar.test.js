@@ -3,7 +3,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { createI18n } from 'vue-i18n';
 
-const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesToPerson } =
+const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesToPerson, hasPersonMergeUndo } =
   vi.hoisted(() => ({
     invoke: vi.fn(async () => null),
     getPersonsPage: vi.fn(async () => ({
@@ -14,6 +14,7 @@ const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesTo
     mergePersons: vi.fn(async () => 3),
     undoLastPersonMerge: vi.fn(async () => 1),
     assignFacesToPerson: vi.fn(async () => null),
+    hasPersonMergeUndo: vi.fn(async () => false),
   }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
@@ -35,7 +36,7 @@ vi.mock('@/common/api', () => ({
   getFaceStats: async () => null,
   getUnassignedFacesPage: async () => [],
   getUnassignedFaceCount: async () => 0,
-  hasPersonMergeUndo: async () => false,
+  hasPersonMergeUndo,
 }));
 
 import Person from '@/components/Person.vue';
@@ -59,10 +60,19 @@ function mountPanel() {
   });
 }
 
+// The "undo last merge" entry of the panel menu.
+function undoMenuItem(wrapper) {
+  return wrapper.vm.personPanelMenuItems.find(
+    (item) => item.label === en.menu.person.undo_merge,
+  );
+}
+
 describe('Person sidebar cluster invalidation', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     usePersonBrowse().reset();
+    hasPersonMergeUndo.mockReset();
+    hasPersonMergeUndo.mockResolvedValue(false);
   });
 
   it('invalidates the shared revision after a merge, so the grid reloads', async () => {
@@ -87,6 +97,24 @@ describe('Person sidebar cluster invalidation', () => {
 
     expect(undoLastPersonMerge).toHaveBeenCalled();
     expect(usePersonBrowse().revision.value).toBe(revision + 1);
+  });
+
+  it('enables the undo entry point after the cluster grid merged', async () => {
+    const wrapper = mountPanel();
+    await flushPromises();
+    // Without a merge in the history there is nothing to undo.
+    expect(undoMenuItem(wrapper).disabled).toBe(true);
+
+    // The cluster grid merged something: the shared revision changes and the
+    // merge history is not empty now.
+    hasPersonMergeUndo.mockResolvedValue(true);
+    usePersonBrowse().invalidateClusters();
+    await flushPromises();
+    await flushPromises();
+
+    // Without the undo state following the revision the menu item would stay
+    // disabled and the merge would have no undo entry point at all.
+    expect(undoMenuItem(wrapper).disabled).toBe(false);
   });
 
   it('invalidates the shared revision after assigning pending faces', async () => {

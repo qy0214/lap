@@ -335,6 +335,12 @@ const canUndoMerge = ref(false);
 
 async function refreshUnassignedCount() {
   unassignedCount.value = await getUnassignedFaceCount();
+}
+
+// The sidebar and the cluster grid share one "is there something to undo"
+// state, so it is refreshed from the shared revision - not from the
+// unassigned count, which has nothing to do with the merge history.
+async function refreshCanUndoMerge() {
   canUndoMerge.value = await hasPersonMergeUndo();
 }
 
@@ -400,6 +406,7 @@ async function clickUndoMerge() {
       await refreshUnassignedCount();
       // The undo brought a person back, so the cluster list changed.
       invalidateClusters();
+      await refreshCanUndoMerge();
     }
   } catch (e) {
     console.error('undoLastPersonMerge error:', e);
@@ -608,6 +615,7 @@ async function confirmMergePersons() {
     // The merged person is gone, so the cluster list changed: the sidebar
     // and the grid reload through the revision.
     invalidateClusters();
+    await refreshCanUndoMerge();
     if (selectedWasSource) {
       // The source was merged into the target, so the scope follows the
       // target - openPerson reloads the target's photos.
@@ -643,6 +651,8 @@ const getMoreMenuItems = () => [
 onMounted(async () => {
   loadPersons();
   checkFaceStats();
+  // The sidebar can be opened on a library that already has a merge to undo.
+  void refreshCanUndoMerge();
   
   // Check if indexing is already running and restore progress
   const [isRunning, progress] = await isFaceIndexing();
@@ -697,6 +707,10 @@ watch(
   () => revision.value,
   () => {
     void loadPersons(true, true);
+    // The cluster grid can merge or undo too, so the sidebar's undo entry
+    // point has to follow the same revision - otherwise the menu item stays
+    // disabled after a merge that happened in the grid.
+    void refreshCanUndoMerge();
   },
 );
 

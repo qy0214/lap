@@ -21,7 +21,13 @@
       <button v-if="selectedIds.size" class="btn btn-xs btn-ghost" @click="clearSelection()">
         {{ $t('menu.person.grid_clear_selection') }}
       </button>
-      <button v-if="canUndo" data-testid="undo-button" class="btn btn-xs btn-ghost" @click="undoMerge()">
+      <button
+        v-if="canUndo"
+        data-testid="undo-button"
+        class="btn btn-xs btn-ghost"
+        :disabled="undoing"
+        @click="undoMerge()"
+      >
         {{ $t('menu.person.undo_merge') }}
       </button>
     </div>
@@ -145,6 +151,9 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const selectedIds = ref<Set<number>>(new Set());
 const canUndo = ref(false);
+// The undo command pops the newest merge batch, so a second request while
+// the first one is still running would undo a second batch.
+const undoing = ref(false);
 
 // The merge dialog shows the picked clusters and waits while the merge runs.
 const selectedClusters = computed(() =>
@@ -235,9 +244,9 @@ async function confirmMerge(payload: { targetId: number; newName: string | null 
     mergeDialogOpen.value = false;
     clearSelection();
     // The revision reloads the grid and the sidebar, so the cluster list is
-    // fetched exactly once per change.
+    // fetched exactly once per change. The revision watcher also refreshes
+    // the undo state, so the merge is undoable right away.
     invalidateClusters();
-    await refreshUndoState();
     emit('merged', outcome);
   } catch (error) {
     toast.error(String(error));
@@ -247,18 +256,24 @@ async function confirmMerge(payload: { targetId: number; newName: string | null 
 }
 
 async function undoMerge() {
+  // A double click would send two undo commands: the second one would pop
+  // the batch before the first one, so the button is disabled instead.
+  if (undoing.value) return;
+  undoing.value = true;
   try {
     const restored = await undoLastPersonMerge();
     if (restored > 0) {
-      // The revision reloads the grid and the sidebar.
+      // The revision reloads the grid and the sidebar, and it refreshes the
+      // undo state as well.
       invalidateClusters();
-      await refreshUndoState();
       emit('undone', { restored });
     }
   } catch (error) {
     // The undo command rejects on a backend failure, so the user has to be
     // told - otherwise the click looks like it did nothing.
     toast.error(String(error));
+  } finally {
+    undoing.value = false;
   }
 }
 
@@ -297,6 +312,10 @@ watch(
   () => revision.value,
   () => {
     void loadClusters(true);
+    // The other panel can merge or undo too, so the undo entry point has to
+    // follow the same revision - otherwise the grid hides the undo button
+    // right after a merge that happened in the sidebar.
+    void refreshUndoState();
   },
 );
 

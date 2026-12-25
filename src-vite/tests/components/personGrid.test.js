@@ -195,6 +195,56 @@ describe('PersonGrid', () => {
     expect(request.offset).toBe(0);
   });
 
+  it('shows the undo entry point after another panel merged', async () => {
+    // The sidebar merged something: the grid itself never saw the merge.
+    hasPersonMergeUndo.mockResolvedValue(false);
+    const wrapper = mountGrid();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="undo-button"]').exists()).toBe(false);
+
+    // The shared revision changes and the merge history is not empty now.
+    hasPersonMergeUndo.mockResolvedValue(true);
+    usePersonBrowse().invalidateClusters();
+    await flushPromises();
+    await flushPromises();
+
+    // Without the undo state following the revision the toolbar would stay
+    // hidden and the merge would have no undo entry point at all.
+    expect(wrapper.find('[data-testid="undo-button"]').exists()).toBe(true);
+  });
+
+  it('ignores a second undo click while the request is in flight', async () => {
+    hasPersonMergeUndo.mockResolvedValue(true);
+    let releaseUndo = null;
+    undoLastPersonMerge.mockImplementation(
+      () => new Promise((resolve) => {
+        releaseUndo = resolve;
+      }),
+    );
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="undo-button"]').exists()).toBe(true);
+
+    await wrapper.find('[data-testid="undo-button"]').trigger('click');
+    await flushPromises();
+    expect(undoLastPersonMerge).toHaveBeenCalledTimes(1);
+    // The button is disabled while the command runs.
+    expect(wrapper.find('[data-testid="undo-button"]').element.disabled).toBe(true);
+
+    // A double click must not send a second undo command: that one would pop
+    // the batch before the first one.
+    await wrapper.find('[data-testid="undo-button"]').trigger('click');
+    await flushPromises();
+    expect(undoLastPersonMerge).toHaveBeenCalledTimes(1);
+
+    releaseUndo(2);
+    await flushPromises();
+    await flushPromises();
+    // The button is usable again once the command came back.
+    expect(wrapper.find('[data-testid="undo-button"]').element.disabled).toBe(false);
+  });
+
   it('reloads when the sort order changes', async () => {
     mountGrid();
     await flushPromises();
