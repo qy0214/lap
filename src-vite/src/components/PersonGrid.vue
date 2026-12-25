@@ -18,7 +18,11 @@
     </div>
 
     <!-- cluster grid -->
-    <div class="grow overflow-y-auto px-3 pb-6 pt-3" @scroll="handleScroll">
+    <div
+      data-testid="cluster-grid"
+      class="grow overflow-y-auto px-3 pb-6 pt-3"
+      @scroll="handleScroll"
+    >
       <div
         class="grid gap-3"
         style="grid-template-columns: repeat(auto-fill, minmax(160px, 1fr))"
@@ -124,17 +128,28 @@ const merging = ref(false);
 let loadToken = 0;
 
 async function loadClusters(reset = true) {
-  if (!reset && (!hasMore.value || loadingMore.value)) return;
+  // An append must not start while another load is in flight: it would take
+  // its offset from a list that the running load is about to replace.
+  if (!reset && (loading.value || loadingMore.value || !hasMore.value)) return;
   const token = ++loadToken;
   if (reset) {
     loading.value = true;
+    // A reset supersedes an append that is still running, so its busy flag
+    // goes with it.
+    loadingMore.value = false;
+    // The old rows and the old "has more" flag belong to the previous
+    // query, so they must not survive into the new result.
+    clusters.value = [];
+    hasMore.value = false;
   } else {
     loadingMore.value = true;
   }
   try {
+    // The offset always comes from the list that is on screen right now.
+    const offset = reset ? 0 : clusters.value.length;
     const page = await getPersonsPage({
       sort: config.settings.personSort,
-      offset: reset ? 0 : clusters.value.length,
+      offset,
       limit: PERSON_PAGE_SIZE,
       search: search.value.trim(),
       refreshSummary: null,
@@ -182,16 +197,32 @@ async function refreshUndoState() {
 }
 
 async function undoMerge() {
-  const restored = await undoLastPersonMerge();
-  if (restored > 0) {
-    toast.success(String(restored));
-    await loadClusters(true);
-    await refreshUndoState();
+  try {
+    const restored = await undoLastPersonMerge();
+    if (restored > 0) {
+      toast.success(String(restored));
+      await loadClusters(true);
+      await refreshUndoState();
+    }
+  } catch (error) {
+    // The undo command rejects on a backend failure, so the user has to be
+    // told - otherwise the click looks like it did nothing.
+    toast.error(String(error));
   }
 }
 
 watch(
   () => search.value,
+  () => {
+    // The picked persons may not even be in the new result, so the selection
+    // is dropped together with the old rows.
+    clearSelection();
+    void loadClusters(true);
+  },
+);
+
+watch(
+  () => config.settings.personSort,
   () => {
     void loadClusters(true);
   },

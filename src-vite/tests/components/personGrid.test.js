@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
 
 const { invoke, getPersonsPage, hasPersonMergeUndo } = vi.hoisted(() => ({
@@ -26,6 +26,7 @@ vi.mock('@/common/api', () => ({
   mergePersonsBatch: async () => null,
 }));
 
+import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import PersonGrid from '@/components/PersonGrid.vue';
 
@@ -36,28 +37,39 @@ const CLUSTER = {
   thumbnail: null,
 };
 
+let mounted = null;
+
 function mountGrid() {
-  return shallowMount(PersonGrid, {
+  mounted = shallowMount(PersonGrid, {
     global: {
       mocks: {
         $t: (key, params) => (params ? key + ':' + JSON.stringify(params) : key),
       },
     },
   });
+  return mounted;
 }
+
+// The grid watches the shared search term and the sort order, so a grid that
+// is still mounted would keep reloading behind the test that is running.
+afterEach(() => {
+  mounted?.unmount();
+  mounted = null;
+});
 
 describe('PersonGrid', () => {
   beforeEach(() => {
     getPersonsPage.mockReset();
     getPersonsPage.mockResolvedValue({ persons: [CLUSTER], has_more: false, total: 1 });
     hasPersonMergeUndo.mockResolvedValue(false);
+    config.settings.personSort = 0;
     usePersonBrowse().reset();
   });
 
   it('loads the first page of clusters on mount', async () => {
     mountGrid();
     await flushPromises();
-    expect(getPersonsPage).toHaveBeenCalled();
+    expect(getPersonsPage).toHaveBeenCalledTimes(1);
     const request = getPersonsPage.mock.calls[0][0];
     expect(request.offset).toBe(0);
     expect(request.limit).toBe(100);
@@ -71,7 +83,7 @@ describe('PersonGrid', () => {
     usePersonBrowse().search.value = 'ann';
     await flushPromises();
     await flushPromises();
-    expect(getPersonsPage).toHaveBeenCalled();
+    expect(getPersonsPage).toHaveBeenCalledTimes(1);
     const request = getPersonsPage.mock.calls[0][0];
     expect(request.search).toBe('ann');
     expect(request.offset).toBe(0);
@@ -95,5 +107,69 @@ describe('PersonGrid', () => {
     await flushPromises();
     expect(wrapper.emitted('open-person')).toBeFalsy();
     expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
+  });
+
+  it('keeps the new search results when an append races the reload', async () => {
+    const newRow = { id: 21, name: 'Person 21', count: 4, thumbnail: null };
+    const staleRow = { id: 99, name: 'Stale row', count: 1, thumbnail: null };
+
+    let resolveReload = null;
+    getPersonsPage.mockImplementation((request) => {
+      if (request.search === 'ann') {
+        // The reload of the new search term is held back, so the scroll
+        // handler can ask for the next page while it is still in flight.
+        return new Promise((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      if (request.offset > 0) {
+        // The stale append: rows that belong to the previous query.
+        return Promise.resolve({ persons: [staleRow], has_more: false, total: 3 });
+      }
+      return Promise.resolve({ persons: [CLUSTER], has_more: true, total: 2 });
+    });
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="cluster-cell-7"]').exists()).toBe(true);
+
+    usePersonBrowse().search.value = 'ann';
+    await flushPromises();
+    expect(resolveReload).not.toBeNull();
+
+    // The scroll handler asks for the next page while the reload is running.
+    await wrapper.find('[data-testid="cluster-grid"]').trigger('scroll');
+    expect(getPersonsPage).toHaveBeenCalledTimes(2);
+    expect(getPersonsPage.mock.calls.every(([request]) => request.offset === 0)).toBe(true);
+
+    resolveReload({ persons: [newRow], has_more: false, total: 1 });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="cluster-cell-21"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="cluster-cell-7"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="cluster-cell-99"]').exists()).toBe(false);
+  });
+
+  it('clears the selection when the search term replaces the list', async () => {
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="cluster-check-7"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
+
+    usePersonBrowse().search.value = 'ann';
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
+  });
+
+  it('reloads when the sort order changes', async () => {
+    mountGrid();
+    await flushPromises();
+    getPersonsPage.mockClear();
+    config.settings.personSort = 1;
+    await flushPromises();
+    expect(getPersonsPage).toHaveBeenCalledTimes(1);
+    expect(getPersonsPage.mock.calls[0][0].sort).toBe(1);
   });
 });
