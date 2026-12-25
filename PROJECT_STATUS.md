@@ -178,6 +178,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **Vue 模板只解包顶层 ref**：`personBrowse.showGrid` 这种「对象里的 ref」在模板里**不解包** → 网格会常显、「返回网格」按钮永不出现；必须写顶层 `const { level: personBrowseLevel, showGrid: personBrowseShowGrid } = usePersonBrowse()`。
 - **人物数量口径有两套**：`Person::get_page` 的 `count` 是 `COUNT(DISTINCT a.id)`＝去重后的可见**文件**数；`Person::get_all` 的 `count` 是 `COUNT(f.id)`＝**脸**数。左栏人物列表与簇网格都走 `getPersonsPage`（＝照片数），所以网格上的数字是「照片数」不是「脸数」；只有 `SmartAlbumEdit` 走的 `getPersons` 是脸数。要改语义会连带改掉排序口径。
 - **模块作用域读 Pinia store 会白屏**：`usePersonBrowse` 的 watcher 必须惰性注册（首次调用时才读 store），否则 `config.js` 的惰性 getter 保护被绕过，import 阶段就炸。
+- **撤销的并发保护靠前端按钮**：后端 `undo_last_merge_batch` 用的是**延迟事务**（`unchecked_transaction`），历史行已经在事务内读，但真正重叠的两个撤销里第二个可能拿到 SQLite 锁错误而不是干净的 0——产品级的保护是网格撤销按钮的 in-flight 禁用（`undoing` ref）。要更强的保证得换成 `BEGIN IMMEDIATE`。
 
 ## 8. 相关文档
 
@@ -218,7 +219,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **`lap ep-status [--force]`（本轮）**：打印偏好、实际后端、设备与逐项探测结果，便于现场排障与回归核对。
 - **第三轮独立审计（只读 verifier）的 10 处修复（本轮）**：M1–M6 全部判定 FIXED，新发现 10 处并全部修掉——GPU 运行期失败现在会把**已发布的决策**就地降级为 CPU（保留年龄与探测历史）；DirectML 探测结果进探测历史（无 CUDA 加速包的机器不再是空历史）；强制 CPU 的运行轮不再重置决策的过期时钟、也不再丢掉历史（缓存决策的年龄/历史提升到探测分支之外）；设置页挂载后会持续轮询，启动后台探测的结果不会永远不显示；状态读取失败不再把「强制 CUDA」写进用户配置（旧值 `gpu`→`cuda` 的归一化移到配置加载阶段，挂载时只在状态真的读到时才镜像）；身份映射表的重复键现在报错（不再静默覆盖）、行内 `#` 注释不再让整行硬报错；另修 2 处编译级问题（`EpKind` 参数作用域、一个漏改的调用点）。
 - **第四轮独立审计（只读 verifier）的 5 处修复（本轮）**：判定第三轮的 10 处全部 FIXED，又找出 5 处低severity问题并修掉——探测历史改为「真正探测时先清空」（不再一轮轮累加、`ep_decision.json` 不再无限增长）；自动模式下没有可用 GPU 的机器不再每轮索引都重探一次（没装加速包时缓存的 CPU 决策也复用，30 天过期恢复有效）；CPU 基线探测失败时不再被记成成功；「CPU 偏好否决缓存 GPU 决策」的单测改成真正走到否决分支；身份映射表的行内注释改为「前面是任意空白字符的 #」（Tab 分隔也能用）。此外「重新探测」按钮改成后台探测 + 页面轮询，不再阻塞界面。
-- **当前门禁**：Rust 单测 **610 passed / 0 failed / 14 ignored**（**须 `RUST_TEST_THREADS=1`，并行有与本分支无关的环境性 flaky**）；`cargo clippy --all-targets -- -D warnings` 通过（顺带修掉 v0.0.11 遗留的 4 处：IncrementalFaceAssigner::load 死代码删除、Person.vue 两处 `@click` 包装、`get_all_for_clustering_tagged` type_complexity allow）；`count_unwraps` 154≤166；cast 基线 21/33/44 → **33/36/53**（truncation 比上轮基线 34 少 1，其余持平，只降不升）；前端 `typecheck`/`typecheck:vue`/`typecheck:js` 0 错误，`test:all` **573 passed**（新增 3 条后端迁移测试），`test:component` 15 文件 / 69 用例，`test:locales` 通过，`build` 通过；真机 GPU 对照测试（`--ignored`）通过。
+- **当前门禁**：Rust 单测 **611 passed / 0 failed / 14 ignored**（**须 `RUST_TEST_THREADS=1`，并行有与本分支无关的环境性 flaky**）；`cargo clippy --all-targets -- -D warnings` 通过（顺带修掉 v0.0.11 遗留的 4 处：IncrementalFaceAssigner::load 死代码删除、Person.vue 两处 `@click` 包装、`get_all_for_clustering_tagged` type_complexity allow）；`count_unwraps` 154≤166；cast 基线 21/33/44 → **33/36/53**（truncation 比上轮基线 34 少 1，其余持平，只降不升）；前端 `typecheck`/`typecheck:vue`/`typecheck:js` 0 错误，`test:all` **573 passed**（新增 3 条后端迁移测试），`test:component` 15 文件 / 84 用例，`test:locales` 通过，`build` 通过；真机 GPU 对照测试（`--ignored`）通过。
 
 ### 9.2 尚未验证（不得当作结论）
 
@@ -258,9 +259,10 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
   - 小脸自适应多尺度重裁剪（按人脸框选择目标尺寸，必要时原图裁剪）、姿态/遮挡质量判断；⚠️ 验证只能在 **P0-1 人工标注集**上做——测试图库的小脸子集只能给出工程观测（量级、耗时、崩溃与否），不能用来证明召回/精度收益；A/B 评估多尺度 TTA 的成本收益同样需要标注集。
 - **P2-3 上下文增强**
   - 评估连拍/时间邻近/视频轨迹约束；保持文件夹弱先验且不解析名称、不让文件夹覆盖模型结论。
-- **A-2 簇网格体验收尾**（🟡 A 已落地，见 §9.6）
-  - ⏳ 文件型工具栏（筛选/排序/网格尺寸/选择模式/去重/信息面板）在簇网格层仍然可见，但它作用的是**被隐藏的文件列表**——收尾时要么在网格层隐藏，要么把它们接到簇网格上。
-  - ⏳ 网格的「撤销上次合并」按钮在外部失效（左栏合并/索引完成）后不会刷新；网格层标题在「从未打开过任何人物」时为空，工具栏作用域回落成「All files」。
+- **A-2 簇网格体验收尾**（✅ 已闭环，见 §9.6）
+  - ✅ 文件型工具栏（筛选/排序/网格尺寸/选择模式/去重/信息面板）在簇网格层已隐藏，只保留地图开关——地图视图是全局设置，藏起来会把已经开着地图的用户困在地图视图里。
+  - ✅ 网格的「撤销上次合并」按钮现在跟着共享 revision 刷新，左栏的撤销入口也一样：**左栏合并之后两个撤销入口都还在**（这是最终评审判定的阻断项）。
+  - ✅ 网格层标题现在显示「People」，工具栏作用域不再回落成「All files」。
 - **B 3D 球形人物视图**（⏸ 待排期）：设计文档 §6.4 已把 renderer 接口边界留好（`PersonGrid` 只消费「簇数组 + 选中集合 + 事件」），B 落地时新增 SphereRenderer + 切换开关，**A 不需要改**。
 - **C 情景聚类**（⏸ 待排期）：与人脸聚类解耦的另一种聚类维度，独立设计，不在 A 的范围内。
 - **长期约束**：禁止 AB 开关/回退兼容层；改动真实库前备份；回复中文；不把未实测指标当结论；图库文件任何情况下不移动/不改名。
@@ -332,5 +334,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **与 P0-1 的关系**：**迁移 38 归 A**，P0-1 的 `cluster_snapshots` / `persons.reviewed_at` 迁移**顺延为 39**；P0-1 的计划文档 `docs/superpowers/plans/2026-12-25-p0-1-human-annotation-eval.md` **已按 A 改写**（2026-12-26）：迁移改为 **39**、**复用** A 的合并原语（`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `merge_persons_batch`），**不会有第二份合并实现**；P0-1 剩下的产品工作只有**确认标记**（拖拽合并按 A 的决定「用复选框，不用拖拽」**不做**）。
 
-**没做的**：桌面 GUI 端到端点击验证（本机无可用 GUI 自动化，见 §9.2 第 7 条）；簇网格层的文件型工具栏仍然可见、且网格的撤销按钮不会随外部失效刷新（见 §9.4 A-2）；拆分与确认标记仍只在左栏。
+**没做的**：桌面 GUI 端到端点击验证（本机无可用 GUI 自动化，见 §9.2 第 7 条）；拆分与确认标记仍只在左栏。
+
+**最终评审与收尾（2026-12-26）**：全分支评审（`c6d5ceda..45de83a3`）判定「Needs fixes」，挑出 9 项并全部修完（`7c828539` 撤销入口两边都可达、`0f6a44d1` 左栏合并/撤销失败弹 toast、`c5883211` 撤销在事务内读历史、`7e5cc980` 网格层隐藏文件控件 + 标题改「People」、`8112dc19` 网格层不被侧栏动作带跑 + 弹框按 id 重置 + §4.2 兜底、`5828109c` 合并后先切到保留者再刷新列表），复核结论「全部 findings addressed，无新的 Critical/Important」。最终门禁：Rust 单测 **611 passed / 0 failed / 14 ignored**、clippy 0 警告、unwrap 154≤166、cast **33/36/53**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 84 用例**、`test:locales` 通过、`build` 通过、release 构建通过。
 
