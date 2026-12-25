@@ -385,7 +385,9 @@ async function assignSelected(targetId: number | null, newName: string) {
       (face: any) => !ids.includes(face.face_id),
     );
     await refreshUnassignedCount();
-    await loadPersons();
+    // The faces moved to another person, so the cluster list changed: the
+    // sidebar and the grid reload through the revision.
+    invalidateClusters();
   } finally {
     unassignedLoading.value = false;
   }
@@ -396,7 +398,8 @@ async function clickUndoMerge() {
     const undone = await undoLastPersonMerge();
     if (undone > 0) {
       await refreshUnassignedCount();
-      await loadPersons();
+      // The undo brought a person back, so the cluster list changed.
+      invalidateClusters();
     }
   } catch (e) {
     console.error('undoLastPersonMerge error:', e);
@@ -451,7 +454,7 @@ const hasMorePersons = ref(false);
 const allPersonCount = ref(0);
 // The search term is shared with the cluster grid, so both panels filter
 // on the same query.
-const { search: personSearch, openPerson, revision } = usePersonBrowse();
+const { search: personSearch, openPerson, revision, invalidateClusters } = usePersonBrowse();
 // Disable search only for a truly empty library; never lock it on a zero-match
 // search (allPersonCount now reflects the query), so the user can always clear it.
 const personSearchDisabled = computed(
@@ -602,14 +605,13 @@ async function confirmMergePersons() {
     const selectedWasSource = selectedPerson.value?.id === source.id
       || libConfig.person?.id === source.id;
     closeMergeDialog();
-    if (selectedWasSource && libConfig.person) {
-      libConfig.person.id = target.id;
-      libConfig.person.name = target.name;
-    }
-    await loadPersons();
+    // The merged person is gone, so the cluster list changed: the sidebar
+    // and the grid reload through the revision.
+    invalidateClusters();
     if (selectedWasSource) {
-      const preserved = allPersons.value.find((p: any) => p.id === target.id);
-      if (preserved) selectPerson(preserved);
+      // The source was merged into the target, so the scope follows the
+      // target - openPerson reloads the target's photos.
+      selectPerson(target);
     }
   } finally {
     mergeBusy.value = false;
@@ -662,7 +664,8 @@ onMounted(async () => {
     isIndexing.value = false;
     indexProgress.value = { current: 0, total: 0, faces_found: 0, phase: 'indexing' };
     clusterProgress.value = { phase: '', current: 0, total: 0 };
-    loadPersons(); // Reload persons after indexing completes
+    // Reload persons after indexing completes - the clusters were rebuilt.
+    invalidateClusters();
     checkFaceStats();
   });
   
@@ -863,7 +866,8 @@ async function clickIndexFaces(modelProfile?: string) {
     const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
     const clusterEpsilon = useProfileDefaults ? null : (thresholds[thresholdIndex] ?? 0.60);
     await indexFaces(clusterEpsilon, undefined, modelProfile, face?.autoCalibrate !== false);
-    await loadPersons();
+    // The indexing rebuilds the clusters, so the cluster list changed.
+    invalidateClusters();
     await checkFaceStats();
   } catch (e) {
     console.error('indexFaces error:', e);
@@ -899,7 +903,8 @@ async function onResetFacesConfirm() {
     personSearchTimer = null;
   }
   allPersonCount.value = 0;
-  await loadPersons();
+  // The reset dropped every cluster, so the cluster list changed.
+  invalidateClusters();
   checkFaceStats();
 }
 

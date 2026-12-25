@@ -11,6 +11,10 @@ const search = ref('');
 // Bumped whenever the cluster list changed elsewhere (a merge, an undo), so
 // the people sidebar can reload without the grid knowing about it.
 const revision = ref(0);
+// Bumped on every "open person" action, even when the id did not change.
+// Writing libConfig.person.id alone does not reload anything, so the content
+// area needs a signal that a person was opened.
+const openRequest = ref(0);
 
 // The store proxies in @/common/config only work once Pinia is installed, so
 // the watchers must not read them while this module is evaluated. They are
@@ -69,6 +73,9 @@ export function usePersonBrowse() {
     libConfig.person.id = personId;
     libConfig.person.name = personName ?? null;
     level.value = 'photos';
+    // The scope changed, so the content area has to load this person's
+    // photos - the id alone would not trigger a reload.
+    openRequest.value += 1;
   }
 
   function backToGrid() {
@@ -93,6 +100,7 @@ export function usePersonBrowse() {
     backToGrid,
     reset,
     revision,
+    openRequest,
     invalidateClusters,
   };
 }

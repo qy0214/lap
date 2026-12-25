@@ -181,6 +181,20 @@ describe('PersonGrid', () => {
     expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
   });
 
+  it('reloads when the cluster list changed elsewhere', async () => {
+    const wrapper = mountGrid();
+    await flushPromises();
+    getPersonsPage.mockClear();
+
+    // The sidebar merged or undid something: the shared revision changes.
+    usePersonBrowse().invalidateClusters();
+    await flushPromises();
+
+    expect(getPersonsPage).toHaveBeenCalledTimes(1);
+    const request = getPersonsPage.mock.calls[0][0];
+    expect(request.offset).toBe(0);
+  });
+
   it('reloads when the sort order changes', async () => {
     mountGrid();
     await flushPromises();

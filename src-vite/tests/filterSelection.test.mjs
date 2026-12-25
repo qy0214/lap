@@ -43,7 +43,10 @@ function fixture(index = 1) {
   const selectedCount = ref(0);
   const selectedSize = ref(0);
   const selectedFileIds = new Set();
-  const deps = { config, libConfig, selectedItemIndex, fileList, contentReady, totalFileCount, watch, ref,
+  // The scope watcher reads the browse open request, so the sliced code
+  // needs the shared state it comes from.
+  const personBrowse = { openRequest: ref(0) };
+  const deps = { config, libConfig, personBrowse, selectedItemIndex, fileList, contentReady, totalFileCount, watch, ref,
     selectMode, selectedCount, selectedSize, selectedFileIds, scrollPosition: ref(0), console,
     suppressImageViewerSync: false, pendingRestoreScrollTop: ref(null), syncSelectionToImageViewer() {},
     showQuickView: ref(false),

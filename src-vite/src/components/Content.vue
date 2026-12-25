@@ -7647,6 +7647,7 @@ watch(
     album: [libConfig.album.id, libConfig.album.folderId, libConfig.album.folderPath, libConfig.album.selected],
     smartAlbum: [libConfig.smartAlbum.type, libConfig.smartAlbum.id],
     personId: libConfig.person.id,
+    personOpenRequest: personBrowse.openRequest.value,
     calendar: [config.calendar.view, libConfig.calendar.year, libConfig.calendar.month, libConfig.calendar.date],
     tagId: libConfig.tag.id,
     tagFilter: [libConfig.tag.multi, libConfig.tag.matchAny, libConfig.tag.selectedIds],
@@ -7689,6 +7690,7 @@ watch(
     config.settings.showSubfolderFiles,                                            // album folder view
     config.settings.folderSort, config.settings.calendarSort, config.settings.locationSort, config.settings.cameraSort, config.search.groupBy, // group sorting and filtering (tag/person sorts only affect their sidebars, not content grouping)
     libConfig.person.id,                                                              // person
+    personBrowse.openRequest.value,                                                   // an "open person" action reloads that person's photos
     config.calendar.view, libConfig.calendar.year, libConfig.calendar.month, libConfig.calendar.date, // calendar
     libConfig.tag.id, libConfig.tag.activateTick, libConfig.tag.multi, libConfig.tag.matchAny, JSON.stringify(libConfig.tag.selectedIds || []), // tag
     libConfig.location.cc, libConfig.location.admin1, libConfig.location.name,                               // location
@@ -7729,6 +7731,22 @@ watch(
   }, 
   { immediate: true }
 );
+
+// The people section shows every cluster on the grid level and a single
+// person on the photo level, so the title follows the browse level.
+function personSectionTitle(): string {
+  if (personBrowseLevel.value === 'photos' && libConfig.person.name) return libConfig.person.name;
+  return `${localeMsg.value.sidebar.people}`;
+}
+
+// Leaving the photo layer goes back to the cluster grid, so the title must
+// not stay on the person that was open.
+watch(personBrowseLevel, (level) => {
+  if (level !== 'grid') return;
+  if (tempViewMode.value !== 'none') return;
+  if (config.main.sidebarIndex !== SIDEBAR.PERSON) return;
+  contentTitle.value = `${localeMsg.value.sidebar.people}`;
+});
 
 watch(
   () => uiStore.countUpdateTick,
@@ -9797,7 +9815,7 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
       contentTitle.value = "";
       showEmptyContent(requestId);
     } else {
-      contentTitle.value = libConfig.person.name || `${localeMsg.value.sidebar.people}`;
+      contentTitle.value = personSectionTitle();
       restoreViewFocus(['person', Number(libConfig.person.id)]);
       getFileList({ personId: libConfig.person.id }, requestId);
     }
@@ -9973,16 +9991,9 @@ function handleNavigatePerson(payload: { personId: number; personName: string })
 function handleOpenPersonFromGrid(payload: { personId: number; personName: string | null }) {
   const personId = Number(payload.personId || 0);
   if (!personId) return;
-  // The scope watcher only reloads when the id changes, so opening the same
-  // person again after another view replaced the file list needs an explicit
-  // load.
-  const changed = libConfig.person?.id !== personId;
+  // The open request makes the scope watcher load this person's photos, even
+  // when the id did not change.
   personBrowse.openPerson(personId, payload.personName);
-  if (changed) return;
-  const requestId = ++currentContentRequestId;
-  showLoadingContent(requestId);
-  contentTitle.value = payload.personName || localeMsg.value.sidebar.people;
-  getFileList({ personId }, requestId);
 }
 
 function handleGridMerged(payload: { target_id: number; merged_persons: number }) {

@@ -136,7 +136,7 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
-const { search, invalidateClusters } = usePersonBrowse();
+const { search, revision, invalidateClusters } = usePersonBrowse();
 
 const clusters = ref<Cluster[]>([]);
 const total = ref(0);
@@ -234,10 +234,10 @@ async function confirmMerge(payload: { targetId: number; newName: string | null 
     if (!outcome) return;
     mergeDialogOpen.value = false;
     clearSelection();
-    await loadClusters(true);
-    await refreshUndoState();
-    // The sidebar lists the same persons, so it has to reload too.
+    // The revision reloads the grid and the sidebar, so the cluster list is
+    // fetched exactly once per change.
     invalidateClusters();
+    await refreshUndoState();
     emit('merged', outcome);
   } catch (error) {
     toast.error(String(error));
@@ -250,9 +250,9 @@ async function undoMerge() {
   try {
     const restored = await undoLastPersonMerge();
     if (restored > 0) {
-      await loadClusters(true);
-      await refreshUndoState();
+      // The revision reloads the grid and the sidebar.
       invalidateClusters();
+      await refreshUndoState();
       emit('undone', { restored });
     }
   } catch (error) {
@@ -287,6 +287,15 @@ watch(
     // The picked persons may not even be in the new order, so the selection
     // is dropped together with the old rows.
     clearSelection();
+    void loadClusters(true);
+  },
+);
+
+// The sidebar can change the cluster list too (a merge, an undo, a new
+// indexing run), so the grid reloads with it.
+watch(
+  () => revision.value,
+  () => {
     void loadClusters(true);
   },
 );
