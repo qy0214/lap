@@ -325,6 +325,7 @@ fn flush_pending_face_writes(
     db_conn: &rusqlite::Connection,
     pending: &mut Vec<PendingFaceWrite>,
     total_faces: &mut usize,
+    model_tag: &str,
 ) -> Vec<StoredFaceRow> {
     let mut stored: Vec<StoredFaceRow> = Vec::new();
     if pending.is_empty() {
@@ -344,7 +345,8 @@ fn flush_pending_face_writes(
             continue;
         }
         for (bbox_json, embedding) in faces {
-            match t_sqlite::Face::add_with_conn(&tx, *file_id, bbox_json, embedding) {
+            match t_sqlite::Face::add_with_conn_tagged(&tx, *file_id, bbox_json, embedding, model_tag)
+            {
                 Ok(face_id) => {
                     *total_faces += 1;
                     // P1-1: keep the new face for the incremental assigner so
@@ -1181,20 +1183,34 @@ impl FaceEngine {
     /// Load models with an explicit execution provider. GPU providers are
     /// strict: if the provider cannot be initialized the call fails so the
     /// worker can fall back to CPU instead of silently running a CPU session.
+    /// `profile`: None/"fast" = buffalo_s (det_500m + MobileFaceNet, default),
+    /// Some("accurate") = buffalo_l (det_10g + ArcFace R50). The detector path
+    /// already auto-prefers det_10g when present; the profile pins the
+    /// embedding model and is recorded on every face row.
     pub fn load_models_from_dir_with_ep(
         &mut self,
         model_dir: &std::path::Path,
         intra_threads: usize,
         ep: crate::t_ep::EpKind,
         device_id: i32,
+        profile: Option<&str>,
     ) -> Result<(), String> {
         use crate::t_ep::EpKind;
         if self.detection_model.is_some() {
             return Ok(());
         }
 
-        let detection_model_path = detect_model_path(model_dir);
-        let embedding_model_path = model_dir.join(t_common::EMBEDDING_MODEL);
+        let accurate = profile == Some("accurate");
+        let detection_model_path = if accurate {
+            model_dir.join(t_common::DETECTION_MODEL_HQ)
+        } else {
+            detect_model_path(model_dir)
+        };
+        let embedding_model_path = model_dir.join(if accurate {
+            t_common::EMBEDDING_MODEL_ACC
+        } else {
+            t_common::EMBEDDING_MODEL
+        });
 
         if !detection_model_path.exists() {
             return Err(format!(
@@ -1240,7 +1256,7 @@ impl FaceEngine {
         } else {
             crate::t_ep::EpKind::Cpu
         };
-        self.load_models_from_dir_with_ep(model_dir, intra_threads, ep, device_id)
+        self.load_models_from_dir_with_ep(model_dir, intra_threads, ep, device_id, None)
     }
 
     /// Detect faces implementation (from DynamicImage)
@@ -1841,16 +1857,58 @@ pub fn run_face_indexing(
     cluster_epsilon: Option<f32>,
     acceleration: Option<String>,
     cluster_mode: Option<String>,
+    model_profile: Option<String>,
 ) -> Result<(), String> {
     use crate::t_ep::EpKind;
     let cancel_token = cancel_token_struct.0.clone();
     let status_token = status_token_struct.0.clone();
     let progress_token = progress_token_struct.0.clone();
-    // Use provided epsilon or default to 0.60 (cosine similarity ≥ 0.40).
-    // The labelled face-eval set measured ~0.385 similarity at 1% FAR with
-    // flip-TTA embeddings, so this keeps high precision while recovering
-    // more genuine pairs than the previous 0.55 distance default.
-    let epsilon = cluster_epsilon.unwrap_or(0.60);
+
+    // Model profile: "accurate" runs buffalo_l (det_10g + ArcFace R50);
+    // anything else runs buffalo_s (det_500m + MobileFaceNet). The profile
+    // decides the default clustering epsilon too: R50's genuine-pair
+    // similarity sits higher, so the accurate profile clusters tighter.
+    let accurate = model_profile.as_deref() == Some("accurate");
+    let worker_profile: &str = if accurate { "accurate" } else { "fast" };
+    let embedding_tag: &str = if accurate {
+        t_common::EMBEDDING_TAG_ACC
+    } else {
+        t_common::EMBEDDING_TAG_FAST
+    };
+    let profile_default_epsilon = if accurate {
+        t_common::DEFAULT_EPSILON_ACC
+    } else {
+        t_common::DEFAULT_EPSILON_FAST
+    };
+
+    // Switching profiles changes the embedding space, so stale rows of the
+    // other profile must go before anything else runs. Named people are
+    // deleted along with the rest of the graph: cluster structure across
+    // embedding spaces is not comparable, and the merge-history table keeps
+    // the last merge undoable only within one space.
+    let stale_rows = crate::t_sqlite::Face::count_other_embedding_model(embedding_tag)?;
+    if stale_rows > 0 {
+        eprintln!(
+            "[face-index] profile switch: dropping {stale_rows} face rows tagged `{}`",
+            if accurate { "mbf" } else { "r50" }
+        );
+        crate::t_sqlite::Face::reset_all()?;
+        let _ = app_handle.emit(
+            "face_index_finished",
+            serde_json::json!({
+                "total_faces": 0,
+                "total_persons": 0,
+                "cancelled": false,
+                "profile_reset": true
+            }),
+        );
+    }
+
+    // Use provided epsilon or the profile default. The labelled face-eval set
+    // measured ~0.385 similarity at 1% FAR with flip-TTA MBF embeddings, so
+    // the fast profile keeps high precision while recovering more genuine
+    // pairs than the previous 0.55 distance default.
+    let epsilon = cluster_epsilon.unwrap_or(profile_default_epsilon);
     let accel_mode = FaceAccelMode::parse(acceleration.as_deref());
 
     let scan_library_id = crate::t_config::current_library_id()?;
@@ -1865,7 +1923,7 @@ pub fn run_face_indexing(
         None
     } else {
         crate::t_cmds::with_current_library(&scan_library_id, || {
-            t_cluster::IncrementalFaceAssigner::load(epsilon)
+            t_cluster::IncrementalFaceAssigner::load_tagged(epsilon, embedding_tag)
         })
         .unwrap_or(None)
     };
@@ -2165,6 +2223,7 @@ pub fn run_face_indexing(
                                 intra_threads,
                                 worker_ep,
                                 worker_device,
+                                Some(worker_profile),
                             ),
                             None => Err("models resource directory unavailable".to_string()),
                         };
@@ -2183,6 +2242,7 @@ pub fn run_face_indexing(
                                         intra_threads,
                                         EpKind::Cpu,
                                         0,
+                                        Some(worker_profile),
                                     ) {
                                         eprintln!(
                                             "Face worker failed to load models on CPU: {cpu_err}"
@@ -2231,7 +2291,13 @@ pub fn run_face_indexing(
                         loaded = false;
                         if let Some(dir) = worker_model_dir.as_deref()
                             && engine
-                                .load_models_from_dir_with_ep(dir, intra_threads, EpKind::Cpu, 0)
+                                .load_models_from_dir_with_ep(
+                                    dir,
+                                    intra_threads,
+                                    EpKind::Cpu,
+                                    0,
+                                    Some(worker_profile),
+                                )
                                 .is_ok()
                         {
                             loaded = true;
@@ -2562,6 +2628,7 @@ pub fn run_face_indexing(
                             &db_conn,
                             &mut pending_writes,
                             &mut total_faces,
+                            embedding_tag,
                         );
                         // P1-1: attach freshly stored faces to existing
                         // people right away so imports land organized.
@@ -2622,7 +2689,7 @@ pub fn run_face_indexing(
             let _ = worker.join();
         }
         let stored_faces =
-            flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces);
+            flush_pending_face_writes(&db_conn, &mut pending_writes, &mut total_faces, embedding_tag);
         if let Some(assigner) = incremental_assigner.as_mut() {
             for row in stored_faces {
                 let _ = assigner.assign(row.face_id, &row.embedding, row.quality);

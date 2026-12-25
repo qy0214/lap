@@ -847,7 +847,8 @@
       "unassigned_empty": "没有未分组的人脸——都已归位",
       "load_more": "加载更多",
       "undo_merge": "撤销上次合并",
-      "detach_from_person": "将所选照片中的人脸移出人物"
+      "detach_from_person": "将所选照片中的人脸移出人物",
+      "index_faces_hq": "人脸索引（高精度）"
     },
     "tag": {
       "rename": "重命名",

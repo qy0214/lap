@@ -847,7 +847,8 @@
       "unassigned_empty": "No unassigned faces — everything is organized",
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
-      "detach_from_person": "Remove faces from person"
+      "detach_from_person": "Remove faces from person",
+      "index_faces_hq": "Indexer les visages (haute précision)"
     },
     "tag": {
       "rename": "Renommer",

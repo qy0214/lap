@@ -6513,6 +6513,7 @@ pub fn index_faces(
     cluster_epsilon: Option<f32>,
     acceleration: Option<String>,
     cluster_mode: Option<String>,
+    model_profile: Option<String>,
 ) -> Result<(), String> {
     t_face::run_face_indexing(
         app_handle,
@@ -6523,6 +6524,7 @@ pub fn index_faces(
         cluster_epsilon,
         acceleration,
         cluster_mode,
+        model_profile,
     )
 }
 

@@ -459,7 +459,13 @@ impl IncrementalFaceAssigner {
     /// library. `None` when nothing is assigned yet (the first index run
     /// must go through the full clustering).
     pub fn load(threshold: f32) -> Result<Option<Self>, String> {
-        let rows = Face::get_all_for_clustering()?;
+        Self::load_tagged(threshold, t_common::EMBEDDING_TAG_FAST)
+    }
+
+    /// Centroids over one embedding-model tag only. Vectors from different
+    /// models live in different spaces and must never be averaged together.
+    pub fn load_tagged(threshold: f32, model_tag: &str) -> Result<Option<Self>, String> {
+        let rows = Face::get_all_for_clustering_tagged(model_tag)?;
         // person_id -> (weighted embedding sum, weight sum)
         let mut map: HashMap<i64, (Vec<f32>, f32)> = HashMap::new();
         for (face_id, _file_id, embedding_bytes, bbox, _folder, _root) in &rows {

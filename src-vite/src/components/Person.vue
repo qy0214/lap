@@ -497,6 +497,12 @@ const personPanelMenuItems = computed(() => [
     action: () => clickIndexFaces(),
     disabled: isIndexing.value,
   },
+  {
+    label: localeMsg.value.menu.person.index_faces_hq,
+    icon: IconUpdate,
+    action: () => clickIndexFaces('accurate'),
+    disabled: isIndexing.value,
+  },
   { label: "-", action: null },
   {
     label: localeMsg.value.menu.person.reset_index,
@@ -826,7 +832,7 @@ async function clickDeletePerson() {
 }
 
 // Called from title bar context menu
-async function clickIndexFaces() {
+async function clickIndexFaces(modelProfile?: string) {
   if (isIndexing.value) {
     return;
   }
@@ -835,11 +841,15 @@ async function clickIndexFaces() {
   try {
     // Get cluster threshold from array using index
     const face = config.settings.face;
+    // The accurate profile (ArcFace R50) clusters tighter: its genuine-pair
+    // similarity distribution sits higher, so the fast-profile thresholds
+    // would over-merge. Pass the backend default by omitting the epsilon.
+    const useProfileDefaults = modelProfile === 'accurate';
     const thresholdIndex = face?.clusterThresholdIndex ?? 2; // Default: Medium (index 2)
     // Use getter for thresholds to ensure we get the latest values, even if state is old
     const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
-    const clusterEpsilon = thresholds[thresholdIndex] ?? 0.60;
-    await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto');
+    const clusterEpsilon = useProfileDefaults ? null : (thresholds[thresholdIndex] ?? 0.60);
+    await indexFaces(clusterEpsilon, face?.acceleration ?? 'auto', undefined, modelProfile);
     await loadPersons();
     await checkFaceStats();
   } catch (e) {

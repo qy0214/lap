@@ -143,7 +143,18 @@ pub const DETECTION_MODEL: &str = "det_500m.onnx"; // RetinaFace
 /// High-quality SCRFD-10GF detector; preferred when present (see
 /// `t_face::detect_model_path`).
 pub const DETECTION_MODEL_HQ: &str = "det_10g.onnx";
-pub const EMBEDDING_MODEL: &str = "w600k_mbf.onnx"; // MobileFaceNet
+pub const EMBEDDING_MODEL: &str = "w600k_mbf.onnx"; // MobileFaceNet (fast profile)
+/// High-accuracy profile (buffalo_l): stronger detector + ArcFace ResNet50.
+/// Embeddings are tagged per row (`faces.embedding_model`) so profiles never mix.
+pub const EMBEDDING_MODEL_ACC: &str = "w600k_r50.onnx"; // ArcFace ResNet50
+/// Row tag written to faces.embedding_model for the fast profile.
+pub const EMBEDDING_TAG_FAST: &str = "mbf";
+/// Row tag for the high-accuracy profile.
+pub const EMBEDDING_TAG_ACC: &str = "r50";
+/// Clustering distance epsilon per profile. R50's genuine-pair similarity
+/// distribution sits higher than MBF's, so the accurate profile runs tighter.
+pub const DEFAULT_EPSILON_FAST: f32 = 0.60;
+pub const DEFAULT_EPSILON_ACC: f32 = 0.45;
 
 // Quality thresholds - Recommended Values
 pub const MIN_CONFIDENCE: f32 = 0.65; // 0.6-0.7 is standard. 0.65 balances precision/recall.

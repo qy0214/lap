@@ -817,11 +817,27 @@ pub struct Face {
 
 impl Face {
     /// Add a new face using an existing connection (avoids repeated open_conn during batch indexing)
+    /// Legacy wrapper: inserts a fast-profile (mbf) tagged row.
+    #[allow(dead_code)]
     pub fn add_with_conn(
         conn: &Connection,
         file_id: i64,
         bbox: &str,
         embedding: &[f32],
+    ) -> Result<i64, String> {
+        Self::add_with_conn_tagged(conn, file_id, bbox, embedding, t_common::EMBEDDING_TAG_FAST)
+    }
+
+    /// Same insert, but tags the row with the embedding model that produced
+    /// the vector. Clustering and the incremental assigner only ever compare
+    /// rows of the same tag — embedding spaces of different models are not
+    /// comparable.
+    pub fn add_with_conn_tagged(
+        conn: &Connection,
+        file_id: i64,
+        bbox: &str,
+        embedding: &[f32],
+        model_tag: &str,
     ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -831,12 +847,26 @@ impl Face {
         let embedding_bytes: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
 
         conn.execute(
-            "INSERT INTO faces (file_id, bbox, embedding, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![file_id, bbox, embedding_bytes, now],
+            "INSERT INTO faces (file_id, bbox, embedding, created_at, embedding_model)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![file_id, bbox, embedding_bytes, now, model_tag],
         )
         .map_err(|e| e.to_string())?;
 
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Number of face rows tagged with a *different* embedding model. A
+    /// non-zero count when the profile switches means the embedding space
+    /// changed and those rows must be dropped before indexing.
+    pub fn count_other_embedding_model(model_tag: &str) -> Result<i64, String> {
+        let conn = open_conn()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM faces WHERE embedding_model != ?1",
+            params![model_tag],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// Current person id of a face (None when unassigned).
@@ -952,6 +982,13 @@ impl Face {
     #[allow(clippy::type_complexity)]
     pub fn get_all_for_clustering(
     ) -> Result<Vec<(i64, i64, Option<Vec<u8>>, String, String, String)>, String> {
+        Self::get_all_for_clustering_tagged(t_common::EMBEDDING_TAG_FAST)
+    }
+
+    /// Same query restricted to one embedding-model tag.
+    pub fn get_all_for_clustering_tagged(
+        model_tag: &str,
+    ) -> Result<Vec<(i64, i64, Option<Vec<u8>>, String, String, String)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
             .prepare(
@@ -960,12 +997,13 @@ impl Face {
                  FROM faces f
                  LEFT JOIN afiles file ON file.id = f.file_id
                  LEFT JOIN afolders folder ON folder.id = file.folder_id
-                 LEFT JOIN albums album ON album.id = folder.album_id",
+                 LEFT JOIN albums album ON album.id = folder.album_id
+                 WHERE f.embedding_model = ?1",
             )
             .map_err(|e| e.to_string())?;
 
         let faces = stmt
-            .query_map([], |row| {
+            .query_map(params![model_tag], |row| {
                 let id: i64 = row.get(0)?;
                 let file_id: i64 = row.get(1)?;
                 let embedding: Option<Vec<u8>> = row.get(2)?;

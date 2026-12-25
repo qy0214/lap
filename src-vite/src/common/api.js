@@ -2274,9 +2274,9 @@ export async function listenIndexFinished(callback) {
 }
 
 // index faces for all images in library
-export async function indexFaces(clusterEpsilon, acceleration, clusterMode) {
+export async function indexFaces(clusterEpsilon, acceleration, clusterMode, modelProfile) {
   try {
-    const result = await invoke('index_faces', { clusterEpsilon, acceleration, clusterMode: clusterMode ?? null });
+    const result = await invoke('index_faces', { clusterEpsilon, acceleration, clusterMode: clusterMode ?? null, modelProfile: modelProfile ?? null });
     return result;
   } catch (error) {
     console.error('Failed to index faces:', error);
