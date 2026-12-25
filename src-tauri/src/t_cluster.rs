@@ -846,6 +846,11 @@ pub struct EvalFace {
 /// with BCubed/pairwise/error-shape metrics. Uses a fixed-seed RNG so gate
 /// numbers are reproducible. Folder priors and user-name constraints are off
 /// (no folders/named people in an evaluation dataset).
+///
+/// ⚠️ The scores are only **accuracy** when the labels are human annotations.
+/// With proxy labels (folder names, shoot levels) they are relative
+/// comparisons on a noisy labelling and must not be read as recognition
+/// quality.
 pub fn evaluate_embedding_dataset(
     faces: &[EvalFace],
     threshold: f32,

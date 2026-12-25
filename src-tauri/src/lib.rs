@@ -394,7 +394,8 @@ pub async fn run() {
         std::process::exit(exit_code);
     }
 
-    // Identity-separability evaluation on a labelled library:
+    // Identity-separability evaluation on a library whose folders are used as
+    // proxy identities (relative comparison, not an accuracy measurement):
     //   lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--out report.json]
     if let Some(parsed) = t_face::eval::parse_cli(&std::env::args().collect::<Vec<_>>()) {
         attach_bench_console();

@@ -1,9 +1,15 @@
-//! Labelled face-embedding dataset builder: `lap face-dump ...`.
+//! Face-embedding dataset builder: `lap face-dump ...`.
 //!
 //! The clustering evaluation harness (`t_cluster::evaluate_embedding_dataset`)
-//! needs a labelled embedding dataset. `face-eval` builds one, but it also
+//! needs an embedding dataset with labels. `face-eval` builds one, but it also
 //! computes an O(probes^2) pair metric and a closed-set 1-NN pass, which does
 //! not scale to the tens of thousands of faces a real library produces.
+//!
+//! ⚠️ **Label provenance**: the labels this tool writes are **proxy** labels
+//! (folder names, or the shoot/identity levels of `--identity-map`), not human
+//! annotations. Scores computed on such a dataset are **relative comparisons**,
+//! **not accuracy**, and must not be used as a baseline or for tuning; the only
+//! valid accuracy source is a manually annotated evaluation set.
 //!
 //! This sub-command only extracts: it streams images, keeps the largest face
 //! of each shot, and writes a compact binary dataset plus a JSON sidecar with

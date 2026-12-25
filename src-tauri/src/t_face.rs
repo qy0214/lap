@@ -1968,10 +1968,13 @@ pub fn run_face_indexing(
         );
     }
 
-    // Use provided epsilon or the profile default. The labelled face-eval set
-    // measured ~0.385 similarity at 1% FAR with flip-TTA MBF embeddings, so
-    // the fast profile keeps high precision while recovering more genuine
-    // pairs than the previous 0.55 distance default.
+    // Use provided epsilon or the profile default. The default was taken from
+    // a **proxy-label** observation on a local test gallery (flip-TTA MBF
+    // embeddings put the same-folder similarity around 0.385 at a 1% FAR), so
+    // the fast profile keeps a conservative distance instead of the previous
+    // 0.55 one. That number is an engineering reference, not an accuracy
+    // measurement: the default has to be re-checked on the manually
+    // annotated evaluation set (P0-1, still missing).
     let epsilon = cluster_epsilon.unwrap_or(profile_default_epsilon);
     // The per-library threshold calibration is on by default; the user can
     // switch it off and then the slider value is the threshold.

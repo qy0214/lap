@@ -1,9 +1,18 @@
 //! Identity separability evaluation: `lap face-eval --dir <root> ...`
 //!
+//! **Caveat (methodology)**: the "labels" used here are the *folder names* of
+//! a photo library — a **proxy** label, not a human annotation (a shoot may
+//! contain several people, one person may appear in several folders, and there
+//! are group photos). The metrics below therefore only support **relative
+//! comparisons between two configurations on the same sample**; they are
+//! **not** accuracy numbers, **not** a baseline, and must not be used to tune
+//! thresholds or parameters. The only valid accuracy source is a manually
+//! annotated evaluation set, which does not exist yet.
+//!//!
 //! A speed benchmark cannot tell whether a pipeline change helped *accuracy*.
-//! This sub-command builds a labelled probe set from a photo library whose
-//! immediate sub-directories are person identities, then reports the metrics
-//! that actually decide recognition quality:
+//! This sub-command builds a probe set from a photo library whose immediate
+//! sub-directories are used as proxy identities, then reports the separability
+//! metrics used to compare two pipeline configurations on that sample:
 //!
 //! * cosine distribution for genuine (same folder) and impostor (different
 //!   folder) pairs, plus the gap between them;
@@ -56,7 +65,8 @@ impl EvalOptions {
     }
 }
 
-/// One labelled probe: the folder index is the ground-truth identity.
+/// One probe: the folder index is a **proxy** identity (the folder name),
+/// not a human annotation.
 struct Probe {
     folder: usize,
     embedding: Vec<f32>,
@@ -74,7 +84,8 @@ fn is_image(path: &Path) -> bool {
 }
 
 /// Pick identity folders (sorted, at least `per_folder` images) and take the
-/// first `per_folder` files from each.
+/// first `per_folder` files from each. The folder name is a **proxy** identity,
+/// not a human annotation.
 fn collect_labelled(dir: &Path, folders: usize, per_folder: usize) -> Vec<(usize, Vec<PathBuf>)> {
     let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_or_default(|it| {

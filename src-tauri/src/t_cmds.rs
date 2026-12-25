@@ -6717,6 +6717,10 @@ pub fn evaluate_clustering_metrics(
 /// clustering pipeline over a labeled embedding dataset (one face per entry,
 /// all index-aligned) and score BCubed/pairwise/error-shape metrics. Used by
 /// evaluation scripts before and after clustering/model changes.
+///
+/// ⚠️ The scores are only **accuracy** when `truth` is a human annotation.
+/// With proxy labels (folder names, shoot levels) they are relative
+/// comparisons on a noisy labelling, not recognition quality.
 #[tauri::command]
 pub fn evaluate_face_dataset(
     embeddings: Vec<Vec<f32>>,
