@@ -38,6 +38,7 @@
 | `src-tauri/src/t_face/eval_set/score.rs` | 评测（dataset + labels → 指标 JSON）与双标注一致率（Cohen's kappa） |
 | `.verify/run_p0_gate.ps1` | 门禁脚本：对基线比指标，只降不升 |
 | `scripts/p0_baseline.json` | 门禁基线（进 git） |
+| `src-tauri/src/t_eval_set_db.rs` | 只按给定路径打开评测库数据库（不用 App 的「当前库」连接池） |
 | `docs/P0_1_ANNOTATION_GUIDE.md` | 给标注人看的操作手册 |
 
 所有 Rust 文件放在 `src-tauri/src/t_face/eval_set/` 目录下（`t_face.rs` 里加 `pub mod eval_set;`，与既有 `pub mod dump; pub mod eval; pub mod bench;` 并列，见 `src-tauri/src/t_face.rs:2949-2951`）。
@@ -604,7 +605,76 @@ pub fn parse(args: &[String]) -> Result<(SampleOptions, Option<PathBuf>), String
 }
 ```
 
-`number.rs` / `export.rs` / `score.rs` / `agree.rs` 同构：`--db` / `--dataset` / `--labels` / `--out` / `--crops` / `--threshold` / `--a` / `--b`。`score.rs` 的 `--threshold` 默认值是 `crate::t_common::DEFAULT_EPSILON_ACC`（**距离**阈值 0.45）。
+`number.rs` / `export.rs` / `score.rs` / `agree.rs` 的 options 结构体与命令行参数**在 Task 1 一次定死**，后面的任务只换实现体、不改签名：
+
+```rust
+// number.rs
+pub struct NumberOptions {
+    /// The evaluation library database file.
+    pub db: PathBuf,
+}
+
+// export.rs
+pub struct ExportOptions {
+    pub db: PathBuf,
+    pub out: PathBuf,
+    /// Write the 112x112 aligned crops next to the dataset.
+    pub crops: bool,
+    /// Who annotated the set; goes into labels.meta.json.
+    pub annotator: String,
+    /// The model profile that produced the embeddings.
+    pub profile: String,
+    /// The library the sample was taken from.
+    pub source_root: String,
+    /// How many images the sample took.
+    pub count: usize,
+    /// The seed the sample used.
+    pub seed: u64,
+    /// The distance threshold the embeddings were clustered with.
+    pub threshold: f32,
+}
+
+// score.rs
+pub struct ScoreOptions {
+    pub dataset: PathBuf,
+    pub labels: PathBuf,
+    /// The provenance file. **Required**: a score without it cannot prove
+    /// the labels are human, and a score without that proof is not an
+    /// accuracy number, so the parser refuses to run without it.
+    pub meta: PathBuf,
+    /// Distance threshold, same semantics as the production cluster epsilon.
+    pub threshold: f32,
+}
+
+// agree.rs
+pub struct AgreeOptions {
+    /// The first annotation file (`--a`).
+    pub left: PathBuf,
+    /// The second annotation file (`--b`).
+    pub right: PathBuf,
+}
+```
+
+| 子命令 | 参数 | 必填 |
+|---|---|---|
+| `sample` | `--source` `--out` `--count` `--seed` | `--source` `--out` |
+| `number` | `--db` | `--db` |
+| `export` | `--db` `--out` `--crops` `--annotator` `--profile` `--source-root` `--count` `--seed` `--threshold` | `--db` `--out` |
+| `score` | `--dataset` `--labels` `--meta` `--threshold` | `--dataset` `--labels` `--meta` |
+| `agree` | `--a` `--b` | `--a` `--b` |
+
+默认值：`score` 与 `export` 的 `--threshold` 是 `crate::t_common::DEFAULT_EPSILON_ACC`（**距离**阈值 0.45）；`sample` 的 `--count` 是 4000、`--seed` 是 1；`export` 的 `--annotator` 是 `unknown`、`--profile` 是 `accurate`、`--count` 是 0、`--seed` 是 0、`--source-root` 是空串。
+
+每个子命令还要有一个 `run` 入口。Task 1 先放占位实现（Task 2–6 替换函数体，签名不变）：
+
+```rust
+// sample.rs
+pub fn run(_options: &SampleOptions) -> Result<serde_json::Value, String> {
+    Err("eval-set sample is not implemented yet".to_string())
+}
+```
+
+`number.rs` / `export.rs` / `score.rs` / `agree.rs` 同构。占位实现里**不要**用 `todo!()`——它会 panic；用返回 `Err` 的形式，Task 1 的测试不会调用它们。
 
 - [ ] **Step 6: 接线到 `lib.rs`**
 
@@ -1213,6 +1283,39 @@ mod tests {
     }
 
     #[test]
+    fn the_crop_writer_saves_an_aligned_png() {
+        let dir = std::env::temp_dir().join(format!("lap-export-crop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let image_path = dir.join("a.png");
+        image::RgbImage::from_pixel(200, 200, image::Rgb([120, 130, 140]))
+            .save(&image_path)
+            .expect("write image");
+        let face = ExportedFace {
+            face_index: 0,
+            file_id: 1,
+            embedding: vec![0.1, 0.2],
+            quality: 1.0,
+            confidence: 0.9,
+            bbox: FaceBox {
+                x: 40.0,
+                y: 50.0,
+                width: 60.0,
+                height: 60.0,
+                confidence: 0.9,
+                landmarks: None,
+            },
+            image_path: image_path.to_string_lossy().to_string(),
+            image_relpath: "a.png".to_string(),
+            label: Some("p001".to_string()),
+            proposal_cluster: None,
+        };
+        write_crop(&dir, &face, "crops/000000.png").expect("the crop is written");
+        assert!(dir.join("crops/000000.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_writes_a_dataset_whose_indices_match_the_labels() {
         let (conn, _) = fixture(&["p001", "p002"], false);
         let out = std::env::temp_dir().join(format!("lap-export-{}", std::process::id()));
@@ -1530,7 +1633,7 @@ pub fn sha256_of_text(text: &str) -> String {
 cargo test --lib t_face::eval_set::export -- --test-threads=1
 ```
 
-Expected: 4 个测试 PASS。
+Expected: 5 个测试 PASS。
 
 - [ ] **Step 5: 提交**
 
@@ -1556,6 +1659,7 @@ git commit -m "feat(eval-set): export the human-labeled evaluation dataset"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::t_face::dump::DumpFace;
 
     /// A two-person, four-face dataset written straight to disk.
     fn fixture() -> (std::path::PathBuf, String) {
@@ -1581,11 +1685,53 @@ mod tests {
         let options = ScoreOptions {
             dataset: dir.join("dataset.bin"),
             labels: dir.join("labels.tsv"),
-            meta: Some(dir.join("labels.meta.json")),
+            meta: dir.join("labels.meta.json"),
             threshold: 0.45,
         };
         let error = run(&options).expect_err("a proxy label file must be refused");
         assert!(error.contains("human"), "the error must say what is missing: {error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn score_refuses_labels_that_point_past_the_end_of_the_dataset() {
+        let (dir, _labels) = fixture();
+        std::fs::write(
+            dir.join("labels.tsv"),
+            "# face_index\tperson_id\tstatus\tannotator\n0\tp001\tok\tme\n1\tp001\tok\tme\n2\tp002\tok\tme\n99\tp002\tok\tme\n",
+        )
+        .expect("labels");
+        std::fs::write(dir.join("labels.meta.json"), r#"{"schema":1,"source":"human"}"#).expect("meta");
+        let options = ScoreOptions {
+            dataset: dir.join("dataset.bin"),
+            labels: dir.join("labels.tsv"),
+            meta: dir.join("labels.meta.json"),
+            threshold: 0.45,
+        };
+        let error = run(&options).expect_err("an out-of-range face index must fail");
+        assert!(error.contains("99"), "the error must name the face: {error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn score_refuses_labels_that_disagree_with_the_dataset_identity_axis() {
+        // The dataset carries the human numbering on its identity axis. If
+        // labels.tsv says something else, the two describe different sets.
+        let (dir, _labels) = fixture();
+        std::fs::write(
+            dir.join("labels.tsv"),
+            "# face_index\tperson_id\tstatus\tannotator\n0\tp001\tok\tme\n1\tp001\tok\tme\n2\tp001\tok\tme\n3\tp001\tok\tme\n",
+        )
+        .expect("labels");
+        std::fs::write(dir.join("labels.meta.json"), r#"{"schema":1,"source":"human"}"#).expect("meta");
+        let options = ScoreOptions {
+            dataset: dir.join("dataset.bin"),
+            labels: dir.join("labels.tsv"),
+            meta: dir.join("labels.meta.json"),
+            threshold: 0.45,
+        };
+        let error = run(&options).expect_err("a disagreeing label file must fail");
+        assert!(error.contains("disagree"), "the error must name the problem: {error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1597,7 +1743,7 @@ mod tests {
         let options = ScoreOptions {
             dataset: dir.join("dataset.bin"),
             labels: dir.join("labels.tsv"),
-            meta: Some(dir.join("labels.meta.json")),
+            meta: dir.join("labels.meta.json"),
             threshold: 0.45,
         };
         let first = serde_json::to_string(&run(&options).expect("first score")).expect("json");
@@ -1618,7 +1764,7 @@ mod tests {
         let options = ScoreOptions {
             dataset: dir.join("dataset.bin"),
             labels: dir.join("labels.tsv"),
-            meta: Some(dir.join("labels.meta.json")),
+            meta: dir.join("labels.meta.json"),
             threshold: 0.45,
         };
         let report = run(&options).expect("score");
@@ -1655,17 +1801,18 @@ use serde_json::json;
 
 /// Score the set and return the report.
 pub fn run(options: &ScoreOptions) -> Result<serde_json::Value, String> {
-    if let Some(meta_path) = &options.meta {
-        let text = std::fs::read_to_string(meta_path)
-            .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
-        let meta = LabelsMeta::parse(&text)?;
-        if !meta.is_human() {
-            return Err(format!(
-                "{} declares source {:?}: only a human annotation is an accuracy source",
-                meta_path.display(),
-                meta.source
-            ));
-        }
+    // The provenance file is mandatory: without it there is no proof that
+    // the labels are human, and a score without that proof is not an
+    // accuracy number.
+    let meta_text = std::fs::read_to_string(&options.meta)
+        .map_err(|e| format!("read {}: {e}", options.meta.display()))?;
+    let meta = LabelsMeta::parse(&meta_text)?;
+    if !meta.is_human() {
+        return Err(format!(
+            "{} declares source {:?}: only a human annotation is an accuracy source",
+            options.meta.display(),
+            meta.source
+        ));
     }
     let labels_text = std::fs::read_to_string(&options.labels)
         .map_err(|e| format!("read {}: {e}", options.labels.display()))?;
@@ -1682,7 +1829,21 @@ pub fn run(options: &ScoreOptions) -> Result<serde_json::Value, String> {
     let mut faces: Vec<EvalFace> = Vec::with_capacity(truth.len());
     for (face_index, truth_index) in &truth {
         let index = *face_index;
+        if index >= dataset.count {
+            return Err(format!(
+                "labels reference face {index} but the dataset has {} faces",
+                dataset.count
+            ));
+        }
         let dim = dataset.dim;
+        // The dataset carries the human numbering on its identity axis, so
+        // it must agree with the label file. If the two describe different
+        // sets, the score would be meaningless.
+        if dataset.identities[index] != u32::try_from(*truth_index).unwrap_or(u32::MAX) {
+            return Err(format!(
+                "face {index}: the dataset identity axis and labels.tsv disagree"
+            ));
+        }
         let embedding = dataset.embeddings[index * dim..(index + 1) * dim].to_vec();
         faces.push(EvalFace {
             embedding,
@@ -1709,7 +1870,7 @@ pub fn run(options: &ScoreOptions) -> Result<serde_json::Value, String> {
 cargo test --lib t_face::eval_set::score -- --test-threads=1
 ```
 
-Expected: 3 个测试 PASS。
+Expected: 5 个测试 PASS。
 
 - [ ] **Step 5: 提交**
 
@@ -1745,12 +1906,24 @@ mod tests {
     }
 
     #[test]
-    fn two_annotations_that_disagree_on_every_pair_score_low() {
+    fn relabelling_the_identities_is_still_the_same_clustering() {
+        // Cohen's kappa is computed over the same/different decision on
+        // every pair, so renaming p001 to p002 is the same clustering and
+        // must not be counted as a disagreement.
         let left = "0\tp001\tok\ta\n1\tp002\tok\ta\n";
         let right = "0\tp002\tok\tb\n1\tp001\tok\tb\n";
         let report = agree(left, right).expect("agreement");
+        assert_eq!(report["agreement"], serde_json::json!(0.0), "the labels themselves differ");
+        assert_eq!(report["kappa"], serde_json::json!(1.0), "the clustering is the same");
+    }
+
+    #[test]
+    fn an_annotation_that_splits_a_pair_the_other_keeps_scores_below_one() {
+        let left = "0\tp001\tok\ta\n1\tp001\tok\ta\n";
+        let right = "0\tp001\tok\tb\n1\tp002\tok\tb\n";
+        let report = agree(left, right).expect("agreement");
         let kappa = report["kappa"].as_f64().expect("kappa");
-        assert!(kappa < 0.5, "fully swapped labels must not score high: {kappa}");
+        assert!(kappa < 1.0, "a genuine split must lower the kappa: {kappa}");
     }
 
     #[test]
@@ -1883,7 +2056,7 @@ pub fn run(options: &AgreeOptions) -> Result<serde_json::Value, String> {
 cargo test --lib t_face::eval_set::agree -- --test-threads=1
 ```
 
-Expected: 3 个测试 PASS。
+Expected: 4 个测试 PASS。
 
 - [ ] **Step 5: 提交**
 
@@ -2015,21 +2188,144 @@ git commit -m "docs(eval-set): add the P0-1 gate script, baseline and annotation
 - Consumes: Task 1–7 的全部产出
 - Produces: 一条可复现的冒烟记录，写进 `PROJECT_STATUS.md`
 
-- [ ] **Step 1: 在临时目录跑一遍完整链路（不碰真实图库）**
+- [ ] **Step 1: 写冒烟脚本并跑一遍完整链路（不碰真实图库）**
 
-```powershell
-cd C:\Users\Admin\Desktop\lap-dev\src-tauri
-cargo build --release
-cd ..
-# 用仓库自带的夹具目录做一次抽样 → 导出 → 评测（labels 手工造一份）
+**Files:**
+- Create: `.verify/run_p0_smoke.ps1`
+- Create: `.verify/p0_smoke_fixture.py`
+
+`.verify/p0_smoke_fixture.py` 建一个假图库和一个假评测库：
+
+```python
+"""Build the P0-1 smoke fixture: fake image files and an evaluation database.
+
+The sampler only looks at the file extension, so the "images" do not have to
+decode. The database holds the same rows the export reads.
+"""
+import json
+import pathlib
+import sqlite3
+import struct
+import sys
+
+root = pathlib.Path(sys.argv[1])
+library = root / "library"
+library.mkdir(parents=True, exist_ok=True)
+
+for index in range(6):
+    path = library / f"shoot{index % 3}" / f"{index:03}.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(f"fixture-{index}".encode())
+
+db_path = root / "eval.db"
+if db_path.exists():
+    db_path.unlink()
+conn = sqlite3.connect(db_path)
+conn.executescript(
+    """
+    CREATE TABLE albums (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, path TEXT);
+    CREATE TABLE afolders (id INTEGER PRIMARY KEY AUTOINCREMENT, album_id INTEGER, name TEXT, path TEXT);
+    CREATE TABLE afiles (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER, name TEXT);
+    CREATE TABLE persons (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_source INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE faces (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER, bbox TEXT, embedding BLOB, person_id INTEGER, embedding_model TEXT);
+    """
+)
+root_path = str(library).replace("\\", "/")
+conn.execute("INSERT INTO albums (id, name, path) VALUES (1, 'eval', ?)", (root_path,))
+conn.execute(
+    "INSERT INTO afolders (id, album_id, name, path) VALUES (1, 1, 'shoot0', ?)",
+    (f"{root_path}/shoot0",),
+)
+for index in range(6):
+    conn.execute(
+        "INSERT INTO afiles (id, folder_id, name) VALUES (?1, 1, ?2)",
+        (index + 1, f"{index:03}.jpg"),
+    )
+bbox = json.dumps(
+    {"x": 1.0, "y": 2.0, "width": 10.0, "height": 20.0, "confidence": 0.9, "landmarks": None}
+)
+embedding = struct.pack("<4f", 0.1, 0.2, 0.3, 0.4)
+for index in range(6):
+    conn.execute(
+        "INSERT INTO faces (id, file_id, bbox, embedding, person_id, embedding_model)"
+        " VALUES (?1, ?2, ?3, ?4, NULL, 'r50')",
+        (index + 1, index + 1, bbox, embedding),
+    )
+conn.execute("INSERT INTO persons (id, name, name_source) VALUES (1, 'Person 1', 1)")
+conn.execute("INSERT INTO persons (id, name, name_source) VALUES (2, 'Person 2', 1)")
+conn.commit()
+conn.close()
+print(json.dumps({"library": str(library), "db": str(db_path)}))
 ```
 
-冒烟必须证明四件事：
+`.verify/run_p0_smoke.ps1` 按下面的顺序跑，每一步都断言退出码和输出：
+
+```powershell
+# P0-1 smoke test: the whole toolchain on a synthetic fixture.
+# It never touches a real photo library.
+$ErrorActionPreference = 'Stop'
+
+$Repo = Split-Path -Parent $PSScriptRoot
+$Binary = Join-Path $Repo 'src-tauri\target\release\Lap.exe'
+$Work = Join-Path $Repo '.verify\p0_smoke'
+if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
+New-Item -ItemType Directory -Path $Work | Out-Null
+
+python (Join-Path $PSScriptRoot 'p0_smoke_fixture.py') $Work
+$Library = Join-Path $Work 'library'
+$Db = Join-Path $Work 'eval.db'
+$Evalset = Join-Path $Work 'evalset'
+
+# 1. sample: the source library must be untouched and the copy must exist.
+& $Binary eval-set sample --source $Library --out (Join-Path $Work 'copy') --count 4 --seed 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'sample failed' }
+if (-not (Test-Path (Join-Path $Work 'copy\sample_manifest.tsv'))) { throw 'sample_manifest.tsv missing' }
+
+# 2. export must refuse while a face has no person.
+& $Binary eval-set export --db $Db --out $Evalset 2>&1 | Out-String | ForEach-Object { $ExportError = $_ }
+if ($LASTEXITCODE -eq 0) { throw 'export must refuse an unassigned face' }
+if ($ExportError -notmatch 'person_id') { throw "export error must name person_id: $ExportError" }
+
+# 3. export must refuse while a proposal is still unreviewed.
+python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE faces SET person_id = 1'); c.commit()" $Db
+& $Binary eval-set export --db $Db --out $Evalset 2>&1 | Out-String | ForEach-Object { $ExportError = $_ }
+if ($LASTEXITCODE -eq 0) { throw 'export must refuse an unreviewed proposal' }
+if ($ExportError -notmatch 'Person 1') { throw "export error must name the person: $ExportError" }
+
+# 4. number the proposals, then export must succeed.
+& $Binary eval-set number --db $Db | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'number failed' }
+& $Binary eval-set export --db $Db --out $Evalset | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'export failed' }
+foreach ($File in @('dataset.bin', 'labels.tsv', 'manifest.tsv', 'labels.meta.json')) {
+    if (-not (Test-Path (Join-Path $Evalset $File))) { throw "export did not write $File" }
+}
+
+# 5. score must be reproducible and must refuse a non-human label file.
+& $Binary eval-set score --dataset (Join-Path $Evalset 'dataset.bin') --labels (Join-Path $Evalset 'labels.tsv') --meta (Join-Path $Evalset 'labels.meta.json') --out (Join-Path $Work 'report1.json') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'score failed' }
+& $Binary eval-set score --dataset (Join-Path $Evalset 'dataset.bin') --labels (Join-Path $Evalset 'labels.tsv') --meta (Join-Path $Evalset 'labels.meta.json') --out (Join-Path $Work 'report2.json') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'second score failed' }
+if ((Get-FileHash (Join-Path $Work 'report1.json')).Hash -ne (Get-FileHash (Join-Path $Work 'report2.json')).Hash) {
+    throw 'the two reports differ'
+}
+$Meta = Get-Content (Join-Path $Evalset 'labels.meta.json') -Raw | ConvertFrom-Json
+$Meta.source = 'proxy'
+$Meta | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Evalset 'labels.meta.json')
+& $Binary eval-set score --dataset (Join-Path $Evalset 'dataset.bin') --labels (Join-Path $Evalset 'labels.tsv') --meta (Join-Path $Evalset 'labels.meta.json') --out (Join-Path $Work 'report3.json') | Out-Null
+if ($LASTEXITCODE -eq 0) { throw 'score must refuse a proxy label file' }
+
+Write-Output 'P0-1 smoke passed'
+```
+
+冒烟必须证明六件事：
 
 1. `sample` 只读源目录、产出副本与 `sample_manifest.tsv`；
-2. `number` 把 `Person N` 变成 `p###` 且可重复执行；
-3. `export` 在有残留 `Person N` 或有未归属脸时**报错并列出明细**；
-4. `score` 对同一输入两次输出**逐字节一致**，且对 `source != "human"` 拒绝执行。
+2. `export` 在有未归属脸时报错且错误里出现 `person_id`；
+3. `export` 在有残留 `Person N` 时报错且错误里出现人名；
+4. `number` 把 `Person N` 变成 `p###`；
+5. `export` 成功后写出 dataset.bin / labels.tsv / manifest.tsv / labels.meta.json；
+6. `score` 两次输出逐字节一致，且对 `source != "human"` 拒绝执行。
 
 - [ ] **Step 2: 跑 Rust 全量门禁**
 
