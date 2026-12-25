@@ -6689,6 +6689,12 @@ pub fn rename_person(person_id: i64, name: String) -> Result<usize, String> {
     Person::rename(person_id, &name).map_err(|e| format!("Error while renaming person: {e}"))
 }
 
+/// mark a person as reviewed by a human
+#[tauri::command]
+pub fn confirm_person(person_id: i64) -> Result<usize, String> {
+    Person::confirm(person_id).map_err(|e| format!("Error while confirming the person: {e}"))
+}
+
 /// delete a person
 #[tauri::command]
 pub fn delete_person(person_id: i64) -> Result<usize, String> {

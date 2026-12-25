@@ -980,6 +980,7 @@ pub async fn run() {
             t_cmds::get_persons,
             t_cmds::get_persons_page,
             t_cmds::rename_person,
+            t_cmds::confirm_person,
             t_cmds::delete_person,
             t_cmds::merge_persons,
             t_cmds::merge_persons_batch,

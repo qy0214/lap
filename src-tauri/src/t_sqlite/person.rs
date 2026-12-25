@@ -17,6 +17,21 @@ pub struct Person {
     pub name: Option<String>,
     pub count: Option<i64>,
     pub thumbnail: Option<String>, // Base64 encoded face thumbnail
+    /// When a human confirmed this cluster. NULL means "not reviewed yet".
+    pub reviewed_at: Option<i64>,
+}
+
+/// A stored clustering result: the state before human correction.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // consumed by the eval-set exporter in Task 5
+pub struct ClusterSnapshot {
+    pub id: i64,
+    pub created_at: i64,
+    pub threshold: f32,
+    pub embedding_model: String,
+    pub face_count: usize,
+    /// face_id → cluster id (the person the clustering put it in).
+    pub assignment: Vec<(i64, i64)>,
 }
 
 /// Outcome of one batch merge. Every merged source shares one `batch_id`, so
@@ -64,7 +79,7 @@ impl Person {
 
         // Single query with JOIN for count, directly fetch pre-stored thumbnail
         let query = "
-            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail
+            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail, p.reviewed_at
             FROM persons p
             LEFT JOIN faces f ON f.person_id = p.id
             GROUP BY p.id
@@ -90,6 +105,7 @@ impl Person {
                     name: row.get(1)?,
                     count: row.get(2)?,
                     thumbnail,
+                    reviewed_at: row.get(4)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -213,7 +229,7 @@ impl Person {
             _ => name_asc,
         };
         let query = format!(
-            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail
+            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail, p.reviewed_at
              FROM persons p
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
@@ -234,6 +250,7 @@ impl Person {
                     thumbnail: thumb_data
                         .as_ref()
                         .map(|data| general_purpose::STANDARD.encode(data)),
+                    reviewed_at: row.get(4)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -584,6 +601,146 @@ impl Person {
         Self::merge_batch_with_conn(&conn, &source_ids, target_id, new_name)
     }
 
+    /// Mark a person as reviewed by a human. A NULL reviewed_at means the
+    /// person is still a machine proposal.
+    pub fn confirm(person_id: i64) -> Result<usize, String> {
+        let conn = open_conn()?;
+        Self::confirm_with_conn(&conn, person_id)
+    }
+
+    /// Connection-scoped variant of `confirm`.
+    pub fn confirm_with_conn(conn: &Connection, person_id: i64) -> Result<usize, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let changed = conn
+            .execute(
+                "UPDATE persons SET reviewed_at = ?1 WHERE id = ?2 AND reviewed_at IS NULL",
+                params![now, person_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+                    params![person_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if exists == 0 {
+                return Err(format!("Person {person_id} not found"));
+            }
+        }
+        Ok(changed)
+    }
+
+    /// When the person was confirmed, if it ever was.
+    #[allow(dead_code)] // consumed by the eval-set exporter in Task 5
+    pub fn reviewed_at(person_id: i64) -> Result<Option<i64>, String> {
+        let conn = open_conn()?;
+        Self::reviewed_at_with_conn(&conn, person_id)
+    }
+
+    /// Connection-scoped variant of `reviewed_at`.
+    pub fn reviewed_at_with_conn(conn: &Connection, person_id: i64) -> Result<Option<i64>, String> {
+        conn.query_row(
+            "SELECT reviewed_at FROM persons WHERE id = ?1",
+            params![person_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+        .map(|value| value.flatten())
+    }
+
+    /// Store the current clustering result as a snapshot. Only the five
+    /// newest snapshots are kept.
+    pub fn store_cluster_snapshot(threshold: f32) -> Result<i64, String> {
+        let conn = open_conn()?;
+        Self::store_cluster_snapshot_with_conn(&conn, threshold)
+    }
+
+    /// Connection-scoped variant of `store_cluster_snapshot`.
+    pub fn store_cluster_snapshot_with_conn(
+        conn: &Connection,
+        threshold: f32,
+    ) -> Result<i64, String> {
+        let mut statement = conn
+            .prepare(
+                "SELECT f.id, f.person_id, f.embedding_model
+                 FROM faces f
+                 WHERE f.person_id IS NOT NULL
+                 ORDER BY f.id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(i64, i64, String)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let embedding_model = rows
+            .first()
+            .map(|row| row.2.clone())
+            .unwrap_or_default();
+        let assignment: Vec<(i64, i64)> = rows.iter().map(|row| (row.0, row.1)).collect();
+        let assignment_json = serde_json::to_string(&assignment)
+            .map_err(|e| format!("serialize the snapshot: {e}"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        conn.execute(
+            "INSERT INTO cluster_snapshots (created_at, threshold, embedding_model, face_count, assignment)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now, threshold, embedding_model, assignment.len(), assignment_json],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "DELETE FROM cluster_snapshots
+             WHERE id NOT IN (SELECT id FROM cluster_snapshots ORDER BY id DESC LIMIT 5)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// The newest stored clustering result.
+    #[allow(dead_code)] // consumed by the eval-set exporter in Task 5
+    pub fn latest_cluster_snapshot() -> Result<Option<ClusterSnapshot>, String> {
+        let conn = open_conn()?;
+        Self::latest_cluster_snapshot_with_conn(&conn)
+    }
+
+    /// Connection-scoped variant of `latest_cluster_snapshot`.
+    pub fn latest_cluster_snapshot_with_conn(
+        conn: &Connection,
+    ) -> Result<Option<ClusterSnapshot>, String> {
+        let row: Option<(i64, i64, f32, String, i64, String)> = conn
+            .query_row(
+                "SELECT id, created_at, threshold, embedding_model, face_count, assignment
+                 FROM cluster_snapshots ORDER BY id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((id, created_at, threshold, embedding_model, face_count, assignment)) = row else {
+            return Ok(None);
+        };
+        let assignment: Vec<(i64, i64)> = serde_json::from_str(&assignment)
+            .map_err(|e| format!("read the snapshot: {e}"))?;
+        Ok(Some(ClusterSnapshot {
+            id,
+            created_at,
+            threshold,
+            embedding_model,
+            face_count: usize::try_from(face_count).unwrap_or(0),
+            assignment,
+        }))
+    }
+
     /// Connection-scoped variant of `merge_batch`, so the merge logic can be
     /// exercised against a throwaway catalog in tests.
     pub fn merge_batch_with_conn(
@@ -624,19 +781,20 @@ impl Person {
             id: i64,
             name: Option<String>,
             name_source: i64,
+            reviewed_at: Option<i64>,
             face_ids: Vec<i64>,
         }
         let mut sources: Vec<SourceInfo> = Vec::with_capacity(source_ids.len());
         for source_id in source_ids {
-            let row: Option<(Option<String>, i64)> = tx
+            let row: Option<(Option<String>, i64, Option<i64>)> = tx
                 .query_row(
-                    "SELECT name, COALESCE(name_source, 0) FROM persons WHERE id = ?1",
+                    "SELECT name, COALESCE(name_source, 0), reviewed_at FROM persons WHERE id = ?1",
                     params![source_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((name, name_source)) = row else {
+            let Some((name, name_source, reviewed_at)) = row else {
                 return Err(format!("Person {source_id} not found"));
             };
             // Snapshot the source's face ids so the merge can be undone later.
@@ -657,6 +815,7 @@ impl Person {
                 id: *source_id,
                 name,
                 name_source,
+                reviewed_at,
                 face_ids,
             });
         }
@@ -708,13 +867,16 @@ impl Person {
             // batch id so the whole batch is popped by one undo.
             let face_ids_json =
                 serde_json::to_string(&source.face_ids).unwrap_or_else(|_| "[]".into());
+            // The source's review marker travels with the history row: without
+            // it the undo would recreate the source as "not reviewed".
             tx.execute(
-                "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at, batch_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO person_merge_history (source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids, merged_at, batch_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     source.id,
                     source.name,
                     source.name_source,
+                    source.reviewed_at,
                     target_id,
                     face_ids_json,
                     now,
@@ -773,7 +935,7 @@ impl Person {
             return Ok(0);
         };
 
-        type HistoryRow = (i64, i64, Option<String>, i64, i64, String);
+        type HistoryRow = (i64, i64, Option<String>, i64, Option<i64>, i64, String);
         let read_row = |row: &rusqlite::Row<'_>| -> Result<HistoryRow> {
             Ok((
                 row.get(0)?,
@@ -782,10 +944,11 @@ impl Person {
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
             ))
         };
         let history_sql =
-            "SELECT id, source_id, source_name, source_name_source, target_id, face_ids
+            "SELECT id, source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids
                             FROM person_merge_history";
         let rows: Vec<HistoryRow> = match batch_id {
             Some(ref batch) => {
@@ -813,8 +976,15 @@ impl Person {
         let mut restored = 0usize;
         let mut restored_ids: Vec<i64> = Vec::new();
         let mut target_ids: Vec<i64> = Vec::new();
-        for (history_id, _source_id, source_name, source_name_source, target_id, face_ids_json) in
-            rows
+        for (
+            history_id,
+            _source_id,
+            source_name,
+            source_name_source,
+            source_reviewed_at,
+            target_id,
+            face_ids_json,
+        ) in rows
         {
             let face_ids: Vec<i64> = serde_json::from_str(&face_ids_json).unwrap_or_default();
             if face_ids.is_empty() {
@@ -829,12 +999,13 @@ impl Person {
             // numbering and any stale references stay stable.
             let restored_id: i64 = tx
                 .query_row(
-                    "INSERT INTO persons (id, name, name_source, created_at)
-                     VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3)
+                    "INSERT INTO persons (id, name, name_source, reviewed_at, created_at)
+                     VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3, ?4)
                      RETURNING id",
                     params![
                         source_name,
                         source_name_source,
+                        source_reviewed_at,
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_secs() as i64)
@@ -1525,7 +1696,8 @@ mod tests {
                 cover_face_id INTEGER,
                 thumbnail BLOB,
                 created_at INTEGER,
-                name_source INTEGER NOT NULL DEFAULT 0
+                name_source INTEGER NOT NULL DEFAULT 0,
+                reviewed_at INTEGER
              );
              CREATE TABLE faces (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1533,7 +1705,8 @@ mod tests {
                 bbox TEXT,
                 embedding BLOB,
                 person_id INTEGER,
-                created_at INTEGER
+                created_at INTEGER,
+                embedding_model TEXT NOT NULL DEFAULT 'r50'
              );
              CREATE TABLE person_merge_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1543,7 +1716,16 @@ mod tests {
                 target_id INTEGER NOT NULL,
                 face_ids TEXT NOT NULL,
                 merged_at INTEGER NOT NULL,
-                batch_id TEXT
+                batch_id TEXT,
+                source_reviewed_at INTEGER
+             );
+             CREATE TABLE cluster_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                threshold REAL NOT NULL,
+                embedding_model TEXT NOT NULL,
+                face_count INTEGER NOT NULL,
+                assignment TEXT NOT NULL
              );",
         )
         .unwrap();
@@ -1837,5 +2019,84 @@ mod tests {
         assert_eq!(restored, 1);
         assert!(history_batch_ids(&conn).is_empty());
         assert!(face_owner(&conn, 10).is_some());
+    }
+
+    #[test]
+    fn confirming_a_person_marks_it_reviewed() {
+        let (_catalog, conn) = test_catalog("confirm");
+        insert_person(&conn, 1, "Person 1", 1);
+        assert_eq!(Person::reviewed_at_with_conn(&conn, 1).unwrap(), None);
+        assert_eq!(Person::confirm_with_conn(&conn, 1).unwrap(), 1);
+        assert!(Person::reviewed_at_with_conn(&conn, 1).unwrap().is_some());
+        // Confirming twice is idempotent; confirming a missing person fails.
+        assert_eq!(Person::confirm_with_conn(&conn, 1).unwrap(), 0);
+        assert!(Person::confirm_with_conn(&conn, 999).is_err());
+    }
+
+    #[test]
+    fn a_cluster_snapshot_records_the_face_to_cluster_mapping() {
+        let (_catalog, conn) = test_catalog("snapshot");
+        let person_a = 1;
+        let person_b = 2;
+        insert_person(&conn, person_a, "Person 1", 1);
+        insert_person(&conn, person_b, "Person 2", 1);
+        insert_face_with_model(&conn, 1, person_a);
+        insert_face_with_model(&conn, 2, person_a);
+        insert_face_with_model(&conn, 3, person_b);
+        let id = Person::store_cluster_snapshot_with_conn(&conn, 0.45).unwrap();
+        let snapshot = Person::latest_cluster_snapshot_with_conn(&conn)
+            .unwrap()
+            .expect("a snapshot exists");
+        assert_eq!(snapshot.id, id);
+        assert_eq!(snapshot.face_count, 3);
+        assert_eq!(snapshot.embedding_model, "r50");
+        assert_eq!(snapshot.assignment.len(), 3);
+        assert_eq!(snapshot.assignment[0], (1, person_a));
+        assert_eq!(snapshot.assignment[2], (3, person_b));
+    }
+
+    #[test]
+    fn only_the_five_newest_snapshots_are_kept() {
+        let (_catalog, conn) = test_catalog("snapshot-cap");
+        for _ in 0..7 {
+            Person::store_cluster_snapshot_with_conn(&conn, 0.45).unwrap();
+        }
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM cluster_snapshots", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn undoing_a_merge_restores_the_reviewed_marker() {
+        let (_catalog, conn) = test_catalog("undo-reviewed");
+        insert_person(&conn, 1, "Alice", 0);
+        insert_person(&conn, 2, "Bob", 0);
+        insert_face(&conn, 1, 2);
+        conn.execute("UPDATE persons SET reviewed_at = 1 WHERE id = 2", [])
+            .unwrap();
+        Person::merge_batch_with_conn(&conn, &[2], 1, None).unwrap();
+        let restored = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+        assert_eq!(restored, 1);
+        let reviewed: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE name = 'Bob'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            reviewed,
+            Some(1),
+            "a confirmed cluster keeps its confirmation after an undo"
+        );
+    }
+
+    fn insert_face_with_model(conn: &Connection, id: i64, person_id: i64) {
+        conn.execute(
+            "INSERT INTO faces (id, file_id, person_id, embedding_model) VALUES (?1, ?2, ?3, 'r50')",
+            params![id, id, person_id],
+        )
+        .unwrap();
     }
 }

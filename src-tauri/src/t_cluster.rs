@@ -2163,6 +2163,13 @@ where
         total_assigned = assigned;
     }
 
+    // The clustering result is the state before any human correction. The
+    // evaluation set is derived from it, so it has to be stored before the
+    // user starts merging and splitting.
+    if let Err(error) = Person::store_cluster_snapshot(threshold) {
+        crate::t_log::lap_warn!("could not store the cluster snapshot: {error}");
+    }
+
     drop(slim_faces);
 
     // 11. Generate thumbnails
