@@ -163,6 +163,7 @@ Expected: FAIL —— `Person::confirm` / `store_cluster_snapshot` 未定义。
     )
     .map_err(|e| format!("Migration 38 failed creating cluster_snapshots: {e}"))?;
 }
+```
 
 同时把迁移列表里的版本号加到 38（找到当前最高版本 37 的那一条，按同样的结构加一条 `version: 38`）。
 
