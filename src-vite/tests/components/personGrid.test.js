@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
 
-const { invoke, getPersonsPage, hasPersonMergeUndo } = vi.hoisted(() => ({
-  invoke: vi.fn(async () => null),
-  getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
-  hasPersonMergeUndo: vi.fn(async () => false),
-}));
+const { invoke, getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge } =
+  vi.hoisted(() => ({
+    invoke: vi.fn(async () => null),
+    getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
+    hasPersonMergeUndo: vi.fn(async () => false),
+    mergePersonsBatch: vi.fn(async () => null),
+    undoLastPersonMerge: vi.fn(async () => 0),
+  }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
@@ -22,13 +25,14 @@ vi.mock('@/common/config', async () => {
 vi.mock('@/common/api', () => ({
   getPersonsPage,
   hasPersonMergeUndo,
-  undoLastPersonMerge: async () => 0,
-  mergePersonsBatch: async () => null,
+  undoLastPersonMerge,
+  mergePersonsBatch,
 }));
 
 import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import PersonGrid from '@/components/PersonGrid.vue';
+import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
 
 const CLUSTER = {
   id: 7,
@@ -62,6 +66,10 @@ describe('PersonGrid', () => {
     getPersonsPage.mockReset();
     getPersonsPage.mockResolvedValue({ persons: [CLUSTER], has_more: false, total: 1 });
     hasPersonMergeUndo.mockResolvedValue(false);
+    mergePersonsBatch.mockReset();
+    mergePersonsBatch.mockResolvedValue(null);
+    undoLastPersonMerge.mockReset();
+    undoLastPersonMerge.mockResolvedValue(0);
     config.settings.personSort = 0;
     usePersonBrowse().reset();
   });
@@ -171,5 +179,70 @@ describe('PersonGrid', () => {
     await flushPromises();
     expect(getPersonsPage).toHaveBeenCalledTimes(1);
     expect(getPersonsPage.mock.calls[0][0].sort).toBe(1);
+  });
+
+  it('keeps the toolbar visible when only an undo is available', async () => {
+    hasPersonMergeUndo.mockResolvedValue(true);
+    const wrapper = mountGrid();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="undo-button"]').exists()).toBe(true);
+    // Without a selection there is nothing to merge.
+    expect(wrapper.find('[data-testid="merge-button"]').exists()).toBe(false);
+  });
+
+  it('merges the selected clusters into the chosen survivor', async () => {
+    const second = { id: 8, name: 'Person 8', count: 4, thumbnail: null };
+    getPersonsPage.mockResolvedValue({ persons: [CLUSTER, second], has_more: false, total: 2 });
+    mergePersonsBatch.mockResolvedValue({
+      batch_id: 'b1',
+      target_id: 7,
+      merged_persons: 1,
+      moved_faces: 3,
+    });
+    const revision = usePersonBrowse().revision.value;
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="cluster-check-7"]').trigger('click');
+    await wrapper.find('[data-testid="cluster-check-8"]').trigger('click');
+    await flushPromises();
+
+    await wrapper.find('[data-testid="merge-button"]').trigger('click');
+    const dialog = wrapper.findComponent(PersonMergeDialog);
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.props('clusters').map((cluster) => cluster.id)).toEqual([7, 8]);
+
+    dialog.vm.$emit('confirm', { targetId: 7, newName: 'Alice' });
+    await flushPromises();
+    await flushPromises();
+
+    expect(mergePersonsBatch).toHaveBeenCalledWith([8], 7, 'Alice');
+    expect(wrapper.emitted('merged')[0][0]).toEqual({
+      batch_id: 'b1',
+      target_id: 7,
+      merged_persons: 1,
+      moved_faces: 3,
+    });
+    // The sidebar lists the same persons, so it has to reload too.
+    expect(usePersonBrowse().revision.value).toBe(revision + 1);
+    // The merge cleared the selection, so there is nothing left to merge.
+    expect(wrapper.find('[data-testid="merge-button"]').exists()).toBe(false);
+  });
+
+  it('undoes the last merge and tells the sidebar to reload', async () => {
+    hasPersonMergeUndo.mockResolvedValue(true);
+    undoLastPersonMerge.mockResolvedValue(2);
+    const revision = usePersonBrowse().revision.value;
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="undo-button"]').trigger('click');
+    await flushPromises();
+    await flushPromises();
+
+    expect(undoLastPersonMerge).toHaveBeenCalled();
+    expect(wrapper.emitted('undone')[0][0]).toEqual({ restored: 2 });
+    expect(usePersonBrowse().revision.value).toBe(revision + 1);
   });
 });

@@ -2,17 +2,26 @@
   <div class="relative flex-1 flex flex-col overflow-hidden bg-base-200">
     <!-- selection toolbar -->
     <div
-      v-if="selectedIds.size"
+      v-if="selectedIds.size || canUndo"
       data-testid="selection-toolbar"
       class="flex-none flex items-center gap-2 px-3 py-2 border-b border-base-content/10 bg-base-200/90 backdrop-blur"
     >
-      <span class="text-xs text-base-content/70">
+      <span v-if="selectedIds.size" class="text-xs text-base-content/70">
         {{ $t('menu.person.grid_selected_count', { count: selectedIds.size }) }}
       </span>
-      <button class="btn btn-xs btn-ghost" @click="clearSelection()">
+      <button
+        v-if="selectedIds.size"
+        data-testid="merge-button"
+        class="btn btn-xs btn-primary"
+        :disabled="selectedIds.size < 2"
+        @click="mergeDialogOpen = true"
+      >
+        {{ $t('menu.person.grid_merge') }}
+      </button>
+      <button v-if="selectedIds.size" class="btn btn-xs btn-ghost" @click="clearSelection()">
         {{ $t('menu.person.grid_clear_selection') }}
       </button>
-      <button class="btn btn-xs btn-ghost" :disabled="!canUndo" @click="undoMerge()">
+      <button v-if="canUndo" data-testid="undo-button" class="btn btn-xs btn-ghost" @click="undoMerge()">
         {{ $t('menu.person.undo_merge') }}
       </button>
     </div>
@@ -81,6 +90,15 @@
         </button>
       </div>
     </div>
+
+    <!-- merge dialog -->
+    <PersonMergeDialog
+      v-if="mergeDialogOpen"
+      :clusters="selectedClusters"
+      :busy="merging"
+      @confirm="confirmMerge"
+      @cancel="mergeDialogOpen = false"
+    />
   </div>
 </template>
 
@@ -90,9 +108,11 @@ import { IconPerson } from '@/common/icons';
 import { PERSON_PAGE_SIZE } from '@/common/constants';
 import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
+import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
 import {
   getPersonsPage,
   hasPersonMergeUndo,
+  mergePersonsBatch,
   undoLastPersonMerge,
 } from '@/common/api';
 import { useToast } from '@/common/toast';
@@ -106,10 +126,17 @@ type Cluster = {
 
 const emit = defineEmits<{
   (event: 'open-person', payload: { personId: number; personName: string | null }): void;
+  (event: 'merged', payload: {
+    batch_id: string;
+    target_id: number;
+    merged_persons: number;
+    moved_faces: number;
+  }): void;
+  (event: 'undone', payload: { restored: number }): void;
 }>();
 
 const toast = useToast();
-const { search } = usePersonBrowse();
+const { search, invalidateClusters } = usePersonBrowse();
 
 const clusters = ref<Cluster[]>([]);
 const total = ref(0);
@@ -123,6 +150,7 @@ const canUndo = ref(false);
 const selectedClusters = computed(() =>
   clusters.value.filter((cluster) => selectedIds.value.has(cluster.id)),
 );
+const mergeDialogOpen = ref(false);
 const merging = ref(false);
 
 let loadToken = 0;
@@ -196,13 +224,36 @@ async function refreshUndoState() {
   canUndo.value = await hasPersonMergeUndo();
 }
 
+async function confirmMerge(payload: { targetId: number; newName: string | null }) {
+  const targetId = payload.targetId;
+  const sourceIds = [...selectedIds.value].filter((id) => id !== targetId);
+  if (!sourceIds.length) return;
+  merging.value = true;
+  try {
+    const outcome = await mergePersonsBatch(sourceIds, targetId, payload.newName);
+    if (!outcome) return;
+    mergeDialogOpen.value = false;
+    clearSelection();
+    await loadClusters(true);
+    await refreshUndoState();
+    // The sidebar lists the same persons, so it has to reload too.
+    invalidateClusters();
+    emit('merged', outcome);
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    merging.value = false;
+  }
+}
+
 async function undoMerge() {
   try {
     const restored = await undoLastPersonMerge();
     if (restored > 0) {
-      toast.success(String(restored));
       await loadClusters(true);
       await refreshUndoState();
+      invalidateClusters();
+      emit('undone', { restored });
     }
   } catch (error) {
     // The undo command rejects on a backend failure, so the user has to be
