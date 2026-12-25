@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, effectScope, ref, watch } from 'vue';
 import { config, libConfig } from '@/common/config';
 import { SIDEBAR } from '@/common/constants';
 
@@ -12,25 +12,47 @@ const search = ref('');
 // the people sidebar can reload without the grid knowing about it.
 const revision = ref(0);
 
-// Leaving the people section always returns to the cluster grid, so the
-// section always opens on "all clusters" rather than on whoever was selected
-// last.
-watch(
-  () => config.main.sidebarIndex,
-  () => {
-    level.value = 'grid';
-  },
-);
+// The store proxies in @/common/config only work once Pinia is installed, so
+// the watchers must not read them while this module is evaluated. They are
+// registered on the first usePersonBrowse() call instead, which happens in a
+// component setup - after app.use(pinia).
+//
+// The detached scope keeps them alive for the app's lifetime: a watch created
+// inside a component setup is stopped when that component unmounts, and the
+// first caller may well be a panel that is only mounted while its section is
+// open.
+const watcherScope = effectScope(true);
+let watchersRegistered = false;
 
-watch(
-  () => libConfig._libraryId,
-  () => {
-    level.value = 'grid';
-    search.value = '';
-  },
-);
+function registerWatchers() {
+  if (watchersRegistered) return;
+  watchersRegistered = true;
+  watcherScope.run(() => {
+    // Leaving the people section always returns to the cluster grid, so the
+    // section always opens on "all clusters" rather than on whoever was
+    // selected last.
+    watch(
+      () => config.main.sidebarIndex,
+      () => {
+        level.value = 'grid';
+      },
+    );
+
+    // Another library means another set of clusters and people, so the browse
+    // session starts over.
+    watch(
+      () => libConfig._libraryId,
+      () => {
+        level.value = 'grid';
+        search.value = '';
+      },
+    );
+  });
+}
 
 export function usePersonBrowse() {
+  registerWatchers();
+
   const showGrid = computed(
     () => config.main.sidebarIndex === SIDEBAR.PERSON && level.value === 'grid',
   );
