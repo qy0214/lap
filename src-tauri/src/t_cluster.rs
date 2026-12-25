@@ -854,12 +854,15 @@ pub fn evaluate_embedding_dataset(
         folder_depths: Vec::new(),
     };
     let mut rng = StdRng::seed_from_u64(0x1A9F_E8A1);
+    // The evaluation harness always runs the exact CPU path: the gate numbers
+    // must be reproducible and must not depend on an accelerator being present.
     let clusters = cluster_embeddings_core(
         inputs,
         threshold,
         &mut rng,
         |_progress| {},
         || false,
+        None,
     )?;
 
     // Faces left unassigned (below quality floor, singleton clusters) count
@@ -879,6 +882,189 @@ pub fn evaluate_embedding_dataset(
     }
     let truth: Vec<usize> = faces.iter().map(|f| f.truth).collect();
     evaluate_clusters(&truth, &pred)
+}
+
+/// Transposed base matrix (dim x n, column-major per face) for the
+/// similarity engine: the embedding of face j is base[k * n + j].
+fn engine_base_matrix(
+    embeddings: &[Option<Vec<f32>>],
+    eligible: &[bool],
+    n: usize,
+    dim: usize,
+) -> Vec<f32> {
+    let mut base = vec![0.0f32; dim * n];
+    for (index, slot) in embeddings.iter().enumerate() {
+        if !eligible[index] {
+            continue;
+        }
+        let Some(embedding) = slot.as_deref() else {
+            continue;
+        };
+        for (offset, value) in embedding.iter().enumerate().take(dim) {
+            base[offset * n + index] = *value;
+        }
+    }
+    base
+}
+
+/// Row-major query matrix (rows x dim) for the similarity engine.
+fn engine_query_matrix(
+    embeddings: &[Option<Vec<f32>>],
+    eligible: &[bool],
+    dim: usize,
+) -> (Vec<f32>, Vec<usize>) {
+    let mut queries = Vec::new();
+    let mut rows = Vec::new();
+    for (index, slot) in embeddings.iter().enumerate() {
+        if !eligible[index] {
+            continue;
+        }
+        let Some(embedding) = slot.as_deref() else {
+            continue;
+        };
+        rows.push(index);
+        queries.extend(embedding.iter().take(dim));
+    }
+    (queries, rows)
+}
+
+/// Deterministic stride sample of the eligible faces (the calibration input).
+fn calibration_sample_indices(eligible: &[bool]) -> Vec<usize> {
+    const MAX_CALIBRATION_SAMPLES: usize = 512;
+    let eligible_indices: Vec<usize> = (0..eligible.len()).filter(|&i| eligible[i]).collect();
+    if eligible_indices.is_empty() {
+        return Vec::new();
+    }
+    let step = eligible_indices.len().div_ceil(MAX_CALIBRATION_SAMPLES);
+    if step <= 1 {
+        return eligible_indices;
+    }
+    eligible_indices.iter().step_by(step).copied().collect()
+}
+
+/// Whether two faces may become neighbours (same-photo and user-named people
+/// are hard must-not-link constraints).
+fn pair_allowed(
+    left: usize,
+    right: usize,
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+) -> bool {
+    if left == right || file_ids[left] == file_ids[right] {
+        return false;
+    }
+    if let (Some(left_person), Some(right_person)) =
+        (custom_person_ids[left], custom_person_ids[right])
+    {
+        if left_person != right_person {
+            return false;
+        }
+    }
+    true
+}
+
+/// Best eligible-neighbour similarity per sampled face, computed by the
+/// engine. The engine returns the strongest neighbours of the whole library;
+/// the invalid pairs are dropped here, so a slightly larger candidate count
+/// is requested to survive the filtering.
+fn engine_best_neighbor_sims(
+    engine: &mut dyn crate::t_cluster_sim::SimEngine,
+    embeddings: &[Option<Vec<f32>>],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    eligible: &[bool],
+    sampled: &[usize],
+    dim: usize,
+) -> Vec<f32> {
+    const CANDIDATES: usize = 8;
+    let n = embeddings.len();
+    if sampled.is_empty() || n == 0 {
+        return Vec::new();
+    }
+    let base = engine_base_matrix(embeddings, eligible, n, dim);
+    let mut queries = Vec::with_capacity(sampled.len() * dim);
+    for &index in sampled {
+        let Some(embedding) = embeddings[index].as_deref() else {
+            continue;
+        };
+        queries.extend(embedding.iter().take(dim));
+    }
+    let Ok(result) = engine.topk(&queries, dim, &base, n, CANDIDATES) else {
+        return Vec::new();
+    };
+    let mut best = vec![0.0f32; sampled.len()];
+    for (row, &index) in sampled.iter().enumerate() {
+        for candidate in 0..CANDIDATES {
+            let neighbour = result.indices[row * CANDIDATES + candidate];
+            if neighbour == usize::MAX || !eligible[neighbour] {
+                continue;
+            }
+            if !pair_allowed(index, neighbour, file_ids, custom_person_ids) {
+                continue;
+            }
+            let similarity = result.values[row * CANDIDATES + candidate];
+            if similarity > best[row] {
+                best[row] = similarity;
+            }
+        }
+    }
+    best
+}
+
+/// Exact neighbour lists through the engine: the engine provides the
+/// candidates, the weights (quality, folder prior) stay on the CPU.
+fn engine_candidate_lists(
+    engine: &mut dyn crate::t_cluster_sim::SimEngine,
+    embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    folder_keys: &[Option<usize>],
+    folder_parents: &[Option<usize>],
+    folder_depths: &[u32],
+    eligible: &[bool],
+    threshold: f32,
+    dim: usize,
+    neighbors: usize,
+) -> Result<Vec<Vec<(usize, f32)>>, String> {
+    /// Over-fetch: excluded pairs (same photo, user-named people) are dropped
+    /// after the search, so more candidates than needed are requested.
+    const OVERFETCH: usize = 4;
+    let n = embeddings.len();
+    let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
+    let base = engine_base_matrix(embeddings, eligible, n, dim);
+    let (queries, rows) = engine_query_matrix(embeddings, eligible, dim);
+    let candidates = (neighbors * OVERFETCH).min(n).max(1);
+    let result = engine.topk(&queries, dim, &base, n, candidates)?;
+    let mut lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    for (row, &index) in rows.iter().enumerate() {
+        for candidate in 0..candidates {
+            let neighbour = result.indices[row * candidates + candidate];
+            if neighbour == usize::MAX || !eligible[neighbour] {
+                continue;
+            }
+            if !pair_allowed(index, neighbour, file_ids, custom_person_ids) {
+                continue;
+            }
+            let similarity = result.values[row * candidates + candidate];
+            if 1.0 - similarity >= threshold {
+                continue;
+            }
+            let mut weight = similarity
+                * similarity
+                * quality_factor(qualities[index])
+                * quality_factor(qualities[neighbour]);
+            weight *= folder_prior_boost(
+                folder_keys[index],
+                folder_keys[neighbour],
+                folder_parents,
+                folder_depths,
+            );
+            insert_top_k(&mut lists[index], (neighbour, weight), neighbors);
+            insert_top_k(&mut lists[neighbour], (index, weight), neighbors);
+        }
+    }
+    Ok(lists)
 }
 
 /// Best eligible-neighbor similarity for a deterministic stride sample of
@@ -1080,6 +1266,102 @@ pub struct ClusterCoreInputs {
     pub folder_depths: Vec<u32>,
 }
 
+/// Approximate neighbour lists through the HNSW index. This is the
+/// fallback for libraries that are too large for an exact search.
+#[allow(clippy::too_many_arguments)]
+fn hnsw_candidate_lists(
+    parsed_embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    folder_keys: &[Option<usize>],
+    folder_parents: &[Option<usize>],
+    folder_depths: &[u32],
+    eligible: &[bool],
+    threshold: f32,
+    n: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<(usize, f32)>>, String> {
+    use hnsw_rs::prelude::{DistCosine, Hnsw};
+    const SEARCH_EF: usize = 256;
+    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
+    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
+    // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
+    // same cosine metric rebuilds the graph in O(N log N), so libraries with
+    // hundreds of thousands of faces cluster in minutes instead of never.
+    {
+        let hnsw = Hnsw::<f32, DistCosine>::new(
+            K_NEIGHBORS.max(16),
+            n.max(1),
+            16,
+            200,
+            DistCosine {},
+        );
+        let indexed: Vec<(&Vec<f32>, usize)> = parsed_embeddings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, embedding)| {
+                if eligible[index] {
+                    embedding.as_ref().map(|value| (value, index))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        hnsw.parallel_insert(&indexed);
+
+        for (i, embedding) in parsed_embeddings.iter().enumerate() {
+            if i % 256 == 0 && is_cancelled() {
+                return Ok(Vec::new());
+            }
+            if !eligible[i] {
+                continue;
+            }
+            let Some(emb_i) = embedding else { continue };
+            for neighbour in hnsw.search(emb_i, K_NEIGHBORS * 2, SEARCH_EF) {
+                let j = neighbour.d_id;
+                if j == i || j >= n || !eligible[j] {
+                    continue;
+                }
+                // Faces in the same file cannot be edges (prevents merging
+                // distinct people in the same photo).
+                if file_ids[i] == file_ids[j] {
+                    continue;
+                }
+                // User-named people are hard must-not-link constraints.
+                if let (Some(left_person), Some(right_person)) =
+                    (custom_person_ids[i], custom_person_ids[j])
+                {
+                    if left_person != right_person {
+                        continue;
+                    }
+                }
+                let dist = neighbour.distance;
+                if dist < threshold {
+                    let similarity = (1.0 - dist).max(0.0);
+                    let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
+                    let mut weight = similarity
+                        * similarity
+                        * quality_factor(qualities[i])
+                        * quality_factor(qualities[j]);
+                    // Folder-tree affinity only reinforces edges that already
+                    // pass the model threshold; it can never create a match.
+                    weight *= folder_prior_boost(
+                        folder_keys[i],
+                        folder_keys[j],
+                        folder_parents,
+                        folder_depths,
+                    );
+                    insert_top_k(&mut candidate_lists[i], (j, weight), K_NEIGHBORS);
+                    insert_top_k(&mut candidate_lists[j], (i, weight), K_NEIGHBORS);
+                }
+            }
+        }
+    }
+    Ok(candidate_lists)
+}
+
 /// Pure clustering pipeline: quality-filtered HNSW k-NN graph -> Chinese
 /// Whispers -> quality-weighted centroid merge -> MIN_SAMPLES filter.
 /// Returns clusters as face-index lists; the caller owns naming and
@@ -1091,6 +1373,7 @@ pub fn cluster_embeddings_core<F, C>(
     rng: &mut dyn RngCore,
     mut progress_fn: F,
     is_cancelled_fn: C,
+    mut sim: Option<&mut dyn crate::t_cluster_sim::SimEngine>,
 ) -> Result<Vec<Vec<usize>>, String>
 where
     F: FnMut(ClusterProgress),
@@ -1112,6 +1395,11 @@ where
     if n == 0 {
         return Ok(Vec::new());
     }
+    let dim = parsed_embeddings
+        .iter()
+        .filter_map(|embedding| embedding.as_ref())
+        .next()
+        .map_or(0, Vec::len);
 
     let eligible: Vec<bool> = (0..n)
         .map(|index| {
@@ -1125,12 +1413,26 @@ where
     // that distribution moves the threshold for THIS library (see
     // `calibrate_cluster_threshold`). The graph below is then built with the
     // calibrated threshold.
-    let best_sims = collect_best_neighbor_sims(
-        &parsed_embeddings,
-        &file_ids,
-        &custom_person_ids,
-        &eligible,
-    );
+    let best_sims = match sim.as_deref_mut() {
+        Some(engine) => {
+            let sampled = calibration_sample_indices(&eligible);
+            engine_best_neighbor_sims(
+                engine,
+                &parsed_embeddings,
+                &file_ids,
+                &custom_person_ids,
+                &eligible,
+                &sampled,
+                dim,
+            )
+        }
+        None => collect_best_neighbor_sims(
+            &parsed_embeddings,
+            &file_ids,
+            &custom_person_ids,
+            &eligible,
+        ),
+    };
     let threshold = calibrate_cluster_threshold(&best_sims, threshold);
 
     //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
@@ -1141,7 +1443,31 @@ where
     // the true top-K neighbors instead of an approximation. Production
     // libraries past this size fall back to the approximate index below.
     const EXACT_KNN_MAX_FACES: usize = 4096;
-    if n <= EXACT_KNN_MAX_FACES {
+    // With an engine the dense similarity work moves to it: the GPU builds the
+    // exact neighbour graph for libraries of any size it can hold, the CPU
+    // engine keeps the small-library behaviour. Without an engine the
+    // exhaustive CPU path below applies.
+    let engine_limit = sim
+        .as_deref()
+        .map_or(0, |engine| engine.max_exact_faces());
+    let use_engine = n <= engine_limit && n > 0;
+    if use_engine {
+        let engine = sim.ok_or_else(|| "similarity engine missing".to_string())?;
+        candidate_lists = engine_candidate_lists(
+            engine,
+            &parsed_embeddings,
+            &qualities,
+            &file_ids,
+            &custom_person_ids,
+            &face_folder_keys,
+            &folder_parents,
+            &folder_depths,
+            &eligible,
+            threshold,
+            dim,
+            K_NEIGHBORS,
+        )?;
+    } else if n <= EXACT_KNN_MAX_FACES {
         let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
         let eligible_indices: Vec<usize> = (0..n).filter(|&i| eligible[i]).collect();
         let workers = 8usize.min(eligible_indices.len().max(1) / 64 + 1).max(1);
@@ -1228,81 +1554,19 @@ where
         });
         candidate_lists = lists;
     } else {
-    // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
-    // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
-    // same cosine metric rebuilds the graph in O(N log N), so libraries with
-    // hundreds of thousands of faces cluster in minutes instead of never.
-    {
-        use hnsw_rs::prelude::{DistCosine, Hnsw};
-        const SEARCH_EF: usize = 256;
-        let hnsw = Hnsw::<f32, DistCosine>::new(
-            K_NEIGHBORS.max(16),
-            n.max(1),
-            16,
-            200,
-            DistCosine {},
-        );
-        let indexed: Vec<(&Vec<f32>, usize)> = parsed_embeddings
-            .iter()
-            .enumerate()
-            .filter_map(|(index, embedding)| {
-                if eligible[index] {
-                    embedding.as_ref().map(|value| (value, index))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        hnsw.parallel_insert(&indexed);
-
-        for (i, embedding) in parsed_embeddings.iter().enumerate() {
-            if i % 256 == 0 && is_cancelled_fn() {
-                return Ok(Vec::new());
-            }
-            if !eligible[i] {
-                continue;
-            }
-            let Some(emb_i) = embedding else { continue };
-            for neighbour in hnsw.search(emb_i, K_NEIGHBORS * 2, SEARCH_EF) {
-                let j = neighbour.d_id;
-                if j == i || j >= n || !eligible[j] {
-                    continue;
-                }
-                // Faces in the same file cannot be edges (prevents merging
-                // distinct people in the same photo).
-                if file_ids[i] == file_ids[j] {
-                    continue;
-                }
-                // User-named people are hard must-not-link constraints.
-                if let (Some(left_person), Some(right_person)) =
-                    (custom_person_ids[i], custom_person_ids[j])
-                {
-                    if left_person != right_person {
-                        continue;
-                    }
-                }
-                let dist = neighbour.distance;
-                if dist < threshold {
-                    let similarity = (1.0 - dist).max(0.0);
-                    let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
-                    let mut weight = similarity
-                        * similarity
-                        * quality_factor(qualities[i])
-                        * quality_factor(qualities[j]);
-                    // Folder-tree affinity only reinforces edges that already
-                    // pass the model threshold; it can never create a match.
-                    weight *= folder_prior_boost(
-                        face_folder_keys[i],
-                        face_folder_keys[j],
-                        &folder_parents,
-                        &folder_depths,
-                    );
-                    insert_top_k(&mut candidate_lists[i], (j, weight), K_NEIGHBORS);
-                    insert_top_k(&mut candidate_lists[j], (i, weight), K_NEIGHBORS);
-                }
-            }
-        }
-    }
+    candidate_lists = hnsw_candidate_lists(
+        &parsed_embeddings,
+        &qualities,
+        &file_ids,
+        &custom_person_ids,
+        &face_folder_keys,
+        &folder_parents,
+        &folder_depths,
+        &eligible,
+        threshold,
+        n,
+        &is_cancelled_fn,
+    )?;
     } // HNSW path for large libraries
 
     progress_fn(ClusterProgress {
@@ -1544,6 +1808,39 @@ where
         .map(|(face_id, ..)| face_to_custom_person.get(face_id).copied())
         .collect();
 
+    // Similarity backend: when the app runs its models on an accelerator, the
+    // clustering does the same for the dense similarity work. Any failure
+    // falls back to the multi-threaded CPU engine.
+    let embedding_dim = parsed_embeddings
+        .iter()
+        .filter_map(|embedding| embedding.as_ref())
+        .next()
+        .map_or(512, Vec::len);
+    let backend = crate::t_cluster_sim::cached_provider()
+        .filter(|kind| *kind != crate::t_ep::EpKind::Cpu);
+    // A small library is faster on the CPU than on the accelerator, because
+    // one session run costs more than the whole computation.
+    let face_count = parsed_embeddings.len();
+    let use_accelerator =
+        backend.is_some_and(|_| crate::t_cluster_sim::gpu_pays_off(face_count, embedding_dim));
+    let mut engine = crate::t_cluster_sim::build_engine(
+        backend.filter(|_| use_accelerator),
+        embedding_dim,
+    );
+    crate::t_log::info(
+        "cluster",
+        &format!(
+            "similarity backend: {} ({} faces, accelerator {})",
+            engine.kind().as_str(),
+            face_count,
+            if use_accelerator {
+                "selected"
+            } else {
+                "skipped: library too small"
+            }
+        ),
+    );
+
     // Pure pipeline (graph + Chinese Whispers + centroid merge + MIN_SAMPLES
     // filter), shared with the P0-1 offline evaluation harness. Naming and
     // persistence continue below. A cancelled run yields an empty cluster
@@ -1562,6 +1859,7 @@ where
         &mut rand::thread_rng(),
         &mut progress_fn,
         &is_cancelled_fn,
+        Some(engine.as_mut()),
     )?;
     if is_cancelled_fn() {
         return Ok(0);

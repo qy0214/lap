@@ -557,7 +557,18 @@ fn pack_bin_ready(dir: &Path) -> bool {
 }
 
 /// Directory holding the installed pack DLLs (CUDA, cuDNN, ONNX Runtime GPU).
+///
+/// `LAP_PACK_BIN` overrides the location. Without it a debug build or a test
+/// run looks into the debug profile, which never has the pack installed, and
+/// the accelerator is invisible to the developer. The release profile stays
+/// the default.
 pub fn bin_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("LAP_PACK_BIN") {
+        let dir = PathBuf::from(explicit);
+        if pack_bin_ready(&dir) {
+            return Some(dir);
+        }
+    }
     let dir = pack_dir()?.join("bin");
     pack_bin_ready(&dir).then_some(dir)
 }

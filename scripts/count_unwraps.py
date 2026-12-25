@@ -49,11 +49,26 @@ def strip_test_blocks(text: str) -> str:
     return "".join(out)
 
 
+def is_test_only_file(dirpath: str, name: str) -> bool:
+    """True for files that hold nothing but test code.
+
+    Rust lets a module put its tests in a separate file
+    ("#[cfg(test)] mod tests;"). The brace matching above can only strip
+    inline test modules, so a test-only file would otherwise be counted as
+    production code. The script counts production panics, so those files
+    must not contribute.
+    """
+    parts = os.path.normpath(dirpath).split(os.sep)
+    return "tests" in parts or os.path.splitext(name)[0] == "tests"
+
+
 def count() -> int:
     total = 0
     for dirpath, _, files in os.walk(ROOT):
         for name in files:
             if not name.endswith(".rs"):
+                continue
+            if is_test_only_file(dirpath, name):
                 continue
             path = os.path.join(dirpath, name)
             text = io.open(path, encoding="utf-8", errors="ignore").read()

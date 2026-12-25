@@ -25,6 +25,8 @@ mod t_xmp_queue;
 mod t_ai_png;
 mod t_batch_rename;
 mod t_cluster;
+mod t_cluster_bench;
+mod t_cluster_sim;
 mod t_cmds;
 mod t_common;
 mod t_config;
@@ -304,6 +306,66 @@ pub async fn run() {
                 }
             }
         }
+    }
+
+    // Labelled face-embedding dataset builder (scale capable, no O(n^2) metrics):
+    //   lap face-dump --dir <root> --out <dataset.bin> [--folders 200] [--per-folder 40]
+    if let Some(parsed) = t_face::dump::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok((options, meta_out)) => match t_face::dump::run(&options) {
+                Ok(report) => {
+                    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    bench_println(&json);
+                    if let Some(path) = meta_out {
+                        if let Err(e) = std::fs::write(&path, format!("{json}\n")) {
+                            bench_eprintln(&format!("Failed to write {}: {e}", path.display()));
+                            std::process::exit(1);
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("Dataset build failed: {e}"));
+                    1
+                }
+            },
+            Err(e) => {
+                bench_eprintln(&format!("Invalid arguments: {e}"));
+                1
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
+    // GPU versus CPU similarity backend comparison on a real dataset:
+    //   lap sim-bench --dataset <dataset.bin> [--ep auto|cuda|cpu] [--k 64]
+    if let Some(parsed) = t_cluster_bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok((options, meta_out)) => match t_cluster_bench::run(&options) {
+                Ok(report) => {
+                    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    bench_println(&json);
+                    if let Some(path) = meta_out {
+                        if let Err(e) = std::fs::write(&path, format!("{json}\n")) {
+                            bench_eprintln(&format!("Failed to write {}: {e}", path.display()));
+                            std::process::exit(1);
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("Comparison failed: {e}"));
+                    1
+                }
+            },
+            Err(e) => {
+                bench_eprintln(&format!("Invalid arguments: {e}"));
+                2
+            }
+        };
+        std::process::exit(exit_code);
     }
 
     // Identity-separability evaluation on a labelled library:

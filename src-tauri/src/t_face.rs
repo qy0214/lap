@@ -2793,6 +2793,7 @@ pub fn run_face_indexing(
 }
 
 pub mod bench;
+pub mod dump;
 pub mod eval;
 
 /// Escape hatch used by `lap face-eval` to measure the pre-alignment pipeline:
