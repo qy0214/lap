@@ -103,7 +103,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { IconPerson } from '@/common/icons';
 import { PERSON_PAGE_SIZE } from '@/common/constants';
 import { config } from '@/common/config';
@@ -262,13 +262,22 @@ async function undoMerge() {
   }
 }
 
+// The shared search term changes on every keystroke, so the reload is
+// debounced like the one in the people sidebar. Without the timer the grid
+// is emptied and refetched for every single character.
+let searchReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
 watch(
   () => search.value,
   () => {
     // The picked persons may not even be in the new result, so the selection
     // is dropped together with the old rows.
     clearSelection();
-    void loadClusters(true);
+    if (searchReloadTimer) clearTimeout(searchReloadTimer);
+    searchReloadTimer = setTimeout(() => {
+      searchReloadTimer = null;
+      void loadClusters(true);
+    }, 200);
   },
 );
 
@@ -285,5 +294,13 @@ watch(
 onMounted(() => {
   void loadClusters(true);
   void refreshUndoState();
+});
+
+onUnmounted(() => {
+  // A pending reload must not fire after the grid is gone.
+  if (searchReloadTimer) {
+    clearTimeout(searchReloadTimer);
+    searchReloadTimer = null;
+  }
 });
 </script>

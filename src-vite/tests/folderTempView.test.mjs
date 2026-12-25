@@ -75,7 +75,9 @@ test('returning during loading invalidates pending queries and clears the pendin
     gridViewRef: null, activeTagBreadcrumbs: [{ id: 3, name: 'Travel' }],
   };
   const refs = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, ref(value)]));
-  const harness = new Function(...Object.keys(refs), `
+  // The exit path hands the browse level back, so the harness needs the
+  // module-scope variable it reads. `null` means no person view is running.
+  const harness = new Function(...Object.keys(refs), 'personBrowseLevelBeforeTempView', `
     let currentContentRequestId = 10, pendingFocusedFileId = 42;
     const groupMetaMap = new Map(), fileIdToGroupId = new Map();
     const clearSelectionForFileListUpdate = () => {}, invalidateThumbnailRequests = () => {};
@@ -87,7 +89,7 @@ test('returning during loading invalidates pending queries and clears the pendin
       complete: () => { if (currentContentRequestId === 10) {
         fileList.value = [{ id: 42 }]; contentTitle.value = 'Stale folder';
       } } };
-  `)(...Object.values(refs));
+  `)(...Object.values(refs), null);
   harness.exitTempViewMode();
   await Promise.resolve().then(harness.complete);
   assert.deepEqual(refs.fileList.value, original.fileList);

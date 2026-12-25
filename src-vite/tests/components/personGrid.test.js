@@ -44,6 +44,12 @@ const CLUSTER = {
 
 let mounted = null;
 
+// The grid debounces the search reload, so a test that waits for the new
+// result has to wait for the timer as well.
+function waitForSearchReload() {
+  return new Promise((resolve) => setTimeout(resolve, 300));
+}
+
 function mountGrid() {
   mounted = shallowMount(PersonGrid, {
     global: {
@@ -92,7 +98,7 @@ describe('PersonGrid', () => {
     await flushPromises();
     getPersonsPage.mockClear();
     usePersonBrowse().search.value = 'ann';
-    await flushPromises();
+    await waitForSearchReload();
     await flushPromises();
     expect(getPersonsPage).toHaveBeenCalledTimes(1);
     const request = getPersonsPage.mock.calls[0][0];
@@ -145,6 +151,7 @@ describe('PersonGrid', () => {
     expect(wrapper.find('[data-testid="cluster-cell-7"]').exists()).toBe(true);
 
     usePersonBrowse().search.value = 'ann';
+    await waitForSearchReload();
     await flushPromises();
     expect(resolveReload).not.toBeNull();
 
@@ -169,7 +176,7 @@ describe('PersonGrid', () => {
     expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
 
     usePersonBrowse().search.value = 'ann';
-    await flushPromises();
+    await waitForSearchReload();
     await flushPromises();
     expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
   });

@@ -287,6 +287,7 @@ import { config, libConfig } from '@/common/config';
 import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
 import { getThumbUrl } from '@/common/utils';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
+import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
 import { 
   IconPerson, 
@@ -448,7 +449,9 @@ const isLoadingPersons = ref(true);
 const isLoadingMorePersons = ref(false);
 const hasMorePersons = ref(false);
 const allPersonCount = ref(0);
-const personSearch = ref('');
+// The search term is shared with the cluster grid, so both panels filter
+// on the same query.
+const { search: personSearch, openPerson, revision } = usePersonBrowse();
 // Disable search only for a truly empty library; never lock it on a zero-match
 // search (allPersonCount now reflects the query), so the user can always clear it.
 const personSearchDisabled = computed(
@@ -686,6 +689,14 @@ watch(personSearch, () => {
   }, 200);
 });
 
+// A merge or an undo changed the cluster list, so the sidebar has to reload.
+watch(
+  () => revision.value,
+  () => {
+    void loadPersons(true, true);
+  },
+);
+
 onUnmounted(() => {
   isPersonMounted = false;
   personLoadRequest++;
@@ -738,7 +749,9 @@ async function loadPersons(reset = true, validateSelectedPerson = false) {
       allPersonCount.value = page.total;
       if (allPersons.value.length > 0 && !selectedPerson.value && !selectedPersonWasFiltered) {
         const index = allPersons.value.findIndex(p => p.id === libConfig.person?.id);
-        selectPerson(allPersons.value[index >= 0 ? index : 0]);
+        // Highlight the remembered person, but stay on the cluster grid: the
+        // grid is the default view of the people section.
+        selectedPerson.value = allPersons.value[index >= 0 ? index : 0];
       }
     } else if (libConfig.person) {
       libConfig.person.id = null;
@@ -760,11 +773,7 @@ function handlePersonListScroll(event: Event) {
 function selectPerson(person: any) {
   if (isRenamingPerson.value) return;
   selectedPerson.value = person;
-  if (!libConfig.person) {
-    libConfig.person = { id: null, name: null };
-  }
-  libConfig.person.id = person.id;
-  libConfig.person.name = person.name;
+  openPerson(person.id, person.name);
 }
 
 function startRenamePerson(person: any) {

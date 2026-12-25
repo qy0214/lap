@@ -33,6 +33,14 @@
       <!-- title -->
       <div class="mr-1 flex flex-row items-center gap-1 min-w-0 flex-1 overflow-hidden" data-tauri-drag-region>
         <slot name="title-leading" />
+        <TButton
+          v-if="personBrowseLevel === 'photos' && tempViewMode === 'none' && config.main.sidebarIndex === SIDEBAR.PERSON"
+          :icon="IconPrev"
+          :buttonSize="'medium'"
+          :tooltip="$t('menu.person.back_to_grid')"
+          :selected="true"
+          @click="personBrowse.backToGrid()"
+        />
         <TButton v-if="tempViewMode !== 'none'"
           :icon="IconPrev"
           :buttonSize="'medium'"
@@ -179,7 +187,13 @@
           @preview-file="openMapPreviewFile"
           @restored="mapTempViewState = null"
         />
-        <div v-if="!isMapContentVisible" ref="gridViewDiv"
+        <PersonGrid
+          v-if="personBrowseShowGrid && !isMapContentVisible"
+          @open-person="handleOpenPersonFromGrid"
+          @merged="handleGridMerged"
+          @undone="handleGridUndone"
+        />
+        <div v-if="!isMapContentVisible && !personBrowseShowGrid" ref="gridViewDiv"
           :class="[
             'flex-1 flex',
             gridViewLayoutClass,
@@ -771,6 +785,7 @@ const viewFocusHistory = createViewFocusHistory();
 <script setup lang="ts">
 import ToolbarSearch from '@/components/ToolbarSearch.vue';
 import FilterPanel from '@/components/FilterPanel.vue';
+import PersonGrid from '@/components/PersonGrid.vue';
 import { thumbnailSpacing, cardItemMetrics } from '@/common/thumbnailSpacing';
 import { browserFilters, passesBrowserFilters } from '@/common/browserFilters';
 import { getVisibleEditableMetadataFields } from '@/common/fileInfoFields';
@@ -789,6 +804,7 @@ import { PREVIEW_WINDOW_FOCUS_RESTORED, previewWindowLayoutSuspended } from '@/c
 import { useI18n } from 'vue-i18n';
 import { useToast } from '@/common/toast';
 import { useUIStore } from '@/stores/uiStore';
+import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
          getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
          moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileThumbs, getFileInfo,
@@ -954,6 +970,12 @@ const props = defineProps({
 const { locale, messages, t } = useI18n();
 const localeMsg = computed(() => messages.value[locale.value] as any);
 const uiStore = useUIStore();
+
+// The people section shows the cluster grid until a person is opened.
+const personBrowse = usePersonBrowse();
+// A ref inside a plain object is not unwrapped in a template, so the level
+// and the grid flag get their own bindings.
+const { level: personBrowseLevel, showGrid: personBrowseShowGrid } = personBrowse;
 
 const contentTitle = ref("");
 const activeTagBreadcrumbs = ref<Array<{ id: number; name: string }>>([]);
@@ -9896,6 +9918,10 @@ async function enterPersonSearchMode(file: any) {
   await enterPersonTempView(Number(face.person_id), face.person_name || '');
 }
 
+// The browse level is session state, so the temporary person view hands the
+// level back when it ends. `null` means no person view is running.
+let personBrowseLevelBeforeTempView: 'grid' | 'photos' | null = null;
+
 // Open a temporary view of all photos of a specific person. Used by both
 // "find this person" and clicking a person name in the file info panel.
 async function enterPersonTempView(personId: number, personName: string) {
@@ -9912,10 +9938,12 @@ async function enterPersonTempView(personId: number, personName: string) {
   tempViewMode.value = 'person';
   showQuickView.value = false;
 
-  // 3. Update libConfig.person to reflect the selected person
+  // 3. Update libConfig.person to reflect the selected person. The browse
+  //    level moves to the photo layer as well, so the cluster grid does not
+  //    keep covering the temporary view.
   suppressPersonContextRefresh = true;
-  libConfig.person.id = personId;
-  libConfig.person.name = personName || null;
+  personBrowseLevelBeforeTempView = personBrowseLevel.value;
+  personBrowse.openPerson(personId, personName || null);
   await nextTick();
   suppressPersonContextRefresh = false;
 
@@ -9939,6 +9967,30 @@ async function enterPersonTempView(personId: number, personName: string) {
 // Click a person name in the file info panel → "find this person".
 function handleNavigatePerson(payload: { personId: number; personName: string }) {
   void enterPersonTempView(Number(payload?.personId || 0), payload?.personName || '');
+}
+
+// Open a person from the cluster grid.
+function handleOpenPersonFromGrid(payload: { personId: number; personName: string | null }) {
+  const personId = Number(payload.personId || 0);
+  if (!personId) return;
+  // The scope watcher only reloads when the id changes, so opening the same
+  // person again after another view replaced the file list needs an explicit
+  // load.
+  const changed = libConfig.person?.id !== personId;
+  personBrowse.openPerson(personId, payload.personName);
+  if (changed) return;
+  const requestId = ++currentContentRequestId;
+  showLoadingContent(requestId);
+  contentTitle.value = payload.personName || localeMsg.value.sidebar.people;
+  getFileList({ personId }, requestId);
+}
+
+function handleGridMerged(payload: { target_id: number; merged_persons: number }) {
+  toast.success(t('menu.person.grid_merged', { count: payload.merged_persons }));
+}
+
+function handleGridUndone(payload: { restored: number }) {
+  toast.success(t('menu.person.grid_undone', { count: payload.restored }));
 }
 
 function enterAlbumPreviewMode(file: any, targetFolderPath?: string) {
@@ -10044,6 +10096,13 @@ function exitTempViewMode() {
   tempViewMode.value = 'none';
   showQuickView.value = false;
   backupState.value = null;
+
+  // The person view moved the browse level to the photo layer, so it hands
+  // the level back now that the temporary view is gone.
+  if (personBrowseLevelBeforeTempView !== null) {
+    personBrowse.level.value = personBrowseLevelBeforeTempView;
+    personBrowseLevelBeforeTempView = null;
+  }
 
   // 3. Restore Scroll Position (need to wait for Vue to re-render the list)
   // Using nextTick or a small timeout
