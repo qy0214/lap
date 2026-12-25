@@ -59,10 +59,16 @@
 
 **Interfaces:**
 - Produces:
-  - `t_sqlite::Person::confirm(person_id: i64) -> Result<usize, String>`
+  - `t_sqlite::Person::confirm_with_conn(conn: &Connection, person_id: i64) -> Result<usize, String>`
+  - `t_sqlite::Person::confirm(person_id: i64) -> Result<usize, String>`（开连接的薄封装）
+  - `t_sqlite::Person::reviewed_at_with_conn(conn: &Connection, person_id: i64) -> Result<Option<i64>, String>`
   - `t_sqlite::Person::reviewed_at(person_id: i64) -> Result<Option<i64>, String>`
-  - `t_sqlite::Person::store_cluster_snapshot(threshold: f32) -> Result<i64, String>`（返回快照 id）
+  - `t_sqlite::Person::store_cluster_snapshot_with_conn(conn: &Connection, threshold: f32) -> Result<i64, String>`（返回快照 id）
+  - `t_sqlite::Person::store_cluster_snapshot(threshold: f32) -> Result<i64, String>`
+  - `t_sqlite::Person::latest_cluster_snapshot_with_conn(conn: &Connection) -> Result<Option<ClusterSnapshot>, String>`
   - `t_sqlite::Person::latest_cluster_snapshot() -> Result<Option<ClusterSnapshot>, String>`
+
+> 每个函数拆成 `_with_conn` 与薄封装两层的理由：`person.rs` 里的函数都走 `open_conn()`（App 的当前库），直接测不了。把纯逻辑拆成接受 `&Connection` 的版本，公开的那层只负责开连接，测试就能用内存库跑。**动手前先看 `t_sqlite.rs` 里其他测试是怎么建隔离库的**（有一个 `TEST_DB_PATH` 测试覆盖机制），跟着那个模式走。
   - `t_sqlite::ClusterSnapshot { id: i64, created_at: i64, threshold: f32, embedding_model: String, face_count: usize, assignment: Vec<(i64, i64)> }`（`assignment` = face_id → 聚类簇 id）
   - `t_cmds::confirm_person(person_id: i64) -> Result<usize, String>`
 
@@ -74,9 +80,9 @@
 fn confirming_a_person_marks_it_reviewed() {
     let conn = fixture();
     let id = insert_person(&conn, "Person 1");
-    assert_eq!(Person::reviewed_at(id).expect("read"), None);
-    assert_eq!(Person::confirm(id).expect("confirm"), 1);
-    assert!(Person::reviewed_at(id).expect("read").is_some());
+    assert_eq!(Person::reviewed_at_with_conn(&conn, id).expect("read"), None);
+    assert_eq!(Person::confirm_with_conn(&conn, id).expect("confirm"), 1);
+    assert!(Person::reviewed_at_with_conn(&conn, id).expect("read").is_some());
 }
 
 #[test]
@@ -87,8 +93,8 @@ fn a_cluster_snapshot_records_the_face_to_cluster_mapping() {
     insert_face(&conn, 1, person_a);
     insert_face(&conn, 2, person_a);
     insert_face(&conn, 3, person_b);
-    let id = Person::store_cluster_snapshot(&conn, 0.45).expect("snapshot");
-    let snapshot = Person::latest_cluster_snapshot(&conn).expect("read");
+    let id = Person::store_cluster_snapshot_with_conn(&conn, 0.45).expect("snapshot");
+    let snapshot = Person::latest_cluster_snapshot_with_conn(&conn).expect("read");
     let snapshot = snapshot.expect("a snapshot exists");
     assert_eq!(snapshot.id, id);
     assert_eq!(snapshot.face_count, 3);
@@ -102,7 +108,7 @@ fn a_cluster_snapshot_records_the_face_to_cluster_mapping() {
 fn only_the_five_newest_snapshots_are_kept() {
     let conn = fixture();
     for _ in 0..7 {
-        Person::store_cluster_snapshot(&conn, 0.45).expect("snapshot");
+        Person::store_cluster_snapshot_with_conn(&conn, 0.45).expect("snapshot");
     }
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM cluster_snapshots", [], |row| row.get(0))
@@ -187,6 +193,11 @@ impl Person {
     /// person is still a machine proposal.
     pub fn confirm(person_id: i64) -> Result<usize, String> {
         let conn = open_conn()?;
+        Self::confirm_with_conn(&conn, person_id)
+    }
+
+    /// Mark a person as reviewed by a human.
+    pub fn confirm_with_conn(conn: &Connection, person_id: i64) -> Result<usize, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -215,6 +226,11 @@ impl Person {
     /// When the person was confirmed, if it ever was.
     pub fn reviewed_at(person_id: i64) -> Result<Option<i64>, String> {
         let conn = open_conn()?;
+        Self::reviewed_at_with_conn(&conn, person_id)
+    }
+
+    /// When the person was confirmed, if it ever was.
+    pub fn reviewed_at_with_conn(conn: &Connection, person_id: i64) -> Result<Option<i64>, String> {
         conn.query_row(
             "SELECT reviewed_at FROM persons WHERE id = ?1",
             params![person_id],
@@ -229,6 +245,14 @@ impl Person {
     /// newest snapshots are kept.
     pub fn store_cluster_snapshot(threshold: f32) -> Result<i64, String> {
         let conn = open_conn()?;
+        Self::store_cluster_snapshot_with_conn(&conn, threshold)
+    }
+
+    /// Store the current clustering result as a snapshot.
+    pub fn store_cluster_snapshot_with_conn(
+        conn: &Connection,
+        threshold: f32,
+    ) -> Result<i64, String> {
         let mut statement = conn
             .prepare(
                 "SELECT f.id, f.person_id, f.embedding_model
@@ -272,6 +296,13 @@ impl Person {
     /// The newest stored clustering result.
     pub fn latest_cluster_snapshot() -> Result<Option<ClusterSnapshot>, String> {
         let conn = open_conn()?;
+        Self::latest_cluster_snapshot_with_conn(&conn)
+    }
+
+    /// The newest stored clustering result.
+    pub fn latest_cluster_snapshot_with_conn(
+        conn: &Connection,
+    ) -> Result<Option<ClusterSnapshot>, String> {
         let row: Option<(i64, i64, f32, String, i64, String)> = conn
             .query_row(
                 "SELECT id, created_at, threshold, embedding_model, face_count, assignment
