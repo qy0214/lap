@@ -286,6 +286,11 @@ fn get_migrations() -> Vec<Migration> {
             sql: "ALTER TABLE faces ADD COLUMN embedding_model TEXT NOT NULL DEFAULT 'mbf';
                  CREATE INDEX IF NOT EXISTS idx_faces_embedding_model ON faces(embedding_model);",
         },
+        Migration {
+            version: 38,
+            description: "Group person merges into undoable batches",
+            sql: "ALTER TABLE person_merge_history ADD COLUMN batch_id TEXT;",
+        },
     ]
 }
 
@@ -989,6 +994,22 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     )
                     .map_err(|e| format!("Migration 37 failed adding embedding_model index: {e}"))?;
                 }
+            } else if migration.version == 38 {
+                let history_exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_merge_history')",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|e| e.to_string())?
+                    != 0;
+                if history_exists && !table_has_column(conn, "person_merge_history", "batch_id")? {
+                    conn.execute(
+                        "ALTER TABLE person_merge_history ADD COLUMN batch_id TEXT",
+                        [],
+                    )
+                    .map_err(|e| format!("Migration 38 failed adding batch_id: {e}"))?;
+                }
             } else if !migration.sql.trim().is_empty() {
                 conn.execute_batch(migration.sql)
                     .map_err(|e| format!("Migration {} failed: {}", migration.version, e))?;
@@ -1129,11 +1150,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 38);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 38);
     }
 
     #[test]
@@ -1198,7 +1219,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 38);
     }
 
     #[test]
@@ -1215,7 +1236,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 38);
     }
 
     #[test]
@@ -1232,7 +1253,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 38);
     }
 
     #[test]
@@ -1251,7 +1272,7 @@ mod album_filter_migration_tests {
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_city, e_country_code FROM afiles", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("Kyoto".into(), "JP".into()));
         assert_eq!(conn.query_row("SELECT metadata_pending FROM afiles", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 38);
     }
 
     fn simulate_existing_iptc_columns(conn: &Connection) {
@@ -1282,12 +1303,35 @@ mod album_filter_migration_tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(rows, vec![3, 4]);
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 38);
         // A catalog without athumbs (old/minimal fixture) migrates without error.
         let minimal = Connection::open_in_memory().unwrap();
         minimal.execute_batch("CREATE TABLE afiles(id INTEGER PRIMARY KEY); PRAGMA user_version=31;").unwrap();
         check_and_migrate(&minimal).unwrap();
-        assert_eq!(minimal.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 37);
+        assert_eq!(minimal.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 38);
+    }
+
+    #[test]
+    fn merge_history_gains_the_batch_id_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE afiles(id INTEGER PRIMARY KEY, file_type INTEGER);
+             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER);
+             CREATE TABLE person_merge_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL,
+                source_name TEXT,
+                source_name_source INTEGER NOT NULL DEFAULT 0,
+                target_id INTEGER NOT NULL,
+                face_ids TEXT NOT NULL,
+                merged_at INTEGER NOT NULL
+             );
+             PRAGMA user_version=37;",
+        )
+        .unwrap();
+        check_and_migrate(&conn).unwrap();
+        assert!(table_has_column(&conn, "person_merge_history", "batch_id").unwrap());
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 38);
     }
 }
 

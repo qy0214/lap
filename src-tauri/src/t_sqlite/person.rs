@@ -19,6 +19,16 @@ pub struct Person {
     pub thumbnail: Option<String>, // Base64 encoded face thumbnail
 }
 
+/// Outcome of one batch merge. Every merged source shares one `batch_id`, so
+/// the whole batch can be undone with a single action.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct PersonMergeOutcome {
+    pub batch_id: String,
+    pub target_id: i64,
+    pub merged_persons: usize,
+    pub moved_faces: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PersonPage {
     pub persons: Vec<Person>,
@@ -453,8 +463,11 @@ impl Person {
     #[allow(dead_code)]
     pub fn update_thumbnail(person_id: i64) -> Result<(), String> {
         let conn = open_conn()?;
+        Self::update_thumbnail_with_conn(&conn, person_id)
+    }
 
-        // Get cover_face_id for this person
+    /// Connection-scoped variant of `update_thumbnail`.
+    pub fn update_thumbnail_with_conn(conn: &Connection, person_id: i64) -> Result<(), String> {
         let cover_face_id: Option<i64> = conn
             .query_row(
                 "SELECT cover_face_id FROM persons WHERE id = ?1",
@@ -465,10 +478,7 @@ impl Person {
             .map_err(|e| e.to_string())?
             .flatten();
 
-        // Generate thumbnail
-        let thumbnail = Self::generate_thumbnail(&conn, person_id, cover_face_id)?;
-
-        // Update in database
+        let thumbnail = Self::generate_thumbnail(conn, person_id, cover_face_id)?;
         conn.execute(
             "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
             params![thumbnail, person_id],
@@ -562,148 +572,285 @@ impl Person {
         Ok(result)
     }
 
-    /// Merge `source_id` into `target_id`: move all faces to the target person,
-    /// delete the source record and refresh the target thumbnail.
-    pub fn merge(source_id: i64, target_id: i64) -> Result<usize, String> {
-        if source_id == target_id {
-            return Err("Cannot merge a person into itself".to_string());
-        }
+    /// Merge several source persons into one target person in a single
+    /// transaction. Every source is recorded under one shared `batch_id`, so
+    /// the whole batch can be undone at once.
+    pub fn merge_batch(
+        source_ids: Vec<i64>,
+        target_id: i64,
+        new_name: Option<&str>,
+    ) -> Result<PersonMergeOutcome, String> {
         let conn = open_conn()?;
+        Self::merge_batch_with_conn(&conn, &source_ids, target_id, new_name)
+    }
+
+    /// Connection-scoped variant of `merge_batch`, so the merge logic can be
+    /// exercised against a throwaway catalog in tests.
+    pub fn merge_batch_with_conn(
+        conn: &Connection,
+        source_ids: &[i64],
+        target_id: i64,
+        new_name: Option<&str>,
+    ) -> Result<PersonMergeOutcome, String> {
+        if source_ids.is_empty() {
+            return Err("Cannot merge without a source person".to_string());
+        }
+        let mut seen: Vec<i64> = Vec::with_capacity(source_ids.len());
+        for source_id in source_ids {
+            if *source_id == target_id {
+                return Err(format!("Person {target_id} cannot be merged into itself"));
+            }
+            if seen.contains(source_id) {
+                return Err(format!("Person {source_id} is listed twice in the merge"));
+            }
+            seen.push(*source_id);
+        }
+
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let mut names: Vec<(Option<String>, i64)> = Vec::new();
-        for person_id in [source_id, target_id] {
+
+        let target_row: Option<(Option<String>, i64)> = tx
+            .query_row(
+                "SELECT name, COALESCE(name_source, 0) FROM persons WHERE id = ?1",
+                params![target_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((target_name, target_name_source)) = target_row else {
+            return Err(format!("Person {target_id} not found"));
+        };
+
+        struct SourceInfo {
+            id: i64,
+            name: Option<String>,
+            name_source: i64,
+            face_ids: Vec<i64>,
+        }
+        let mut sources: Vec<SourceInfo> = Vec::with_capacity(source_ids.len());
+        for source_id in source_ids {
             let row: Option<(Option<String>, i64)> = tx
                 .query_row(
                     "SELECT name, COALESCE(name_source, 0) FROM persons WHERE id = ?1",
-                    params![person_id],
+                    params![source_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some(row) = row else {
-                return Err(format!("Person {person_id} not found"));
+            let Some((name, name_source)) = row else {
+                return Err(format!("Person {source_id} not found"));
             };
-            names.push(row);
+            // Snapshot the source's face ids so the merge can be undone later.
+            let face_ids: Vec<i64> = {
+                let mut stmt = tx
+                    .prepare("SELECT id FROM faces WHERE person_id = ?1")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![source_id], |row| row.get::<_, i64>(0))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<i64>, _>>()
+                    .map_err(|e| e.to_string())?
+            };
+            if face_ids.is_empty() {
+                return Err(format!("Person {source_id} has no faces to merge"));
+            }
+            sources.push(SourceInfo {
+                id: *source_id,
+                name,
+                name_source,
+                face_ids,
+            });
         }
-        // If the target still has a generated name but the source carries a
-        // meaningful (user or folder-derived) name, keep the meaningful name.
+
+        // A generated name (auto number or folder derived) never overrides a
+        // name the user or the folder provided.
         let is_generated = |name: &Option<String>, source: i64| {
             source == 1
                 || name
                     .as_deref()
                     .is_none_or(|value| value.trim().is_empty() || is_generated_person_name(value))
         };
-        let (source_name, source_name_source) = names[0].clone();
-        let (target_name, target_name_source) = names[1].clone();
-        if is_generated(&target_name, target_name_source)
-            && !is_generated(&source_name, source_name_source)
-        {
-            tx.execute(
-                "UPDATE persons SET name = ?1, name_source = ?2 WHERE id = ?3",
-                params![source_name, source_name_source, target_id],
-            )
-            .map_err(|e| e.to_string())?;
+        let mut final_name = target_name.clone();
+        let mut final_name_source = target_name_source;
+        match new_name.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(requested) => {
+                final_name = Some(requested.to_string());
+                final_name_source = 0;
+            }
+            None => {
+                if is_generated(&target_name, target_name_source) {
+                    for source in &sources {
+                        if !is_generated(&source.name, source.name_source) {
+                            final_name = source.name.clone();
+                            final_name_source = source.name_source;
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        // Snapshot the source's face ids so the merge can be undone later.
-        let moved_face_ids: Vec<i64> = {
-            let mut stmt = tx
-                .prepare("SELECT id FROM faces WHERE person_id = ?1")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![source_id], |row| row.get::<_, i64>(0))
-                .map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<i64>, _>>()
-                .map_err(|e| e.to_string())?
-        };
-        let moved = tx
-            .execute(
-                "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
-                params![target_id, source_id],
-            )
-            .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM persons WHERE id = ?1", params![source_id])
-            .map_err(|e| e.to_string())?;
-        // Undo support: one history row per merge, popped by undo_last_merge.
-        let face_ids_json = serde_json::to_string(&moved_face_ids).unwrap_or_else(|_| "[]".into());
+
+        let batch_id = new_merge_batch_id();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
+
+        let mut moved_faces = 0usize;
+        for source in &sources {
+            moved_faces += tx
+                .execute(
+                    "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
+                    params![target_id, source.id],
+                )
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM persons WHERE id = ?1", params![source.id])
+                .map_err(|e| e.to_string())?;
+            // Undo support: one history row per merged source, all sharing the
+            // batch id so the whole batch is popped by one undo.
+            let face_ids_json =
+                serde_json::to_string(&source.face_ids).unwrap_or_else(|_| "[]".into());
+            tx.execute(
+                "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at, batch_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    source.id,
+                    source.name,
+                    source.name_source,
+                    target_id,
+                    face_ids_json,
+                    now,
+                    batch_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
         tx.execute(
-            "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![source_id, source_name, source_name_source, target_id, face_ids_json, now],
+            "UPDATE persons SET name = ?1, name_source = ?2 WHERE id = ?3",
+            params![final_name, final_name_source, target_id],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        Self::update_thumbnail(target_id)?;
-        Ok(moved)
+
+        // The cover is a cache: a failed refresh must not undo a committed
+        // merge.
+        if let Err(error) = Self::update_thumbnail_with_conn(conn, target_id) {
+            crate::t_log::lap_warn!("person thumbnail not refreshed after merge: {error}");
+        }
+
+        Ok(PersonMergeOutcome {
+            batch_id,
+            target_id,
+            merged_persons: sources.len(),
+            moved_faces,
+        })
     }
 
-    /// Undo the most recent person merge: rebuild the source person with its
-    /// original name and move the snapshotted faces back. Returns whether an
-    /// undo was performed.
-    pub fn undo_last_merge() -> Result<bool, String> {
+    /// Undo the most recent merge: every history row that shares the latest
+    /// row's `batch_id` is restored together. Legacy rows without a batch id
+    /// are restored on their own. Returns the number of restored persons.
+    pub fn undo_last_merge_batch() -> Result<usize, String> {
         let conn = open_conn()?;
-        let row: Option<(i64, Option<String>, i64, i64, String)> = conn
+        Self::undo_last_merge_batch_with_conn(&conn)
+    }
+
+    /// Connection-scoped variant of `undo_last_merge_batch`.
+    pub fn undo_last_merge_batch_with_conn(conn: &Connection) -> Result<usize, String> {
+        let latest: Option<(i64, Option<String>)> = conn
             .query_row(
-                "SELECT id, source_name, source_name_source, target_id, face_ids
-                 FROM person_merge_history ORDER BY id DESC LIMIT 1",
+                "SELECT id, batch_id FROM person_merge_history ORDER BY id DESC LIMIT 1",
                 [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((history_id, source_name, source_name_source, target_id, face_ids_json)) = row
-        else {
-            return Ok(false);
+        let Some((latest_id, batch_id)) = latest else {
+            return Ok(0);
         };
-        let face_ids: Vec<i64> =
-            serde_json::from_str(&face_ids_json).unwrap_or_default();
-        if face_ids.is_empty() {
-            conn.execute("DELETE FROM person_merge_history WHERE id = ?1", params![history_id])
-                .map_err(|e| e.to_string())?;
-            return Ok(false);
-        }
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
-        // Recreate the source person with its original id so auto-name
-        // numbering and any stale references stay stable. AUTOINCREMENT
-        // guarantees the id is not reused by later inserts in between.
-        let source_id: i64 = tx
-            .query_row(
-                "INSERT INTO persons (id, name, name_source, created_at)
-                 VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3)
-                 RETURNING id",
-                params![source_name, source_name_source, std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i64)],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let mut moved_back = 0usize;
-        for face_id in &face_ids {
-            moved_back += tx
-                .execute(
-                    "UPDATE faces SET person_id = ?1 WHERE id = ?2 AND person_id = ?3",
-                    params![source_id, face_id, target_id],
+
+        type HistoryRow = (i64, i64, Option<String>, i64, i64, String);
+        let read_row = |row: &rusqlite::Row<'_>| -> Result<HistoryRow> {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        };
+        let history_sql =
+            "SELECT id, source_id, source_name, source_name_source, target_id, face_ids
+                            FROM person_merge_history";
+        let rows: Vec<HistoryRow> = match batch_id {
+            Some(ref batch) => {
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "{history_sql} WHERE batch_id = ?1 ORDER BY id ASC"
+                    ))
+                    .map_err(|e| e.to_string())?;
+                stmt.query_map(params![batch], read_row)
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            }
+            None => {
+                let mut stmt = conn
+                    .prepare(&format!("{history_sql} WHERE id = ?1"))
+                    .map_err(|e| e.to_string())?;
+                stmt.query_map(params![latest_id], read_row)
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?
+            }
+        };
+
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut restored = 0usize;
+        for (history_id, _source_id, source_name, source_name_source, target_id, face_ids_json) in
+            rows
+        {
+            let face_ids: Vec<i64> = serde_json::from_str(&face_ids_json).unwrap_or_default();
+            if face_ids.is_empty() {
+                tx.execute(
+                    "DELETE FROM person_merge_history WHERE id = ?1",
+                    params![history_id],
                 )
                 .map_err(|e| e.to_string())?;
-        }
-        tx.execute("DELETE FROM person_merge_history WHERE id = ?1", params![history_id])
+                continue;
+            }
+            // Recreate the source person with a fresh id so auto-name
+            // numbering and any stale references stay stable.
+            let restored_id: i64 = tx
+                .query_row(
+                    "INSERT INTO persons (id, name, name_source, created_at)
+                     VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3)
+                     RETURNING id",
+                    params![
+                        source_name,
+                        source_name_source,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64)
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            for face_id in &face_ids {
+                tx.execute(
+                    "UPDATE faces SET person_id = ?1 WHERE id = ?2 AND person_id = ?3",
+                    params![restored_id, face_id, target_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute(
+                "DELETE FROM person_merge_history WHERE id = ?1",
+                params![history_id],
+            )
             .map_err(|e| e.to_string())?;
+            restored += 1;
+        }
         tx.commit().map_err(|e| e.to_string())?;
-        Self::update_thumbnail(target_id)?;
-        Self::update_thumbnail(source_id)?;
-        Ok(moved_back > 0)
+        Ok(restored)
     }
 
     /// Whether there is at least one merge that can be undone.
@@ -792,6 +939,19 @@ impl Person {
 pub(crate) fn is_generated_person_name(name: &str) -> bool {
     name.strip_prefix("Person ")
         .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Batch ids group the history rows of one multi-person merge so the whole
+/// batch can be undone with a single action. The timestamp keeps ids unique
+/// across restarts, the counter separates batches created in the same
+/// nanosecond.
+fn new_merge_batch_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    format!("b{nanos}-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
 /// One unassigned face row for the pending-faces UI.
@@ -1306,5 +1466,291 @@ impl Face {
             usize::try_from(unprocessed).unwrap_or(0),
             usize::try_from(faces).unwrap_or(0),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    /// A throwaway catalog so the merge logic runs against a real schema
+    /// instead of the developer's own library.
+    struct TestCatalog(std::path::PathBuf);
+
+    impl Drop for TestCatalog {
+        fn drop(&mut self) {
+            crate::t_sqlite::TEST_DB_PATH.with(|path| path.replace(None));
+            crate::t_sqlite::clear_conn_pool();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_catalog(tag: &str) -> (TestCatalog, crate::t_sqlite::PooledConn) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lap-merge-batch-{tag}-{unique}"));
+        std::fs::create_dir(&dir).unwrap();
+        let guard = TestCatalog(dir);
+        crate::t_sqlite::TEST_DB_PATH
+            .with(|path| path.replace(Some(guard.0.join("catalog.db").to_str().unwrap().into())));
+        let conn = crate::t_sqlite::open_conn().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE persons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT,
+                cover_face_id INTEGER,
+                thumbnail BLOB,
+                created_at INTEGER,
+                name_source INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE faces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_id INTEGER NOT NULL,
+                bbox TEXT,
+                embedding BLOB,
+                person_id INTEGER,
+                created_at INTEGER
+             );
+             CREATE TABLE person_merge_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL,
+                source_name TEXT,
+                source_name_source INTEGER NOT NULL DEFAULT 0,
+                target_id INTEGER NOT NULL,
+                face_ids TEXT NOT NULL,
+                merged_at INTEGER NOT NULL,
+                batch_id TEXT
+             );",
+        )
+        .unwrap();
+        (guard, conn)
+    }
+
+    fn insert_person(conn: &Connection, id: i64, name: &str, name_source: i64) {
+        conn.execute(
+            "INSERT INTO persons (id, name, name_source) VALUES (?1, ?2, ?3)",
+            params![id, name, name_source],
+        )
+        .unwrap();
+    }
+
+    fn insert_face(conn: &Connection, id: i64, person_id: i64) {
+        conn.execute(
+            "INSERT INTO faces (id, file_id, person_id) VALUES (?1, ?2, ?3)",
+            params![id, id, person_id],
+        )
+        .unwrap();
+    }
+
+    fn face_owner(conn: &Connection, face_id: i64) -> Option<i64> {
+        conn.query_row(
+            "SELECT person_id FROM faces WHERE id = ?1",
+            params![face_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn person_exists(conn: &Connection, id: i64) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM persons WHERE id = ?1)",
+            params![id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            != 0
+    }
+
+    /// Name of the person that currently owns a face.
+    fn face_person_name(conn: &Connection, face_id: i64) -> Option<String> {
+        conn.query_row(
+            "SELECT p.name FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.id = ?1",
+            params![face_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn person_name(conn: &Connection, id: i64) -> Option<String> {
+        conn.query_row(
+            "SELECT name FROM persons WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn name_source(conn: &Connection, id: i64) -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(name_source, 0) FROM persons WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn history_batch_ids(conn: &Connection) -> Vec<Option<String>> {
+        let mut stmt = conn
+            .prepare("SELECT batch_id FROM person_merge_history ORDER BY id ASC")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Option<String>>(0))
+            .unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    #[test]
+    fn merge_batch_moves_every_face_into_the_target_and_deletes_the_sources() {
+        let (_catalog, conn) = test_catalog("move");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_person(&conn, 3, "Person 3", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 11, 1);
+        insert_face(&conn, 20, 2);
+        insert_face(&conn, 30, 3);
+
+        let outcome = Person::merge_batch_with_conn(&conn, &[1, 2], 3, None).unwrap();
+
+        assert_eq!(outcome.target_id, 3);
+        assert_eq!(outcome.merged_persons, 2);
+        assert_eq!(outcome.moved_faces, 3);
+        assert_eq!(face_owner(&conn, 10), Some(3));
+        assert_eq!(face_owner(&conn, 11), Some(3));
+        assert_eq!(face_owner(&conn, 20), Some(3));
+        assert_eq!(face_owner(&conn, 30), Some(3));
+        assert!(!person_exists(&conn, 1));
+        assert!(!person_exists(&conn, 2));
+        assert!(person_exists(&conn, 3));
+    }
+
+    #[test]
+    fn merge_batch_writes_one_shared_batch_id_per_history_row() {
+        let (_catalog, conn) = test_catalog("batch");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_person(&conn, 3, "Person 3", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+        insert_face(&conn, 30, 3);
+
+        let outcome = Person::merge_batch_with_conn(&conn, &[1, 2], 3, None).unwrap();
+
+        let batch_ids = history_batch_ids(&conn);
+        assert_eq!(batch_ids.len(), 2);
+        assert_eq!(batch_ids[0], Some(outcome.batch_id.clone()));
+        assert_eq!(batch_ids[1], Some(outcome.batch_id.clone()));
+    }
+
+    #[test]
+    fn merge_batch_keeps_the_meaningful_source_name_when_the_target_is_generated() {
+        let (_catalog, conn) = test_catalog("inherit");
+        insert_person(&conn, 1, "Alice", 0);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+
+        Person::merge_batch_with_conn(&conn, &[1], 2, None).unwrap();
+
+        assert_eq!(person_name(&conn, 2), Some("Alice".to_string()));
+        assert_eq!(name_source(&conn, 2), 0);
+    }
+
+    #[test]
+    fn merge_batch_applies_an_explicit_name_as_user_authored() {
+        let (_catalog, conn) = test_catalog("rename");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+
+        Person::merge_batch_with_conn(&conn, &[1], 2, Some("  Bob  ")).unwrap();
+
+        assert_eq!(person_name(&conn, 2), Some("Bob".to_string()));
+        assert_eq!(name_source(&conn, 2), 0);
+    }
+
+    #[test]
+    fn merge_batch_rejects_invalid_input_without_writing_anything() {
+        let (_catalog, conn) = test_catalog("invalid");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+
+        assert!(Person::merge_batch_with_conn(&conn, &[], 2, None).is_err());
+        assert!(Person::merge_batch_with_conn(&conn, &[1, 1], 2, None).is_err());
+        assert!(Person::merge_batch_with_conn(&conn, &[1, 2], 2, None).is_err());
+        assert!(Person::merge_batch_with_conn(&conn, &[1], 99, None).is_err());
+        assert!(Person::merge_batch_with_conn(&conn, &[2, 99], 1, None).is_err());
+
+        assert!(person_exists(&conn, 1));
+        assert!(person_exists(&conn, 2));
+        assert_eq!(face_owner(&conn, 10), Some(1));
+        assert_eq!(face_owner(&conn, 20), Some(2));
+        assert!(history_batch_ids(&conn).is_empty());
+    }
+
+    #[test]
+    fn merge_batch_rejects_a_source_without_faces() {
+        let (_catalog, conn) = test_catalog("empty");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_face(&conn, 20, 2);
+
+        assert!(Person::merge_batch_with_conn(&conn, &[1], 2, None).is_err());
+        assert!(person_exists(&conn, 1));
+        assert_eq!(face_owner(&conn, 20), Some(2));
+    }
+
+    #[test]
+    fn undo_restores_the_whole_batch_at_once() {
+        let (_catalog, conn) = test_catalog("undo");
+        insert_person(&conn, 1, "Alice", 0);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_person(&conn, 3, "Person 3", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+        insert_face(&conn, 30, 3);
+
+        Person::merge_batch_with_conn(&conn, &[1, 2], 3, None).unwrap();
+        let restored = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+
+        assert_eq!(restored, 2);
+        assert!(history_batch_ids(&conn).is_empty());
+        // Every merged face now belongs to a restored person, not the target.
+        assert!(face_owner(&conn, 10).is_some());
+        assert!(face_owner(&conn, 20).is_some());
+        assert_eq!(face_owner(&conn, 30), Some(3));
+        // The restored persons are recreated with fresh ids, so they are
+        // looked up through the faces that went back to them.
+        let names: Vec<Option<String>> =
+            vec![face_person_name(&conn, 10), face_person_name(&conn, 20)];
+        assert!(names.contains(&Some("Alice".to_string())));
+        assert!(names.contains(&Some("Person 2".to_string())));
+    }
+
+    #[test]
+    fn undo_still_restores_a_legacy_row_without_a_batch_id() {
+        let (_catalog, conn) = test_catalog("legacy");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+        conn.execute(
+            "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at)
+             VALUES (1, 'Person 1', 1, 2, '[10]', 0)",
+            [],
+        )
+        .unwrap();
+
+        let restored = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+
+        assert_eq!(restored, 1);
+        assert!(history_batch_ids(&conn).is_empty());
+        assert!(face_owner(&conn, 10).is_some());
     }
 }

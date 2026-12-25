@@ -6698,8 +6698,10 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
 /// merge source person into target person (moves all faces and deletes source)
 #[tauri::command]
 pub fn merge_persons(source_id: i64, target_id: i64) -> Result<usize, String> {
-    t_sqlite::Person::merge(source_id, target_id)
-        .map_err(|e| format!("Error while merging persons: {e}"))
+    let outcome: t_sqlite::PersonMergeOutcome =
+        t_sqlite::Person::merge_batch(vec![source_id], target_id, None)
+            .map_err(|e| format!("Error while merging persons: {e}"))?;
+    Ok(outcome.moved_faces)
 }
 
 /// Clustering quality metrics (P0-1 harness) over aligned truth/prediction
@@ -6797,7 +6799,8 @@ pub fn split_person(person_id: i64, face_ids: Vec<i64>) -> Result<i64, String> {
 /// Undo the most recent person merge. Returns whether an undo happened.
 #[tauri::command]
 pub fn undo_last_person_merge() -> Result<bool, String> {
-    t_sqlite::Person::undo_last_merge()
+    t_sqlite::Person::undo_last_merge_batch()
+        .map(|restored| restored > 0)
         .map_err(|e| format!("Error while undoing person merge: {e}"))
 }
 
