@@ -2419,6 +2419,16 @@ export async function renamePerson(personId, name) {
   return null;
 }
 
+// mark a person as reviewed by a human
+export async function confirmPerson(personId) {
+  try {
+    return await invoke('confirm_person', { personId });
+  } catch (error) {
+    console.error('Failed to confirm person:', error);
+    throw error;
+  }
+}
+
 // delete a person (faces will have person_id set to null)
 export async function deletePerson(personId) {
   try {

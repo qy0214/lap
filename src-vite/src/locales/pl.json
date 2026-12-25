@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Pozostaw puste, aby zachować przejętą nazwę",
       "merge_dialog_confirm": "Scal",
       "merge_dialog_cancel": "Anuluj",
-      "back_to_grid": "Powrót do siatki"
+      "back_to_grid": "Powrót do siatki",
+      "confirm_cluster": "Oznacz jako sprawdzone",
+      "cluster_confirmed": "Sprawdzone"
     },
     "tag": {
       "rename": "Zmień nazwę",

@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Laat leeg om de overgenomen naam te behouden",
       "merge_dialog_confirm": "Samenvoegen",
       "merge_dialog_cancel": "Annuleren",
-      "back_to_grid": "Terug naar het raster"
+      "back_to_grid": "Terug naar het raster",
+      "confirm_cluster": "Markeren als gecontroleerd",
+      "cluster_confirmed": "Gecontroleerd"
     },
     "tag": {
       "rename": "Wijzig naam",

@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Ponechte prázdné pro zachování přebratého názvu",
       "merge_dialog_confirm": "Sloučit",
       "merge_dialog_cancel": "Zrušit",
-      "back_to_grid": "Zpět na mřížku"
+      "back_to_grid": "Zpět na mřížku",
+      "confirm_cluster": "Označit jako zkontrolované",
+      "cluster_confirmed": "Zkontrolováno"
     },
     "tag": {
       "rename": "Přejmenovat",

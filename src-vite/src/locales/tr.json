@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Devralınan adı korumak için boş bırakın",
       "merge_dialog_confirm": "Birleştir",
       "merge_dialog_cancel": "İptal",
-      "back_to_grid": "Izgaraya dön"
+      "back_to_grid": "Izgaraya dön",
+      "confirm_cluster": "İncelendi olarak işaretle",
+      "cluster_confirmed": "İncelendi"
     },
     "tag": {
       "rename": "Yeniden adlandır",

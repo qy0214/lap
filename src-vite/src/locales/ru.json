@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Оставьте пустым, чтобы сохранить унаследованное имя",
       "merge_dialog_confirm": "Объединить",
       "merge_dialog_cancel": "Отмена",
-      "back_to_grid": "Назад к сетке"
+      "back_to_grid": "Назад к сетке",
+      "confirm_cluster": "Отметить как проверенное",
+      "cluster_confirmed": "Проверено"
     },
     "tag": {
       "rename": "Переименовать",

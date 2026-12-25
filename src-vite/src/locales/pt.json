@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Deixe vazio para manter o nome herdado",
       "merge_dialog_confirm": "Mesclar",
       "merge_dialog_cancel": "Cancelar",
-      "back_to_grid": "Voltar para a grade"
+      "back_to_grid": "Voltar para a grade",
+      "confirm_cluster": "Marcar como revisado",
+      "cluster_confirmed": "Revisado"
     },
     "tag": {
       "rename": "Renomear",

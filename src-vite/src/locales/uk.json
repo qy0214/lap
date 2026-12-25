@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Залиште порожнім, щоб зберегти успадковану назву",
       "merge_dialog_confirm": "Об’єднати",
       "merge_dialog_cancel": "Скасувати",
-      "back_to_grid": "Назад до сітки"
+      "back_to_grid": "Назад до сітки",
+      "confirm_cluster": "Позначити як перевірене",
+      "cluster_confirmed": "Перевірено"
     },
     "tag": {
       "rename": "Перейменувати",

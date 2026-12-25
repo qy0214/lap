@@ -166,6 +166,24 @@
               <span class="sidebar-item-label" @dblclick.stop="startRenamePerson(person)">
                 {{ getPersonDisplayName(person) }}
               </span>
+              <!-- Confirmation marker and action on a sidebar person item -->
+              <button
+                v-if="!person.reviewed_at"
+                type="button"
+                class="btn btn-xs btn-ghost shrink-0"
+                :disabled="confirmBusy === person.id"
+                :title="$t('menu.person.confirm_cluster')"
+                @click.stop="confirmPersonNow(person)"
+              >
+                <IconUnChecked class="w-3.5 h-3.5" />
+              </button>
+              <span
+                v-else
+                class="shrink-0 text-primary"
+                :title="$t('menu.person.cluster_confirmed')"
+              >
+                <IconChecked class="w-3.5 h-3.5" />
+              </span>
               <div class="ml-auto flex flex-row items-center text-base-content/30">
                 <span v-if="person.count" class="sidebar-item-count shrink-0">
                   {{ person.count.toLocaleString() }}
@@ -284,7 +302,7 @@ import PanelHeader from '@/components/PanelHeader.vue';
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
+import { getPersonsPage, renamePerson, confirmPerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
 import { getThumbUrl } from '@/common/utils';
 import { useToast } from '@/common/toast';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
@@ -299,6 +317,8 @@ import {
   IconUpdate,
   IconClose,
   IconLink,
+  IconChecked,
+  IconUnChecked,
 } from '@/common/icons';
 
 import ContextMenu from '@/components/ContextMenu.vue';
@@ -322,6 +342,24 @@ const localeMsg = computed(() => messages.value[locale.value] as any);
 // The backend returns the reason a merge or an undo failed, so the user has
 // to see it instead of watching a click that looks like it did nothing.
 const toast = useToast();
+
+// The confirm action on a sidebar person item.
+const confirmBusy = ref<number | null>(null);
+
+async function confirmPersonNow(person: any) {
+  confirmBusy.value = person.id;
+  try {
+    await confirmPerson(person.id);
+    // The marker lives on the person, so the sidebar list has to reload.
+    await loadPersons(true, true);
+    toast.success(translate('menu.person.cluster_confirmed'));
+  } catch (error) {
+    console.error('confirmPerson error:', error);
+    toast.error(String(error));
+  } finally {
+    confirmBusy.value = null;
+  }
+}
 
 // persons
 const allPersons = ref<any[]>([]);

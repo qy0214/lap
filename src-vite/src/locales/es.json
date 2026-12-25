@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Déjalo vacío para conservar el nombre heredado",
       "merge_dialog_confirm": "Combinar",
       "merge_dialog_cancel": "Cancelar",
-      "back_to_grid": "Volver a la cuadrícula"
+      "back_to_grid": "Volver a la cuadrícula",
+      "confirm_cluster": "Marcar como revisado",
+      "cluster_confirmed": "Revisado"
     },
     "tag": {
       "rename": "Renombrar",

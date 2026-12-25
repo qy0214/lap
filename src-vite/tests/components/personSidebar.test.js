@@ -4,7 +4,7 @@ import { nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createI18n } from 'vue-i18n';
 
-const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesToPerson, hasPersonMergeUndo, setPersonsPageDelay } =
+const { invoke, getPersonsPage, confirmPerson, mergePersons, undoLastPersonMerge, assignFacesToPerson, hasPersonMergeUndo, setPersonsPageDelay } =
   vi.hoisted(() => {
     // The delay the mocked page request waits before it answers.
     let pageDelay = 0;
@@ -28,6 +28,7 @@ const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesTo
           : undefined,
       };
     }),
+    confirmPerson: vi.fn(async () => 1),
     mergePersons: vi.fn(async () => 3),
     undoLastPersonMerge: vi.fn(async () => 1),
     assignFacesToPerson: vi.fn(async () => null),
@@ -40,6 +41,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@/common/api', () => ({
   getPersonsPage,
+  confirmPerson,
   mergePersons,
   undoLastPersonMerge,
   assignFacesToPerson,
@@ -94,6 +96,8 @@ describe('Person sidebar cluster invalidation', () => {
     usePersonBrowse().reset();
     hasPersonMergeUndo.mockReset();
     hasPersonMergeUndo.mockResolvedValue(false);
+    confirmPerson.mockReset();
+    confirmPerson.mockResolvedValue(1);
     mergePersons.mockReset();
     mergePersons.mockResolvedValue(3);
     undoLastPersonMerge.mockReset();
@@ -241,5 +245,33 @@ describe('Person sidebar cluster invalidation', () => {
 
     expect(assignFacesToPerson).toHaveBeenCalled();
     expect(usePersonBrowse().revision.value).toBe(revision + 1);
+  });
+
+  it('confirms a cluster from the sidebar and reloads the person list', async () => {
+    const wrapper = mountPanel();
+    await flushPromises();
+    getPersonsPage.mockClear();
+
+    const button = wrapper.find('button[title="Mark as reviewed"]');
+    expect(button.exists()).toBe(true);
+    await button.trigger('click');
+    await flushPromises();
+
+    expect(confirmPerson).toHaveBeenCalledWith(1);
+    expect(getPersonsPage).toHaveBeenCalled();
+    expect(useToast().items.some((item) => item.message === en.menu.person.cluster_confirmed)).toBe(true);
+  });
+
+  it('shows the confirmed marker instead of a button for a reviewed person', async () => {
+    getPersonsPage.mockResolvedValueOnce({
+      persons: [{ id: 1, name: 'Source', count: 3, thumbnail: null, reviewed_at: 1 }],
+      has_more: false,
+      total: 1,
+    });
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    expect(wrapper.find('button[title="Mark as reviewed"]').exists()).toBe(false);
+    expect(wrapper.find('[title="Reviewed"]').exists()).toBe(true);
   });
 });

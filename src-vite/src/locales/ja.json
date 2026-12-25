@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "空欄のままにすると継承された名前を使用します",
       "merge_dialog_confirm": "マージ",
       "merge_dialog_cancel": "キャンセル",
-      "back_to_grid": "グリッドに戻る"
+      "back_to_grid": "グリッドに戻る",
+      "confirm_cluster": "確認済みにする",
+      "cluster_confirmed": "確認済み"
     },
     "tag": {
       "rename": "名前を変更",

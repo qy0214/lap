@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "상속된 이름을 유지하려면 비워 두세요",
       "merge_dialog_confirm": "병합",
       "merge_dialog_cancel": "취소",
-      "back_to_grid": "그리드로 돌아가기"
+      "back_to_grid": "그리드로 돌아가기",
+      "confirm_cluster": "검토 완료로 표시",
+      "cluster_confirmed": "검토 완료"
     },
     "tag": {
       "rename": "이름 변경",

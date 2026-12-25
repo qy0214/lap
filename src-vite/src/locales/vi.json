@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Để trống để giữ tên được kế thừa",
       "merge_dialog_confirm": "Hợp nhất",
       "merge_dialog_cancel": "Hủy",
-      "back_to_grid": "Quay lại lưới"
+      "back_to_grid": "Quay lại lưới",
+      "confirm_cluster": "Đánh dấu đã xác nhận",
+      "cluster_confirmed": "Đã xác nhận"
     },
     "tag": {
       "rename": "Đổi tên",

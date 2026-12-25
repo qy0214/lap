@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Laisser vide pour conserver le nom hérité",
       "merge_dialog_confirm": "Fusionner",
       "merge_dialog_cancel": "Annuler",
-      "back_to_grid": "Retour à la grille"
+      "back_to_grid": "Retour à la grille",
+      "confirm_cluster": "Marquer comme vérifié",
+      "cluster_confirmed": "Vérifié"
     },
     "tag": {
       "rename": "Renommer",

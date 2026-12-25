@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "留空則沿用繼承的名稱",
       "merge_dialog_confirm": "合併",
       "merge_dialog_cancel": "取消",
-      "back_to_grid": "返回網格"
+      "back_to_grid": "返回網格",
+      "confirm_cluster": "標記為已確認",
+      "cluster_confirmed": "已確認"
     },
     "tag": {
       "rename": "重新命名",

@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Hagyja üresen az örökölt név megtartásához",
       "merge_dialog_confirm": "Összevonás",
       "merge_dialog_cancel": "Mégse",
-      "back_to_grid": "Vissza a rácsra"
+      "back_to_grid": "Vissza a rácsra",
+      "confirm_cluster": "Megjelölés ellenőrzöttként",
+      "cluster_confirmed": "Ellenőrzött"
     },
     "tag": {
       "rename": "Átnevezés",

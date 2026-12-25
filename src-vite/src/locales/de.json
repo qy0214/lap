@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Leer lassen, um den übernommenen Namen beizubehalten",
       "merge_dialog_confirm": "Zusammenführen",
       "merge_dialog_cancel": "Abbrechen",
-      "back_to_grid": "Zurück zum Raster"
+      "back_to_grid": "Zurück zum Raster",
+      "confirm_cluster": "Als geprüft markieren",
+      "cluster_confirmed": "Geprüft"
     },
     "tag": {
       "rename": "Umbenennen",

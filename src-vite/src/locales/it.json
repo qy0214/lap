@@ -862,7 +862,9 @@
       "merge_dialog_name_hint": "Lascia vuoto per mantenere il nome ereditato",
       "merge_dialog_confirm": "Unisci",
       "merge_dialog_cancel": "Annulla",
-      "back_to_grid": "Torna alla griglia"
+      "back_to_grid": "Torna alla griglia",
+      "confirm_cluster": "Segna come verificato",
+      "cluster_confirmed": "Verificato"
     },
     "tag": {
       "rename": "Rinomina",
