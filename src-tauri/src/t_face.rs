@@ -2949,6 +2949,7 @@ pub fn run_face_indexing(
 pub mod bench;
 pub mod dump;
 pub mod eval;
+pub mod eval_set;
 
 /// Escape hatch used by `lap face-eval` to measure the pre-alignment pipeline:
 /// `LAP_FACE_LEGACY_ALIGN=1` restores the padded box crop.

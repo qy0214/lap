@@ -25,3 +25,8 @@ dist/
 
 # python cache from scripts/
 __pycache__/
+
+# P0-1 evaluation set: the dataset and the crops are large and
+# reproducible from the labels, so only the labels and the baseline
+# live in git.
+.verify/evalset/

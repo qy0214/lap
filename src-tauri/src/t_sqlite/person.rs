@@ -612,7 +612,7 @@ impl Person {
     pub fn confirm_with_conn(conn: &Connection, person_id: i64) -> Result<usize, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
         let changed = conn
             .execute(
                 "UPDATE persons SET reviewed_at = ?1 WHERE id = ?2 AND reviewed_at IS NULL",
@@ -687,7 +687,7 @@ impl Person {
             .map_err(|e| format!("serialize the snapshot: {e}"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
         conn.execute(
             "INSERT INTO cluster_snapshots (created_at, threshold, embedding_model, face_count, assignment)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -729,8 +729,30 @@ impl Person {
         let Some((id, created_at, threshold, embedding_model, face_count, assignment)) = row else {
             return Ok(None);
         };
-        let assignment: Vec<(i64, i64)> = serde_json::from_str(&assignment)
-            .map_err(|e| format!("read the snapshot: {e}"))?;
+        // Snapshots written by this app store pairs [[face_id, cluster], ...];
+        // accept the object form [{"face_id": .., "cluster": ..}] as well so
+        // externally built evaluation fixtures stay readable.
+        let assignment: Vec<(i64, i64)> = match serde_json::from_str::<Vec<(i64, i64)>>(&assignment) {
+            Ok(pairs) => pairs,
+            Err(_) => {
+                let objects: Vec<serde_json::Value> = serde_json::from_str(&assignment)
+                    .map_err(|e| format!("read the snapshot: {e}"))?;
+                objects
+                    .into_iter()
+                    .map(|item| {
+                        let face_id = item
+                            .get("face_id")
+                            .and_then(|v| v.as_i64())
+                            .ok_or_else(|| "snapshot assignment is missing face_id".to_string())?;
+                        let cluster = item
+                            .get("cluster")
+                            .and_then(|v| v.as_i64())
+                            .ok_or_else(|| "snapshot assignment is missing cluster".to_string())?;
+                        Ok((face_id, cluster))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            }
+        };
         Ok(Some(ClusterSnapshot {
             id,
             created_at,
@@ -851,7 +873,7 @@ impl Person {
         let batch_id = new_merge_batch_id();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
 
         let mut moved_faces = 0usize;
         for source in &sources {
@@ -1115,7 +1137,7 @@ impl Person {
     ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
 
         conn.execute(
             "INSERT INTO persons (name, created_at, name_source) VALUES (?1, ?2, ?3)",
@@ -1193,7 +1215,7 @@ impl Face {
     ) -> Result<i64, String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
 
         // Convert f32 embedding to bytes
         let embedding_bytes: Vec<u8> = embedding.iter().flat_map(|f| f.to_le_bytes()).collect();

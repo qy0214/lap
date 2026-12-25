@@ -46,7 +46,7 @@ type FileFlagsEntry = (i64, bool, bool, bool);
 // with their `impl` blocks and are re-exported, so every call path is unchanged.
 mod person;
 pub(crate) use person::is_generated_person_name;
-pub use person::{Face, Person, PersonMergeOutcome, PersonPage, PersonPageRequest, UnassignedFaceInfo};
+pub use person::{ClusterSnapshot, Face, Person, PersonMergeOutcome, PersonPage, PersonPageRequest, UnassignedFaceInfo};
 
 // Album queries, split out for the same reason; the type stays here.
 mod album;

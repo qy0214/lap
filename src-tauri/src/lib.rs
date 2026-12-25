@@ -435,6 +435,29 @@ pub async fn run() {
         std::process::exit(exit_code);
     }
 
+    // P0-1 evaluation set tooling: lap eval-set export|score|agree ...
+    if let Some(parsed) = t_face::eval_set::parse_cli(&std::env::args().collect::<Vec<_>>()) {
+        attach_bench_console();
+        let exit_code = match parsed {
+            Ok(command) => match command.run() {
+                Ok(report) => {
+                    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                    bench_println(&json);
+                    0
+                }
+                Err(e) => {
+                    bench_eprintln(&format!("eval-set failed: {e}"));
+                    1
+                }
+            },
+            Err(message) => {
+                bench_eprintln(&message);
+                2
+            }
+        };
+        std::process::exit(exit_code);
+    }
+
     // Headless benchmark, before any window/database setup so it can be
     // scripted:  lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--out report.json]
     if let Some(parsed) = t_face::bench::parse_cli(&std::env::args().collect::<Vec<_>>()) {
