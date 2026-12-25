@@ -391,10 +391,14 @@ async function assignSelected(targetId: number | null, newName: string) {
 }
 
 async function clickUndoMerge() {
-  const undone = await undoLastPersonMerge();
-  if (undone) {
-    await refreshUnassignedCount();
-    await loadPersons();
+  try {
+    const undone = await undoLastPersonMerge();
+    if (undone > 0) {
+      await refreshUnassignedCount();
+      await loadPersons();
+    }
+  } catch (e) {
+    console.error('undoLastPersonMerge error:', e);
   }
 }
 const selectedPerson = ref<any>(null);

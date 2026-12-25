@@ -2484,14 +2484,9 @@ export async function splitPerson(personId, faceIds) {
   return null;
 }
 
-// undo the most recent person merge; returns whether an undo happened
+// undo the most recent person merge batch; returns how many persons were restored
 export async function undoLastPersonMerge() {
-  try {
-    return await invoke('undo_last_person_merge');
-  } catch (error) {
-    console.error('Failed to undo merge:', error);
-  }
-  return false;
+  return await invoke('undo_last_person_merge');
 }
 
 export async function hasPersonMergeUndo() {
@@ -2512,6 +2507,16 @@ export async function mergePersons(sourceId, targetId) {
     console.error('Failed to merge persons:', error);
   }
   return null;
+}
+
+// merge several persons into one target person.
+// The promise rejects on failure so the caller can show the reason.
+export async function mergePersonsBatch(sourceIds, targetId, newName) {
+  return await invoke('merge_persons_batch', {
+    sourceIds,
+    targetId,
+    newName: newName ?? null,
+  });
 }
 
 // get faces for a file

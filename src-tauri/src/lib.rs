@@ -982,6 +982,7 @@ pub async fn run() {
             t_cmds::rename_person,
             t_cmds::delete_person,
             t_cmds::merge_persons,
+            t_cmds::merge_persons_batch,
             t_cmds::evaluate_clustering_metrics,
             t_cmds::evaluate_face_dataset,
             t_cmds::get_unassigned_faces_page,

@@ -6695,13 +6695,24 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
     Person::delete(person_id).map_err(|e| format!("Error while deleting person: {e}"))
 }
 
+/// Merge several persons into one target person in a single transaction.
+/// Every source shares one batch id, so the whole merge can be undone at once.
+#[tauri::command]
+pub fn merge_persons_batch(
+    source_ids: Vec<i64>,
+    target_id: i64,
+    new_name: Option<String>,
+) -> Result<t_sqlite::PersonMergeOutcome, String> {
+    t_sqlite::Person::merge_batch(source_ids, target_id, new_name.as_deref())
+        .map_err(|e| format!("Error while merging persons: {e}"))
+}
+
 /// merge source person into target person (moves all faces and deletes source)
 #[tauri::command]
 pub fn merge_persons(source_id: i64, target_id: i64) -> Result<usize, String> {
-    let outcome: t_sqlite::PersonMergeOutcome =
-        t_sqlite::Person::merge_batch(vec![source_id], target_id, None)
-            .map_err(|e| format!("Error while merging persons: {e}"))?;
-    Ok(outcome.moved_faces)
+    t_sqlite::Person::merge_batch(vec![source_id], target_id, None)
+        .map(|outcome| outcome.moved_faces)
+        .map_err(|e| format!("Error while merging persons: {e}"))
 }
 
 /// Clustering quality metrics (P0-1 harness) over aligned truth/prediction
@@ -6796,11 +6807,10 @@ pub fn split_person(person_id: i64, face_ids: Vec<i64>) -> Result<i64, String> {
         .map_err(|e| format!("Error while splitting person: {e}"))
 }
 
-/// Undo the most recent person merge. Returns whether an undo happened.
+/// Undo the most recent merge batch. Returns how many persons were restored.
 #[tauri::command]
-pub fn undo_last_person_merge() -> Result<bool, String> {
+pub fn undo_last_person_merge() -> Result<usize, String> {
     t_sqlite::Person::undo_last_merge_batch()
-        .map(|restored| restored > 0)
         .map_err(|e| format!("Error while undoing person merge: {e}"))
 }
 
