@@ -4,19 +4,37 @@ import { nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createI18n } from 'vue-i18n';
 
-const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesToPerson, hasPersonMergeUndo } =
-  vi.hoisted(() => ({
+const { invoke, getPersonsPage, mergePersons, undoLastPersonMerge, assignFacesToPerson, hasPersonMergeUndo, setPersonsPageDelay } =
+  vi.hoisted(() => {
+    // The delay the mocked page request waits before it answers.
+    let pageDelay = 0;
+    return {
     invoke: vi.fn(async () => null),
-    getPersonsPage: vi.fn(async () => ({
-      persons: [{ id: 1, name: 'Source', count: 3, thumbnail: null }],
-      has_more: false,
-      total: 1,
-    })),
+    getPersonsPage: vi.fn(async (request) => {
+      // The backend answers after a round trip. A test that needs the answer
+      // to land after the merge handler finished can slow it down.
+      if (pageDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, pageDelay));
+      }
+      return {
+        persons: [{ id: 1, name: 'Source', count: 3, thumbnail: null }],
+        has_more: false,
+        total: 1,
+        // The backend reports whether the person the panel is showing is still
+        // visible. A merged source is gone, so the panel must not clear the
+        // selection that now points at the survivor.
+        selected_person_visible: request && request.refreshSummary
+          ? request.refreshSummary.selectedPersonId !== 1
+          : undefined,
+      };
+    }),
     mergePersons: vi.fn(async () => 3),
     undoLastPersonMerge: vi.fn(async () => 1),
     assignFacesToPerson: vi.fn(async () => null),
     hasPersonMergeUndo: vi.fn(async () => false),
-  }));
+    setPersonsPageDelay: (value) => { pageDelay = value; },
+    };
+  });
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
@@ -42,6 +60,7 @@ vi.mock('@/common/api', () => ({
 
 import Person from '@/components/Person.vue';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
+import { libConfig } from '@/common/config';
 import { useToast } from '@/common/toast';
 import en from '@/locales/en.json';
 
@@ -81,6 +100,7 @@ describe('Person sidebar cluster invalidation', () => {
     undoLastPersonMerge.mockResolvedValue(1);
     // The toast store is shared between the cases.
     useToast().items.splice(0);
+    setPersonsPageDelay(0);
   });
 
   it('invalidates the shared revision after a merge, so the grid reloads', async () => {
@@ -139,6 +159,33 @@ describe('Person sidebar cluster invalidation', () => {
 
     expect(mergePersons).toHaveBeenCalledWith(1, 2);
     expect(usePersonBrowse().level.value).toBe('grid');
+  });
+
+  it('follows the survivor after a merge on the photo level', async () => {
+    // The list reload answers after the merge handler is done, so the
+    // reload sees the scope that is current when it is sent.
+    setPersonsPageDelay(20);
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    // The user is looking at the photos of the person that gets merged.
+    usePersonBrowse().openPerson(PERSON.id, PERSON.name);
+    await nextTick();
+    await flushPromises();
+    expect(usePersonBrowse().level.value).toBe('photos');
+
+    wrapper.vm.selectedPerson = PERSON;
+    wrapper.vm.mergeSource = PERSON;
+    wrapper.vm.mergeTarget = TARGET;
+    await wrapper.vm.confirmMergePersons();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await flushPromises();
+
+    // The source is gone, so the scope has to follow the survivor instead of
+    // dropping back to the cluster grid: a reload that asks about the merged
+    // source would report it as no longer visible and clear the selection.
+    expect(libConfig.person.id).toBe(TARGET.id);
+    expect(usePersonBrowse().level.value).toBe('photos');
   });
 
   it('renames a person without leaving the cluster grid', async () => {

@@ -619,17 +619,20 @@ async function confirmMergePersons() {
     if (moved === null || moved === undefined) return;
     const selectedWasSource = selectedPerson.value?.id === source.id
       || libConfig.person?.id === source.id;
+    if (selectedWasSource && personBrowseLevel.value === 'photos') {
+      // The scope follows the survivor BEFORE the list reloads. The reload
+      // asks the backend whether the selected person is still visible, and
+      // the merged source is gone - so a reload first would clear the
+      // selection (and with it the photo layer) instead of following the
+      // target. On the cluster grid there is no photo layer, so the user
+      // stays where they are.
+      selectPerson(target);
+    }
     closeMergeDialog();
     // The merged person is gone, so the cluster list changed: the sidebar
     // and the grid reload through the revision.
     invalidateClusters();
     await refreshCanUndoMerge();
-    if (selectedWasSource && personBrowseLevel.value === 'photos') {
-      // The source was merged into the target, so the scope follows the
-      // target - openPerson reloads the target's photos. On the cluster grid
-      // there is no photo layer, so the user stays where they are.
-      selectPerson(target);
-    }
   } catch (error) {
     console.error('mergePersons error:', error);
     // The merge command rejects on a backend failure, so the user has to be
