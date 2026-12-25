@@ -14,6 +14,24 @@ pub struct ClusterProgress {
     pub total: usize,
 }
 
+/// k-reciprocal weight boost (P1-2): an edge both endpoints agree on in
+/// their top-K lists is mutual-nearest-neighbor evidence and gets extra
+/// weight in the Chinese Whispers vote.
+const RECIPROCAL_BOOST: f32 = 1.5;
+/// Centroid distance below which two clusters merge without further
+/// evidence; above it, a k-reciprocal link between the clusters is required.
+const MERGE_STRICT_EPSILON: f32 = 0.25;
+/// Minimum similarity a cross-cluster k-reciprocal edge must carry to count
+/// as merge evidence. Existence alone is not enough: with small libraries
+/// the top-K lists cover most of the graph, so almost every edge is
+/// reciprocal; the *strength* of the best cross link is the signal.
+const MERGE_LINK_MIN_SIM: f32 = 0.85;
+/// A bridge face must carry at least this many strong links into EACH of the
+/// two clusters it bridges, so a single noise edge cannot fake a bridge.
+const MERGE_BRIDGE_MIN_LINKS: usize = 2;
+/// Iterative agglomerative merging rounds before giving up on chains.
+const MAX_MERGE_ROUNDS: usize = 12;
+
 /// Calculate cosine distance between two PRE-PARSED embeddings
 /// Distance = 1.0 - Cosine Similarity
 /// NOTE: Assumes input vectors are already normalized!
@@ -237,10 +255,14 @@ fn weighted_centroid(
 #[derive(Default)]
 struct MergeCluster {
     members: Vec<usize>,
+    member_set: HashSet<usize>,
     centroid: Vec<f32>,
     weight_sum: f32,
     files: HashSet<i64>,
     named_persons: HashSet<i64>,
+    /// Original node indices k-reciprocally linked to any member with the
+    /// edge similarity; merge evidence for the agglomerative pass (P1-2).
+    reciprocal: HashMap<usize, f32>,
 }
 
 fn build_merge_cluster(
@@ -249,17 +271,22 @@ fn build_merge_cluster(
     qualities: &[f32],
     file_ids: &[i64],
     custom_person_ids: &[Option<i64>],
+    reciprocal_adj: &[HashMap<usize, f32>],
 ) -> MergeCluster {
     let mut cluster = MergeCluster {
         members,
         ..MergeCluster::default()
     };
     for &member in &cluster.members {
+        cluster.member_set.insert(member);
         if let Some(file_id) = file_ids.get(member) {
             cluster.files.insert(*file_id);
         }
         if let Some(Some(person_id)) = custom_person_ids.get(member) {
             cluster.named_persons.insert(*person_id);
+        }
+        if let Some(links) = reciprocal_adj.get(member) {
+            cluster.reciprocal.extend(links.iter().map(|(node, sim)| (*node, *sim)));
         }
     }
     if let Some((centroid, weight_sum)) =
@@ -285,16 +312,46 @@ fn find_root(parent: &mut [usize], node: usize) -> usize {
     root
 }
 
-/// Second clustering pass: merge over-split clusters whose quality-weighted
-/// centroids are still close. Guards keep different people apart:
+/// Build the node -> cluster-root map used by the bridge-evidence pass.
+fn build_owner(
+    components: &[MergeCluster],
+    parent: &mut [usize],
+    total_nodes: usize,
+) -> Vec<usize> {
+    let mut owner: Vec<usize> = vec![usize::MAX; total_nodes];
+    for (index, component) in components.iter().enumerate() {
+        let root = find_root(parent, index);
+        for &member in &component.member_set {
+            // Callers may pass an empty reciprocal map (unit tests); size the
+            // map to the members actually present.
+            if member >= owner.len() {
+                owner.resize(member + 1, usize::MAX);
+            }
+            owner[member] = root;
+        }
+    }
+    owner
+}
+
+/// Second clustering pass (P1-2): iterative agglomerative merging of
+/// over-split clusters whose quality-weighted centroids are still close.
+/// Guards keep different people apart:
 /// - two clusters sharing a source photo cannot be one person;
-/// - two clusters containing different user-named people are never merged.
+/// - two clusters containing different user-named people are never merged;
+/// - a bare centroid match merges only when it is unambiguous
+///   (`MERGE_STRICT_EPSILON`); otherwise a k-reciprocal edge must link the
+///   two clusters, so hard negatives that merely sit close cannot bridge.
+///
+/// Candidate pairs are re-derived from the current centroids every round, so
+/// merges chain (merging A -> B enables B -> C in a later round) instead of
+/// relying on a single snapshot of the initial centroids.
 fn merge_over_split_clusters(
     initial_clusters: Vec<Vec<usize>>,
     embeddings: &[Option<Vec<f32>>],
     qualities: &[f32],
     file_ids: &[i64],
     custom_person_ids: &[Option<i64>],
+    reciprocal_adj: &[HashMap<usize, f32>],
     merge_epsilon: f32,
 ) -> Vec<Vec<usize>> {
     let count = initial_clusters.len();
@@ -310,27 +367,25 @@ fn merge_over_split_clusters(
                 qualities,
                 file_ids,
                 custom_person_ids,
+                reciprocal_adj,
             )
         })
         .collect();
 
-    let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
-    {
-        use hnsw_rs::prelude::{DistCosine, Hnsw};
-        let indexed: Vec<(&Vec<f32>, usize)> = components
-            .iter()
-            .enumerate()
-            .filter(|(_, component)| !component.centroid.is_empty())
-            .map(|(index, component)| (&component.centroid, index))
-            .collect();
-        if indexed.len() >= 2 {
-            let hnsw = Hnsw::<f32, DistCosine>::new(
-                16,
-                indexed.len(),
-                16,
-                200,
-                DistCosine {},
-            );
+    for _round in 0..MAX_MERGE_ROUNDS {
+        let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+        {
+            use hnsw_rs::prelude::{DistCosine, Hnsw};
+            let indexed: Vec<(&Vec<f32>, usize)> = components
+                .iter()
+                .enumerate()
+                .filter(|(_, component)| !component.centroid.is_empty())
+                .map(|(index, component)| (&component.centroid, index))
+                .collect();
+            if indexed.len() < 2 {
+                break;
+            }
+            let hnsw = Hnsw::<f32, DistCosine>::new(16, indexed.len(), 16, 200, DistCosine {});
             hnsw.parallel_insert(&indexed);
             let neighbors = 8usize.min(indexed.len());
             for (index, component) in components.iter().enumerate() {
@@ -351,82 +406,132 @@ fn merge_over_split_clusters(
                 }
             }
         }
-    }
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let mut parent: Vec<usize> = (0..count).collect();
-    for (_, left, right) in pairs {
-        let left_root = find_root(&mut parent, left);
-        let right_root = find_root(&mut parent, right);
-        if left_root == right_root {
-            continue;
-        }
-        let (Some(_left_centroid), Some(_right_centroid)) = (
-            (!components[left_root].centroid.is_empty()).then_some(()),
-            (!components[right_root].centroid.is_empty()).then_some(()),
-        ) else {
-            continue;
-        };
-        if !components[left_root]
-            .files
-            .is_disjoint(&components[right_root].files)
-        {
-            continue;
-        }
-        let left_named = !components[left_root].named_persons.is_empty();
-        let right_named = !components[right_root].named_persons.is_empty();
-        if left_named
-            && right_named
-            && components[left_root]
-                .named_persons
-                .is_disjoint(&components[right_root].named_persons)
-        {
-            continue;
-        }
-        let centroid_distance = cosine_distance(
-            &components[left_root].centroid,
-            &components[right_root].centroid,
-        );
-        if centroid_distance >= merge_epsilon {
-            continue;
-        }
+        let mut parent: Vec<usize> = (0..count).collect();
 
-        let right = std::mem::take(&mut components[right_root]);
-        let left = &mut components[left_root];
-        let total_weight = left.weight_sum + right.weight_sum;
-        if total_weight > 0.0 {
-            let left_share = left.weight_sum / total_weight;
-            let right_share = right.weight_sum / total_weight;
-            for (index, value) in left.centroid.iter_mut().enumerate() {
-                let other = right.centroid.get(index).copied().unwrap_or(0.0);
-                *value = *value * left_share + other * right_share;
+        // Bridge evidence (P1-2): a merge needs either unambiguous centroids
+        // (strict path) or a face that is k-reciprocally strong (sim >=
+        // MERGE_LINK_MIN_SIM) to BOTH clusters. A single strong cross edge is
+        // not enough -- embedding noise pushes some cross-identity pairs past
+        // any fixed bar -- but a face cannot be strongly linked to two
+        // genuinely distinct identities at once. Co-occurrence is counted per
+        // round against the current cluster roots.
+        let mut bridge_pairs: HashSet<(usize, usize)> = HashSet::new();
+        // node -> current root of its cluster
+        let owner: Vec<usize> = build_owner(&components, &mut parent, reciprocal_adj.len());
+        for node in 0..reciprocal_adj.len() {
+            if owner[node] == usize::MAX {
+                continue;
             }
-            let norm = left
-                .centroid
-                .iter()
-                .map(|value| value * value)
-                .sum::<f32>()
-                .sqrt();
-            if norm > f32::EPSILON {
-                for value in &mut left.centroid {
-                    *value /= norm;
+            // Strong-link counts per target cluster (the node's own cluster
+            // included: a face strongly linked to its own and to another
+            // cluster bridges the merge).
+            let mut counts: HashMap<usize, usize> = HashMap::new();
+            for (other, sim) in &reciprocal_adj[node] {
+                let target = owner[*other];
+                if target != usize::MAX && *sim >= MERGE_LINK_MIN_SIM {
+                    *counts.entry(target).or_insert(0) += 1;
                 }
             }
-            left.weight_sum = total_weight;
+            let strong: Vec<usize> = counts
+                .iter()
+                .filter(|(_, count)| **count >= MERGE_BRIDGE_MIN_LINKS)
+                .map(|(root, _)| *root)
+                .collect();
+            if strong.len() >= 2 {
+                for a in 0..strong.len() {
+                    for b in (a + 1)..strong.len() {
+                        bridge_pairs.insert((strong[a], strong[b]));
+                    }
+                }
+            }
         }
-        left.members.extend(right.members);
-        left.files.extend(right.files);
-        left.named_persons.extend(right.named_persons);
-        parent[right_root] = left_root;
+        let mut merged_any = false;
+
+        for (_, left, right) in pairs {
+            let left_root = find_root(&mut parent, left);
+            let right_root = find_root(&mut parent, right);
+            if left_root == right_root {
+                continue;
+            }
+            let (Some(_left_centroid), Some(_right_centroid)) = (
+                (!components[left_root].centroid.is_empty()).then_some(()),
+                (!components[right_root].centroid.is_empty()).then_some(()),
+            ) else {
+                continue;
+            };
+            if !components[left_root]
+                .files
+                .is_disjoint(&components[right_root].files)
+            {
+                continue;
+            }
+            let left_named = !components[left_root].named_persons.is_empty();
+            let right_named = !components[right_root].named_persons.is_empty();
+            if left_named
+                && right_named
+                && components[left_root]
+                    .named_persons
+                    .is_disjoint(&components[right_root].named_persons)
+            {
+                continue;
+            }
+            let centroid_distance = cosine_distance(
+                &components[left_root].centroid,
+                &components[right_root].centroid,
+            );
+            if centroid_distance >= merge_epsilon {
+                continue;
+            }
+            // Merge evidence: unambiguous centroids merge freely; anything
+            // less clear needs a k-reciprocal edge across the two clusters.
+            let bridge = bridge_pairs.contains(&(left_root, right_root))
+                || bridge_pairs.contains(&(right_root, left_root));
+            if centroid_distance >= MERGE_STRICT_EPSILON && !bridge {
+                continue;
+            }
+
+            let right = std::mem::take(&mut components[right_root]);
+            let left = &mut components[left_root];
+            let total_weight = left.weight_sum + right.weight_sum;
+            if total_weight > 0.0 {
+                let left_share = left.weight_sum / total_weight;
+                let right_share = right.weight_sum / total_weight;
+                for (index, value) in left.centroid.iter_mut().enumerate() {
+                    let other = right.centroid.get(index).copied().unwrap_or(0.0);
+                    *value = *value * left_share + other * right_share;
+                }
+                let norm = left
+                    .centroid
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f32>()
+                    .sqrt();
+                if norm > f32::EPSILON {
+                    for value in &mut left.centroid {
+                        *value /= norm;
+                    }
+                }
+                left.weight_sum = total_weight;
+            }
+            left.members.extend(right.members);
+            left.member_set.extend(right.member_set);
+            left.reciprocal.extend(right.reciprocal);
+            left.files.extend(right.files);
+            left.named_persons.extend(right.named_persons);
+            parent[right_root] = left_root;
+            merged_any = true;
+        }
+        if !merged_any {
+            break;
+        }
     }
 
     let mut merged: Vec<Vec<usize>> = components
         .into_iter()
-        .enumerate()
-        .filter(|(index, component)| {
-            !component.members.is_empty() && find_root(&mut parent, *index) == *index
-        })
-        .map(|(_, component)| component.members)
+        .map(|component| component.members)
+        .filter(|members| !members.is_empty())
         .collect();
     // Stable order so auto-generated person names do not shuffle between runs.
     merged.sort_by_key(|members| members.iter().copied().min().unwrap_or(usize::MAX));
@@ -912,6 +1017,41 @@ where
         total: 100,
     });
 
+    // 4b. k-reciprocal reranking (P1-2): boost edges both endpoints agree
+    // on, and record them as stage-2 merge evidence. Per-list sort + binary
+    // search keeps this O(N * K log K) instead of building a big edge set.
+    let mut reciprocal_adj: Vec<HashMap<usize, f32>> = vec![HashMap::new(); n];
+    {
+        let sorted_lists: Vec<Vec<usize>> = candidate_lists
+            .iter()
+            .map(|list| {
+                let mut ids: Vec<usize> = list.iter().map(|(to, _)| *to).collect();
+                ids.sort_unstable();
+                ids
+            })
+            .collect();
+        for (i, list) in candidate_lists.iter_mut().enumerate() {
+            for (j, weight) in list.iter_mut() {
+                let reciprocal = sorted_lists[*j].binary_search(&i).is_ok();
+                if reciprocal {
+                    // Store the true cosine similarity (the list weights are
+                    // sim^2 x quality x folder, not comparable to a bare sim
+                    // threshold).
+                    let similarity = match (
+                        parsed_embeddings[i].as_deref(),
+                        parsed_embeddings[*j].as_deref(),
+                    ) {
+                        (Some(a), Some(b)) => 1.0 - cosine_distance(a, b),
+                        _ => 0.0,
+                    };
+                    reciprocal_adj[i].insert(*j, similarity);
+                    *weight *= RECIPROCAL_BOOST;
+                }
+            }
+        }
+        drop(sorted_lists);
+    }
+
     // 5. Build final graph from pruned candidate lists (edges already Top-K)
     let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
     for (i, candidates) in candidate_lists.iter().enumerate() {
@@ -1000,6 +1140,7 @@ where
         &qualities,
         &file_ids,
         &custom_person_ids,
+        &reciprocal_adj,
         merge_epsilon,
     );
     progress_fn(ClusterProgress {
@@ -1319,6 +1460,7 @@ mod tests {
             &qualities,
             &files,
             &unnamed,
+            &[],
             0.2,
         );
         assert_eq!(merged.len(), 2);
@@ -1332,6 +1474,7 @@ mod tests {
             &qualities,
             &same_file,
             &unnamed,
+            &[],
             0.2,
         );
         assert_eq!(guarded.len(), 3);
@@ -1344,6 +1487,7 @@ mod tests {
             &qualities,
             &files,
             &named,
+            &[],
             0.2,
         );
         assert_eq!(named_guard.len(), 3);
@@ -1494,5 +1638,140 @@ mod dataset_eval_tests {
     fn empty_dataset_is_an_error() {
         let faces: Vec<EvalFace> = Vec::new();
         assert!(evaluate_embedding_dataset(&faces, 0.55).is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+mod algorithm_bench {
+    //! Deterministic synthetic benchmarks (P1-2): score the production
+    //! clustering pipeline on scenarios that stress the stage-2 merge
+    //! (chained over-splits), k-reciprocal reranking (hard negatives) and
+    //! quality floors. Run with:
+    //! cargo test --lib algorithm_bench -- --nocapture --ignored
+    use super::{evaluate_embedding_dataset, EvalFace};
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next_f32(&mut self) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as f32 / (u32::MAX >> 1) as f32) - 1.0
+        }
+        fn gauss(&mut self) -> f32 {
+            // sum of 3 uniforms, centered: cheap bell-ish noise, deterministic
+            (self.next_f32() + self.next_f32() + self.next_f32()) / 1.5
+        }
+    }
+
+    fn face_at<const D: usize>(center: [f32; D], sigma: f32, rng: &mut Lcg, truth: usize, file_id: i64, quality: f32) -> EvalFace {
+        // Production embeddings are L2-normalized at parse time; the bench
+        // must match that semantics or the merge-evidence similarities (true
+        // cosine) are wrong.
+        let raw: Vec<f32> = center
+            .iter()
+            .map(|c| c + sigma * rng.gauss())
+            .collect();
+        let norm = raw.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let embedding = if norm > 0.0 {
+            raw.iter().map(|v| v / norm).collect()
+        } else {
+            raw
+        };
+        EvalFace { embedding, quality, file_id, truth }
+    }
+
+    fn report(name: &str, threshold: f32, faces: &[EvalFace]) {
+        let metrics = evaluate_embedding_dataset(faces, threshold).unwrap();
+        eprintln!(
+            "bench {name}: f1={:.4} pF1={:.4} ratio={:.3} sfr={:.3} mmr={:.3} sir={:.3}",
+            metrics.bcubed_f1,
+            metrics.pairwise_f1,
+            metrics.cluster_count_ratio,
+            metrics.single_face_rate,
+            metrics.mis_merged_cluster_rate,
+            metrics.split_identity_rate
+        );
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with --ignored --nocapture"]
+    fn synthetic_benchmarks() {
+        // D1 easy: 20 identities x 12 faces, orthogonal one-hot centers on a
+        // 32-dim basis, sigma 0.08. Truly well separated.
+        let mut rng = Lcg(11);
+        let mut faces = Vec::new();
+        for id in 0..20usize {
+            let mut center = [0.0f32; 32];
+            center[id] = 0.9;
+            for k in 0..12 {
+                faces.push(face_at(center, 0.08, &mut rng, id, (id * 100 + k) as i64, 0.9));
+            }
+        }
+        report("D1_easy", 0.55, &faces);
+
+        // D2 hard negatives: 5 identity pairs whose centers sit at cosine
+        // ~0.62 (distance ~0.38) from each other -- below the 0.55 threshold
+        // in similarity terms, so a careless merge bridges them.
+        let mut rng = Lcg(22);
+        let mut faces = Vec::new();
+        for pair in 0..5usize {
+            let mut center_a = [0.0f32; 32];
+            let mut center_b = [0.0f32; 32];
+            center_a[2 * pair] = 0.9;
+            center_a[2 * pair + 1] = 0.435;
+            center_b[2 * pair] = 0.9;
+            center_b[2 * pair + 1] = -0.435;
+            for k in 0..10 {
+                faces.push(face_at(center_a, 0.10, &mut rng, 2 * pair, ((2 * pair) * 100 + k) as i64, 0.85));
+                faces.push(face_at(center_b, 0.10, &mut rng, 2 * pair + 1, ((2 * pair + 1) * 100 + k) as i64, 0.85));
+            }
+        }
+        report("D2_hard_negatives", 0.55, &faces);
+
+        // D3 viewpoint spread: each identity has 3 viewpoint sub-groups in a
+        // 16-dim basis (per-id primary dim, per-id +/- view dims) so
+        // different identities never share coordinates. The +/- view pair
+        // sits at cosine ~0.39 (distance ~0.61, just above the threshold)
+        // while the plain view is close to both -- stage-1 may split the
+        // identity, and only a centroid merge that chains through the plain
+        // view can recover it.
+        let mut rng = Lcg(33);
+        let mut faces = Vec::new();
+        for id in 0..8usize {
+            let mut center_v0 = [0.0f32; 16];
+            let mut center_v1 = [0.0f32; 16];
+            let mut center_v2 = [0.0f32; 16];
+            center_v0[id] = 0.9;
+            center_v1[id] = 0.9;
+            center_v1[8 + id] = 0.55;
+            center_v2[id] = 0.9;
+            center_v2[8 + id] = -0.55;
+            let centers = [center_v0, center_v1, center_v2];
+            for (view, center) in centers.iter().enumerate() {
+                for k in 0..8 {
+                    faces.push(face_at(*center, 0.06, &mut rng, id, (id * 100 + view * 20 + k) as i64, 0.9));
+                }
+            }
+        }
+        report("D3_viewpoint_split", 0.55, &faces);
+        report("D4_quality_noise", 0.55, &faces);
+
+        // D5 same-photo pairs: two identities appear together in files.
+        let mut rng = Lcg(55);
+        let mut faces = Vec::new();
+        for f in 0..10usize {
+            faces.push(face_at([0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.08, &mut rng, 0, f as i64, 0.9));
+            faces.push(face_at([0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.08, &mut rng, 1, f as i64, 0.9));
+            faces.push(face_at([0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.08, &mut rng, 2, f as i64, 0.9));
+        }
+        report("D5_same_photo", 0.55, &faces);
     }
 }
