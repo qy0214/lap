@@ -330,7 +330,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **口径提醒**：格子上的数字是**去重后的可见照片数**（与左栏列表同源），不是脸数（见 §7 的坑）。
 
-**与 P0-1 的关系**：**迁移 38 归 A**，P0-1 的 `cluster_snapshots` / `persons.reviewed_at` 迁移**顺延为 39**；P0-1 的计划文档 `docs/superpowers/plans/2026-12-25-p0-1-human-annotation-eval.md` 仍是旧的（自带「迁移 38」且假设 `Person::merge` 还在），**在 P0-1 开跑之前必须改写**。
+**与 P0-1 的关系**：**迁移 38 归 A**，P0-1 的 `cluster_snapshots` / `persons.reviewed_at` 迁移**顺延为 39**；P0-1 的计划文档 `docs/superpowers/plans/2026-12-25-p0-1-human-annotation-eval.md` **已按 A 改写**（2026-12-26）：迁移改为 **39**、**复用** A 的合并原语（`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `merge_persons_batch`），**不会有第二份合并实现**；P0-1 剩下的产品工作只有**确认标记**（拖拽合并按 A 的决定「用复选框，不用拖拽」**不做**）。
 
 **没做的**：桌面 GUI 端到端点击验证（本机无可用 GUI 自动化，见 §9.2 第 7 条）；簇网格层的文件型工具栏仍然可见、且网格的撤销按钮不会随外部失效刷新（见 §9.4 A-2）；拆分与确认标记仍只在左栏。
 

@@ -4,9 +4,25 @@
 
 **Goal:** 把「聚类把一个人拆成几个」这件事变成一个产品里可闭环的人工纠错流程，并让人工纠错的结果**自动派生**成这个仓库唯一合法的准确率来源。
 
-**Architecture:** 一条链路，两端。产品侧补三件事（人物多选批量合并、拖拽合并、确认簇）；度量侧从「聚类快照 + 当前人脸归属 + 确认标记」派生评测集，不再要求人维护任何标签文件。新增的持久状态只有三处（一张快照表、两个可空列），全部是**加法**。
+**Architecture:** 一条链路，两端。产品侧只补一件事（**确认簇**——人物多选批量合并与整批撤销已由 A 落地并在本计划里**复用**，拖拽合并按 A 的产品决定**不做**）；度量侧从「聚类快照 + 当前人脸归属 + 确认标记」派生评测集，不再要求人维护任何标签文件。新增的持久状态只有三处（一张快照表、两个可空列：`persons.reviewed_at` 与 `person_merge_history.source_reviewed_at`），全部是**加法**。
 
 **Tech Stack:** Rust 2024 edition、rusqlite 0.44、serde_json、sha2、image、rand 0.8、walkdir；Vue 3 + Vite（前端）；PowerShell 5.1（门禁脚本）。**不新增任何依赖**。
+
+## 与 A 的关系（2026-12-26 更新）
+
+**A 已经落地**（已并入本地 `main`；设计文档 `docs/superpowers/specs/2026-12-25-person-cluster-grid-merge-design.md`，实现计划 `docs/superpowers/plans/2026-12-25-person-cluster-grid-merge.md`）：
+
+- **迁移 38 归 A**：`person_merge_history.batch_id`（可空，历史行保持 NULL）由 A 的迁移 38 加入，**本计划的迁移顺延为 39**。
+- **多选合并与整批撤销归 A**：`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `Person::has_merge_undo` 与命令 `merge_persons_batch` / `undo_last_person_merge` / `has_person_merge_undo`；前端是 `PersonGrid.vue`（格子右上角复选框多选）+ `PersonMergeDialog.vue` + `api.js` 的 `mergePersonsBatch` / `undoLastPersonMerge` / `hasPersonMergeUndo`。旧的 `Person::merge` / `Person::undo_last_merge` 已被 A 删除，**现在只有一份合并实现**。
+- **产品决定**：A 的设计文档 §3 非目标写明「**拖拽合并：不做，用复选框**」。本计划**沿用这个决定**，删除原先的拖拽合并步骤；只有产品负责人**明确重新打开**这个决定时才做。
+
+**本计划因此只做剩下的事**：
+
+1. **迁移 39**：`persons.reviewed_at`（可空）、`person_merge_history.source_reviewed_at`（可空）与 `cluster_snapshots` 表。
+2. **确认标记**（左栏人物项上的「确认」动作）与从产品状态派生评测集的整条度量链路。
+3. **补 A 留下的一个洞**：合并历史记了源人物的 `name` 与 `name_source`，**没记 `reviewed_at`**，所以撤销一次合并会把源人物重建为「未确认」——Task 2 用迁移 39 的 `source_reviewed_at` 把它补上。
+
+> **不要重写 A 的东西**：本计划**复用** A 的合并原语，不新增第二份合并实现，也不新增 `merge_persons_many` / `mergePersonsMany` 之类的命令或封装。`merge_batch` 是唯一的合并入口。
 
 ## Global Constraints
 
@@ -26,21 +42,23 @@
 - **前端 locale 必须同步**：19 个 `src-vite/src/locales/*.json` 全部补齐，`test:locales` 必须通过。
 - **不推送、不发布**：每个提交都只落在本地。
 - **commit message 用英文**，仓库风格 `type(scope): 描述`。
+- **不重复实现合并**：**A 已落地**了唯一的合并实现（`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `merge_persons_batch`），本计划**复用**它们；任何「再来一份合并逻辑」的改动都是回归。
+- **迁移编号 39**：**A 已落地**并占用迁移 38（`person_merge_history.batch_id`），本计划的迁移是 **39**（`persons.reviewed_at` + `person_merge_history.source_reviewed_at` + `cluster_snapshots`）。
 
 ## File Structure
 
 | 文件 | 职责 |
 |---|---|
-| `src-tauri/src/t_migration.rs` | 迁移 38：快照表 + 两个可空列 |
-| `src-tauri/src/t_sqlite/person.rs` | 确认标记、聚类快照读写、批量合并与批次撤销 |
+| `src-tauri/src/t_migration.rs` | 迁移 39：快照表 + `reviewed_at` + `source_reviewed_at`（版本 38 归 A） |
+| `src-tauri/src/t_sqlite/person.rs` | 确认标记、聚类快照读写、撤销时恢复确认标记（批量合并与批次撤销归 A，此处只复用） |
 | `src-tauri/src/t_cluster.rs` | 聚类完成后写快照 |
-| `src-tauri/src/t_cmds.rs` | `confirm_person`、`merge_persons_many` 命令 |
+| `src-tauri/src/t_cmds.rs` | `confirm_person` 命令（批量合并命令 `merge_persons_batch` 归 A，此处只复用） |
 | `src-tauri/src/t_face/eval_set/mod.rs` | `lap eval-set` CLI 解析与分派 |
 | `src-tauri/src/t_face/eval_set/export.rs` | 从产品状态派生评测集 |
 | `src-tauri/src/t_face/eval_set/score.rs` | F1 类指标 + 干预率/误合并/漏合并 |
 | `src-tauri/src/t_face/eval_set/agree.rs` | 双标注 Cohen's kappa |
-| `src-vite/src/components/Person.vue` | 人物多选、批量合并、拖拽合并、确认按钮 |
-| `src-vite/src/common/api.js` | 新命令的前端封装 |
+| `src-vite/src/components/Person.vue` | 左栏人物项上的确认按钮（多选合并归 A 的 `PersonGrid.vue`，拖拽合并不做） |
+| `src-vite/src/common/api.js` | `confirmPerson` 封装（合并封装 `mergePersonsBatch` 归 A） |
 | `src-vite/src/locales/*.json` | 19 个 locale 的新文案 |
 | `.verify/run_p0_gate.ps1` | 门禁脚本 |
 | `scripts/p0_baseline.json` | 门禁基线（进 git） |
@@ -51,7 +69,7 @@
 ### Task 1: 迁移、聚类快照与确认标记
 
 **Files:**
-- Modify: `src-tauri/src/t_migration.rs`（迁移 38，紧跟迁移 37 的分支，约 975–995 行）
+- Modify: `src-tauri/src/t_migration.rs`（迁移 39；紧跟迁移 38 的分支，那条分支是 **A 已落地**的 `batch_id` 迁移，约 1013 行之后）
 - Modify: `src-tauri/src/t_sqlite/person.rs`（新增确认与快照读写）
 - Modify: `src-tauri/src/t_cluster.rs`（`cluster_faces` 在分配事务 COMMIT 之后写快照，约 2163 行之后）
 - Modify: `src-tauri/src/t_cmds.rs`（新增 `confirm_person` 命令，约 6688 行 `rename_person` 附近）
@@ -126,15 +144,16 @@ cargo test --lib t_sqlite::person -- --test-threads=1
 
 Expected: FAIL —— `Person::confirm` / `store_cluster_snapshot` 未定义。
 
-- [ ] **Step 3: 加迁移 38**
+- [ ] **Step 3: 加迁移 39**
 
-在 `t_migration.rs` 的迁移分支链里，紧跟 `else if migration.version == 37 { ... }` 之后加：
+在 `t_migration.rs` 的迁移分支链里，紧跟 `else if migration.version == 38 { ... }`（**A 已落地**的那条）之后加：
 
 ```rust
-} else if migration.version == 38 {
-    // The review marker and the merge batch id are additive: a NULL
-    // reviewed_at means "not reviewed yet", and a NULL batch_id means
-    // "a legacy single merge".
+} else if migration.version == 39 {
+    // The review marker is additive: a NULL reviewed_at means "not
+    // reviewed yet". The merge batch id belongs to migration 38, which
+    // A already shipped - this plan must not create a second migration
+    // 38.
     let persons_exists: i64 = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='persons')",
@@ -144,8 +163,11 @@ Expected: FAIL —— `Person::confirm` / `store_cluster_snapshot` 未定义。
         .map_err(|e| e.to_string())?;
     if persons_exists != 0 && !table_has_column(conn, "persons", "reviewed_at")? {
         conn.execute("ALTER TABLE persons ADD COLUMN reviewed_at INTEGER", [])
-            .map_err(|e| format!("Migration 38 failed adding reviewed_at: {e}"))?;
+            .map_err(|e| format!("Migration 39 failed adding reviewed_at: {e}"))?;
     }
+    // The merge history has to remember whether the merged source had
+    // been confirmed, so the undo can restore the marker instead of
+    // recreating the source as "not reviewed".
     let history_exists: i64 = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_merge_history')",
@@ -153,9 +175,9 @@ Expected: FAIL —— `Person::confirm` / `store_cluster_snapshot` 未定义。
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if history_exists != 0 && !table_has_column(conn, "person_merge_history", "batch_id")? {
-        conn.execute("ALTER TABLE person_merge_history ADD COLUMN batch_id TEXT", [])
-            .map_err(|e| format!("Migration 38 failed adding batch_id: {e}"))?;
+    if history_exists != 0 && !table_has_column(conn, "person_merge_history", "source_reviewed_at")? {
+        conn.execute("ALTER TABLE person_merge_history ADD COLUMN source_reviewed_at INTEGER", [])
+            .map_err(|e| format!("Migration 39 failed adding source_reviewed_at: {e}"))?;
     }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS cluster_snapshots (
@@ -167,11 +189,11 @@ Expected: FAIL —— `Person::confirm` / `store_cluster_snapshot` 未定义。
             assignment TEXT NOT NULL
         )",
     )
-    .map_err(|e| format!("Migration 38 failed creating cluster_snapshots: {e}"))?;
+    .map_err(|e| format!("Migration 39 failed creating cluster_snapshots: {e}"))?;
 }
 ```
 
-同时把迁移列表里的版本号加到 38（找到当前最高版本 37 的那一条，按同样的结构加一条 `version: 38`）。
+同时把迁移列表里的版本号加到 39（找到当前最高版本 38 的那一条，按同样的结构加一条 `version: 39`）。**A 已落地**并占用了迁移 38（`person_merge_history.batch_id`）：不要再动它，也不要出现第二个迁移 38。
 
 - [ ] **Step 4: 实现确认与快照读写**（`src-tauri/src/t_sqlite/person.rs`）
 
@@ -333,6 +355,32 @@ impl Person {
 
 > `store_cluster_snapshot` 的实现放在 `Person` impl 里是为了复用 `open_conn()`；如果 `person.rs` 已经过大，把这三段挪到 `src-tauri/src/t_sqlite/snapshot.rs` 并在 `t_sqlite.rs` 里 `mod snapshot;` 也可以——但**不要**新建 crate 依赖。
 
+**让人物列表带出 `reviewed_at`**：确认标记要能在前端显示，所以人物载荷里必须带 `reviewed_at`。给 `Person` 结构体加一个字段，并把两条查询都带上它：
+
+```rust
+pub struct Person {
+    pub id: i64,
+    pub name: Option<String>,
+    pub count: Option<i64>,
+    pub thumbnail: Option<String>, // Base64 encoded face thumbnail
+    /// When a human confirmed this cluster. NULL means "not reviewed yet".
+    pub reviewed_at: Option<i64>,
+}
+```
+
+```rust
+    // get_all
+    let query = "
+        SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail, p.reviewed_at
+        FROM persons p
+        LEFT JOIN faces f ON f.person_id = p.id
+        GROUP BY p.id
+        ORDER BY {order_clause}
+    ";
+```
+
+分页查询同理（`SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail, p.reviewed_at`）。**两处都要改**，否则左栏列表和簇网格会给出不一样的确认状态。
+
 - [ ] **Step 5: 在聚类完成后写快照**（`src-tauri/src/t_cluster.rs`）
 
 在 `cluster_faces` 里，分配事务 `COMMIT` 之后（`total_assigned = assigned;` 那一行之后、生成缩略图之前）加：
@@ -380,72 +428,50 @@ git commit -m "feat(face): store the clustering snapshot and the human review ma
 
 ---
 
-### Task 2: 人物批量合并与批次撤销
+### Task 2: 复用 A 的批量合并与批次撤销（补上确认标记的撤销）
 
 **Files:**
-- Modify: `src-tauri/src/t_sqlite/person.rs`（新增 `merge_many`，改 `undo_last_merge` 支持批次）
-- Modify: `src-tauri/src/t_cmds.rs`（新增 `merge_persons_many` 命令）
-- Modify: `src-tauri/src/lib.rs`（注册新命令）
+- Modify: `src-tauri/src/t_sqlite/person.rs`（`merge_batch_with_conn` 写历史时多记一列；`undo_last_merge_batch_with_conn` 还原时把它写回）
 
 **Interfaces:**
-- Consumes: Task 1 的 `person_merge_history.batch_id` 列
-- Produces: `t_sqlite::Person::merge_many(source_ids: &[i64], target_id: i64) -> Result<usize, String>`、`t_cmds::merge_persons_many(source_ids: Vec<i64>, target_id: i64) -> Result<usize, String>`
+- Reuses（**A 已落地，不要重写**）：`t_sqlite::Person::merge_batch_with_conn(conn, source_ids, target_id, new_name)`、`t_sqlite::Person::undo_last_merge_batch_with_conn(conn)`、`t_sqlite::Person::has_merge_undo()`、`t_cmds::merge_persons_batch(source_ids, target_id, new_name)`
+- Consumes: Task 1 的迁移 39（`person_merge_history.source_reviewed_at`）
+- Produces: 合并历史行多一列 `source_reviewed_at`；撤销时还原出来的源人物带着原来的确认标记
+
+> **A 已落地，不要重写**：多选合并与整批撤销的**唯一实现**是 A 的 `Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `has_merge_undo` 与命令 `merge_persons_batch`。本任务**不新增第二份合并实现**，也不新增 `merge_persons_many` 之类的命令或前端封装。
+>
+> **A 留下的洞**：合并历史记了源人物的 `name` 与 `name_source`，**没记 `reviewed_at`**。撤销一次合并会用新 id 重建源人物，于是**一个确认过的簇被撤销后变成「未确认」**——评测集里它就不再计入已标注的脸。本任务用迁移 39 的 `source_reviewed_at` 把它补上。
 
 - [ ] **Step 1: 写失败测试**
 
 ```rust
 #[test]
-fn merging_many_moves_every_source_and_records_one_batch() {
+fn undoing_a_merge_restores_the_reviewed_marker() {
     let conn = fixture();
     let target = insert_person(&conn, "Alice");
-    let source_a = insert_person(&conn, "Bob");
-    let source_b = insert_person(&conn, "Carol");
-    insert_face(&conn, 1, source_a);
-    insert_face(&conn, 2, source_b);
-    let moved = Person::merge_many(&conn, &[source_a, source_b], target).expect("merge");
-    assert_eq!(moved, 2);
-    let batch: i64 = conn
+    let source = insert_person(&conn, "Bob");
+    insert_face(&conn, 1, source);
+    conn.execute("UPDATE persons SET reviewed_at = 1 WHERE id = ?1", params![source])
+        .expect("confirm");
+    Person::merge_batch_with_conn(&conn, &[source], target, None).expect("merge");
+    let restored = Person::undo_last_merge_batch_with_conn(&conn).expect("undo");
+    assert_eq!(restored, 1);
+    let reviewed: Option<i64> = conn
         .query_row(
-            "SELECT COUNT(DISTINCT batch_id) FROM person_merge_history",
+            "SELECT reviewed_at FROM persons WHERE name = 'Bob'",
             [],
             |row| row.get(0),
         )
-        .expect("batch count");
-    assert_eq!(batch, 1, "one batch id covers the whole multi-merge");
-    let remaining: i64 = conn
-        .query_row("SELECT COUNT(*) FROM persons WHERE id IN (?1, ?2)", params![source_a, source_b], |row| row.get(0))
-        .expect("count");
-    assert_eq!(remaining, 0, "the sources are gone");
-}
-
-#[test]
-fn one_undo_restores_the_whole_batch() {
-    let conn = fixture();
-    let target = insert_person(&conn, "Alice");
-    let source_a = insert_person(&conn, "Bob");
-    let source_b = insert_person(&conn, "Carol");
-    insert_face(&conn, 1, source_a);
-    insert_face(&conn, 2, source_b);
-    Person::merge_many(&conn, &[source_a, source_b], target).expect("merge");
-    assert!(Person::undo_last_merge_with_conn(&conn).expect("undo"));
-    let restored: i64 = conn
-        .query_row("SELECT COUNT(*) FROM persons WHERE id IN (?1, ?2)", params![source_a, source_b], |row| row.get(0))
-        .expect("count");
-    assert_eq!(restored, 2, "both sources come back in one undo");
-    let moved_back: i64 = conn
-        .query_row("SELECT COUNT(*) FROM faces WHERE person_id IN (?1, ?2)", params![source_a, source_b], |row| row.get(0))
-        .expect("count");
-    assert_eq!(moved_back, 2, "their faces go back too");
-}
-
-#[test]
-fn merging_a_person_into_itself_is_refused() {
-    let conn = fixture();
-    let person = insert_person(&conn, "Alice");
-    let error = Person::merge_many(&conn, &[person], person).expect_err("self merge must fail");
-    assert!(error.contains("itself"), "the error must say why: {error}");
+        .expect("read");
+    assert_eq!(
+        reviewed,
+        Some(1),
+        "a confirmed cluster keeps its confirmation after an undo"
+    );
 }
 ```
+
+> 测试夹具的 `persons` 表要有 `reviewed_at` 列（跟 Task 1 用同一套隔离库模式）。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -453,139 +479,83 @@ fn merging_a_person_into_itself_is_refused() {
 cargo test --lib t_sqlite::person -- --test-threads=1
 ```
 
-Expected: FAIL —— `Person::merge_many` 未定义。
+Expected: FAIL —— 还原出来的人物 `reviewed_at` 是 NULL（历史行里根本没有这一列）。
 
-- [ ] **Step 3: 实现 `merge_many`**
+- [ ] **Step 3: 让历史行记住源人物的确认标记**
+
+`merge_batch_with_conn` 读源人物时多读一列 `reviewed_at`，写历史行时多写一列：
 
 ```rust
-    /// Merge several people into one target in a single transaction. Every
-    /// merge of the batch shares one `batch_id`, so one undo restores the
-    /// whole batch.
-    pub fn merge_many(source_ids: &[i64], target_id: i64) -> Result<usize, String> {
-        if source_ids.is_empty() {
-            return Err("No people selected".to_string());
-        }
-        if source_ids.contains(&target_id) {
-            return Err("Cannot merge a person into itself".to_string());
-        }
-        let conn = open_conn()?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let batch_id = format!("batch-{}", std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()));
-        let mut moved_total = 0usize;
-        for source_id in source_ids {
-            moved_total += Self::merge_one_with_conn(&tx, *source_id, target_id, Some(&batch_id))?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        Self::update_thumbnail(target_id)?;
-        Ok(moved_total)
-    }
+    // The source's review marker travels with the history row: without it
+    // the undo would recreate the source as "not reviewed".
+    let source_reviewed_at: Option<i64> = tx
+        .query_row(
+            "SELECT reviewed_at FROM persons WHERE id = ?1",
+            params![source_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
 ```
 
-`merge_one_with_conn(&tx, source, target, batch_id)` 是把现有 `Person::merge` 的事务体抽成一个接受 `&Connection` 与可选 `batch_id` 的内部函数；`Person::merge` 变成它的薄封装（`batch_id` 传 `None`）。**不要复制粘贴两份合并逻辑**。
+`SourceInfo` 结构体多一个 `reviewed_at: Option<i64>` 字段，写历史的那条 INSERT 变成：
 
-写历史记录时多写一列：
+```sql
+INSERT INTO person_merge_history (source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids, merged_at, batch_id)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+```
+
+- [ ] **Step 4: 让撤销把它写回去**
+
+`undo_last_merge_batch_with_conn` 读历史行时多读一列，重建人物时写回：
 
 ```rust
-        tx.execute(
-            "INSERT INTO person_merge_history (source_id, source_name, source_name_source, target_id, face_ids, merged_at, batch_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![source_id, source_name, source_name_source, target_id, face_ids_json, now, batch_id],
+    // The restored person keeps the review marker it had before the merge.
+    let restored_id: i64 = tx
+        .query_row(
+            "INSERT INTO persons (id, name, name_source, reviewed_at, created_at)
+             VALUES ((SELECT MAX(id) + 1 FROM persons), ?1, ?2, ?3, ?4)
+             RETURNING id",
+            params![source_name, source_name_source, source_reviewed_at, now],
+            |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
 ```
 
-- [ ] **Step 4: 让撤销支持批次**
+`HistoryRow` 元组与 `SELECT id, source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids` 的读法同步加一位。**迁移 39 之前写的历史行** `source_reviewed_at` 是 NULL，还原出来就是「未确认」——与合并前一致，行为不回退。
 
-`undo_last_merge` 现在只取最后一行历史。改成：取最后一行，若它的 `batch_id` 非空，就把该批次的所有行一起还原（每行各自重建自己的源人物并把脸搬回去）；`batch_id` 为空（历史遗留的单次合并）时行为不变。
-
-```rust
-    /// Undo the most recent merge batch. A legacy row without a batch id is
-    /// undone on its own, exactly like before.
-    pub fn undo_last_merge() -> Result<bool, String> {
-        let conn = open_conn()?;
-        let head: Option<(i64, Option<String>)> = conn
-            .query_row(
-                "SELECT id, batch_id FROM person_merge_history ORDER BY id DESC LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let Some((head_id, batch_id)) = head else {
-            return Ok(false);
-        };
-        let rows: Vec<(i64, i64, Option<String>, i64, i64, String)> = match &batch_id {
-            Some(batch) => conn
-                .prepare(
-                    "SELECT id, source_id, source_name, source_name_source, target_id, face_ids
-                     FROM person_merge_history WHERE batch_id = ?1 ORDER BY id ASC",
-                )
-                .map_err(|e| e.to_string())?
-                .query_map(params![batch], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?,
-            None => conn
-                .prepare(
-                    "SELECT id, source_id, source_name, source_name_source, target_id, face_ids
-                     FROM person_merge_history WHERE id = ?1",
-                )
-                .map_err(|e| e.to_string())?
-                .query_map(params![head_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?,
-        };
-        // ... restore every row of the batch, then delete the history rows ...
-    }
-```
-
-还原每行的逻辑照搬现有 `undo_last_merge` 的单行版本（重建源人物 id、搬回脸、删历史行）。
-
-- [ ] **Step 5: 加命令**（`src-tauri/src/t_cmds.rs`）
-
-```rust
-/// merge several people into one target (one undo restores the whole batch)
-#[tauri::command]
-pub fn merge_persons_many(source_ids: Vec<i64>, target_id: i64) -> Result<usize, String> {
-    t_sqlite::Person::merge_many(&source_ids, target_id)
-        .map_err(|e| format!("Error while merging persons: {e}"))
-}
-```
-
-并在 `src-tauri/src/lib.rs` 的 `invoke_handler` 列表里，紧跟 `t_cmds::merge_persons,` 之后加 `t_cmds::merge_persons_many,`。
-
-- [ ] **Step 6: 跑测试与 clippy**
+- [ ] **Step 5: 跑测试与 clippy**
 
 ```powershell
 cargo test --lib t_sqlite -- --test-threads=1
 cargo clippy --all-targets --message-format short -- -D warnings
 ```
 
-- [ ] **Step 7: 提交**
+Expected: 0 failed；clippy 0 告警。
+
+- [ ] **Step 6: 提交**
 
 ```powershell
-git add src-tauri/src/t_sqlite/person.rs src-tauri/src/t_cmds.rs src-tauri/src/lib.rs
-git commit -m "feat(persons): merge several people at once and undo the whole batch"
+git add src-tauri/src/t_sqlite/person.rs
+git commit -m "fix(person): keep the review marker when a merge is undone"
 ```
 
 ---
 
-### Task 3: 前端的人物多选、批量合并、拖拽合并与确认按钮
+### Task 3: 前端的确认标记（确认簇）
 
 **Files:**
-- Modify: `src-vite/src/components/Person.vue`
-- Modify: `src-vite/src/common/api.js`
+- Modify: `src-vite/src/components/Person.vue`（左栏人物项加确认按钮与确认标记）
+- Modify: `src-vite/src/common/api.js`（`confirmPerson` 封装）
 
 **Interfaces:**
-- Consumes: `confirm_person` 与 `merge_persons_many`（Task 1、2 的命令）
-- Produces: 人物列表的多选状态、批量合并入口、拖拽合并、确认按钮
+- Consumes: `confirm_person` 命令（Task 1）与人物载荷里的 `reviewed_at`（Task 1）
+- Produces: `api.js` 的 `confirmPerson(personId)`；左栏人物项上的确认按钮与已确认标记
+
+> **A 已落地，不要重做**：多选与整批合并（`PersonGrid.vue` 的复选框 + `PersonMergeDialog.vue`）是 A 的产物，前端封装 `mergePersonsBatch` / `undoLastPersonMerge` / `hasPersonMergeUndo` 已经在 `api.js` 里；本任务**不碰**它们，也**不新增** `mergePersonsMany` 之类的封装。
+>
+> **拖拽合并不做**：A 的设计文档 §3 非目标写明「拖拽合并：不做，用复选框」。本计划**沿用这个决定**，原先的拖拽合并步骤就此删除；只有产品负责人**明确重新打开**这个决定时，才把它写回本任务并写明理由。
 
 - [ ] **Step 1: 加 API 封装**（`src-vite/src/common/api.js`）
 
@@ -599,159 +569,59 @@ export async function confirmPerson(personId) {
     throw error;
   }
 }
-
-// merge several people into one target (one undo restores the whole batch)
-export async function mergePersonsMany(sourceIds, targetId) {
-  try {
-    return await invoke('merge_persons_many', { sourceIds, targetId });
-  } catch (error) {
-    console.error('Failed to merge persons:', error);
-    throw error;
-  }
-}
 ```
 
-- [ ] **Step 2: 写多选状态**
+> 批量合并不要在这里加封装：A 的 `mergePersonsBatch(sourceIds, targetId, newName)`（`api.js`）已经在了，再加一个 `mergePersonsMany` 只会让人不知道该调哪个。
 
-在 `Person.vue` 里，参照已有的 `selectedFaceIds`（第 330 行附近）加一个 `selectedPersonIds`：
+- [ ] **Step 2: 写确认动作**（`src-vite/src/components/Person.vue`）
 
-```javascript
-// The people the user picked in the sidebar. Ctrl/Cmd toggles one, Shift
-// extends the range from the last clicked person.
-const selectedPersonIds = ref(new Set());
-const lastClickedPersonId = ref(null);
-
-function togglePersonSelection(person, event) {
-  const next = new Set(selectedPersonIds.value);
-  if (event && event.shiftKey && lastClickedPersonId.value !== null) {
-    const list = persons.value;
-    const from = list.findIndex((item) => item.id === lastClickedPersonId.value);
-    const to = list.findIndex((item) => item.id === person.id);
-    if (from >= 0 && to >= 0) {
-      const [start, end] = from < to ? [from, to] : [to, from];
-      for (let index = start; index <= end; index += 1) {
-        next.add(list[index].id);
-      }
-    }
-  } else {
-    if (next.has(person.id)) next.delete(person.id);
-    else next.add(person.id);
-  }
-  selectedPersonIds.value = next;
-  lastClickedPersonId.value = person.id;
-}
-
-function clearPersonSelection() {
-  selectedPersonIds.value = new Set();
-  lastClickedPersonId.value = null;
-}
-```
-
-- [ ] **Step 3: 批量合并入口**
-
-在人物列表上方加一个工具条（只在 `selectedPersonIds.size >= 1` 时出现）：
+左栏每个人物项上放一个确认位：**未确认**时是一个可点的空框，**已确认**时是一个实心确认标记：
 
 ```html
-<div v-if="selectedPersonIds.size" class="flex items-center gap-2 px-2 py-1">
-  <span class="text-xs text-base-content/60">{{ selectedPersonIds.size }}</span>
-  <button class="t-button-secondary" :disabled="mergeBusy" @click="startBatchMerge">
-    {{ $t('merge_person.merge_selected') }}
-  </button>
-  <button class="t-button-ghost" @click="clearPersonSelection">
-    {{ $t('merge_person.clear_selection') }}
-  </button>
-</div>
-```
-
-`startBatchMerge` 打开现有的合并对话框，但目标列表只显示**未被选中**的人物；确认时调用 `mergePersonsMany([...selectedPersonIds], target.id)`，成功后清空选择并刷新列表。
-
-- [ ] **Step 4: 拖拽合并**
-
-人物列表项加 `draggable="true"`，并处理三个事件：
-
-```html
-<div
-  v-for="person in persons"
-  :key="person.id"
-  draggable="true"
-  @dragstart="onPersonDragStart(person, $event)"
-  @dragover.prevent="onPersonDragOver(person, $event)"
-  @drop="onPersonDrop(person, $event)"
-  @dragend="clearPersonDrag"
-  class="sidebar-item"
-  :class="{ 'ring-2 ring-primary': dragOverPersonId === person.id }"
->
-```
-
-```javascript
-const dragPersonId = ref(null);
-const dragOverPersonId = ref(null);
-
-function onPersonDragStart(person, event) {
-  dragPersonId.value = person.id;
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move';
-    // Some browsers refuse to start a drag without payload.
-    event.dataTransfer.setData('text/plain', String(person.id));
-  }
-}
-
-function onPersonDragOver(person) {
-  if (dragPersonId.value !== null && dragPersonId.value !== person.id) {
-    dragOverPersonId.value = person.id;
-  }
-}
-
-async function onPersonDrop(person) {
-  const sourceId = dragPersonId.value;
-  clearPersonDrag();
-  if (sourceId === null || sourceId === person.id) return;
-  try {
-    await mergePersonsMany([sourceId], person.id);
-    await refreshPersons();
-  } catch (error) {
-    showError(error);
-  }
-}
-
-function clearPersonDrag() {
-  dragPersonId.value = null;
-  dragOverPersonId.value = null;
-}
-```
-
-拖拽到目标人物上 = 把源人物合进目标人物（源消失、脸归目标）。**拖拽不能把目标也一起移动**：一次拖拽只动一个源。
-
-- [ ] **Step 5: 确认按钮**
-
-每个人物项加一个「确认」动作（未确认时可见）：
-
-```html
+<!-- Confirmation marker and action on a sidebar person item -->
 <button
-  v-if="selectedPerson && selectedPerson.id === person.id && !person.reviewed_at"
-  class="t-button-ghost"
-  :disabled="confirmBusy"
-  :title="$t('confirm_person.title')"
+  v-if="!person.reviewed_at"
+  class="btn btn-xs btn-ghost shrink-0"
+  :disabled="confirmBusy === person.id"
+  :title="$t('menu.person.confirm_cluster')"
   @click.stop="confirmPersonNow(person)"
 >
-  <i data-lucide="check"></i>
+  <IconUnChecked class="w-3.5 h-3.5" />
 </button>
+<span
+  v-else
+  class="shrink-0 text-primary"
+  :title="$t('menu.person.cluster_confirmed')"
+>
+  <IconChecked class="w-3.5 h-3.5" />
+</span>
 ```
 
 ```javascript
-async function confirmPersonNow(person) {
+// The confirm action on a sidebar person item.
+const confirmBusy = ref<number | null>(null);
+
+async function confirmPersonNow(person: any) {
+  confirmBusy.value = person.id;
   try {
     await confirmPerson(person.id);
-    await refreshPersons();
+    // The marker lives on the person, so the sidebar list has to reload.
+    await loadPersons(true, true);
+    toast.success(translate('menu.person.cluster_confirmed'));
   } catch (error) {
-    showError(error);
+    console.error('confirmPerson error:', error);
+    toast.error(String(error));
+  } finally {
+    confirmBusy.value = null;
   }
 }
 ```
 
-「确认」= 人已经看过这个簇，里面是同一个人。它是评测集里「这个人脸归属是人工判断」的来源。
+> `Person.vue` 里还要补三处 import：`confirmPerson`（`@/common/api`）、`IconChecked` 与 `IconUnChecked`（`@/common/icons`）。`loadPersons` 与 `toast` 已经在文件里了。
 
-- [ ] **Step 6: 跑前端门禁**
+「确认」= 人已经看过这个簇，里面是同一个人。它是评测集里「这个人脸归属是人工判断」的来源。**确认标记只放左栏**（A 的设计文档 §2 决定 1：确认标记留在左栏，簇网格只管浏览与多选合并）。
+
+- [ ] **Step 3: 跑前端门禁**
 
 ```powershell
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
@@ -759,11 +629,13 @@ cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component
 ```
 
-- [ ] **Step 7: 提交**
+Expected: 0 类型错误；组件用例全绿。
+
+- [ ] **Step 4: 提交**
 
 ```powershell
 git add src-vite/src/components/Person.vue src-vite/src/common/api.js
-git commit -m "feat(persons): multi-select, drag-to-merge and confirm a cluster"
+git commit -m "feat(person): mark a cluster as reviewed by a human"
 ```
 
 ---
@@ -774,8 +646,10 @@ git commit -m "feat(persons): multi-select, drag-to-merge and confirm a cluster"
 - Modify: `src-vite/src/locales/*.json`（19 个文件）
 
 **Interfaces:**
-- Consumes: Task 3 用到的三个新 key：`merge_person.merge_selected`、`merge_person.clear_selection`、`confirm_person.title`
-- Produces: 19 个 locale 都有这三个 key
+- Consumes: Task 3 用到的新 key：`menu.person.confirm_cluster`、`menu.person.cluster_confirmed`
+- Produces: 19 个 locale 都有这两个 key
+
+> **A 已落地，不要重复加**：网格与合并弹框的文案（`menu.person.grid_*`、`menu.person.merge_dialog_*`）已由 A 加进 19 个 locale。本任务**只加确认标记的文案**，不要再造同义 key。
 
 - [ ] **Step 1: 找齐 locale 文件**
 
@@ -783,21 +657,13 @@ git commit -m "feat(persons): multi-select, drag-to-merge and confirm a cluster"
 Get-ChildItem C:\Users\Admin\Desktop\lap-dev\src-vite\src\locales\*.json | Select-Object -ExpandProperty Name
 ```
 
-- [ ] **Step 2: 给每个文件补三个 key**
+- [ ] **Step 2: 给每个文件补两个 key**
 
-在每个 `src/locales/<lang>.json` 里，`merge_person` 对象内补：
-
-```json
-"merge_selected": "Merge selected…",
-"clear_selection": "Clear selection"
-```
-
-并在顶层补：
+在每个 `src/locales/<lang>.json` 的 `menu.person` 对象内补：
 
 ```json
-"confirm_person": {
-  "title": "Mark this cluster as reviewed"
-}
+"confirm_cluster": "Mark as reviewed",
+"cluster_confirmed": "Reviewed"
 ```
 
 每个语言用**该语言的实际文案**，不要照抄英文；至少 zh-CN、zh-TW、ja、de、fr、es 要真的翻过。
@@ -809,13 +675,13 @@ cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales
 ```
 
-Expected: 通过（`localeKeys` 基线是「全部 37 个 key」，新增 key 后基线数字要同步——见 `PROJECT_STATUS.md` 的棘轮说明）。
+Expected: 通过——`localeKeys` 的棘轮已经收紧到 **0**（每个 locale 都必须带齐英文的全部 key），所以新增 key 之后**不需要**改基线数字；`zh-CN` / `zh-TW` 必须一个 key 都不差。
 
 - [ ] **Step 4: 提交**
 
 ```powershell
 git add src-vite/src/locales
-git commit -m "feat(locales): add the multi-select merge and cluster confirmation strings"
+git commit -m "feat(locales): add the cluster confirmation strings"
 ```
 
 ---
@@ -1295,8 +1161,8 @@ exit 0
 - [ ] **Step 4: 写手册**（`docs/P0_1_ANNOTATION_GUIDE.md`）
 
 1. **准备**：debug 构建（`com.julyx10.lap.debug` profile）；把**副本**库注册进去；扫描；建高精度人脸索引；跑一次聚类。
-2. **看**：人物列表里逐个看脸图网格。多选（Ctrl 点选、Shift 连选）或直接把一个人物拖到另一个身上合并。
-3. **确认**：确认过的簇显示确认标记。**只有确认过的簇才会进入 F1 类指标**。
+2. **看**：人物列表里逐个看脸图网格。合并用**簇网格的复选框**多选（A 已落地；没有拖拽合并——见设计文档 §3 的非目标）。
+3. **确认**：左栏人物项上点一下空框＝「这个簇我看过了，里面是同一个人」，确认过的簇显示确认标记。**只有确认过的簇才会进入 F1 类指标**。
 4. **未分组脸**：聚类后 `person_id` 为空的脸要逐张处理（归入某人）。它们不参与计分，但会在报告里计数。
 5. **导出**：`lap eval-set export --db <db> --out .verify\evalset`。
 6. **不要做的事**：不要在导出前重新聚类（会覆盖人工结果，也会换掉快照）；不要把目录名当身份；不要跳过确认就期待出现准确率数字。
@@ -1512,9 +1378,11 @@ git commit -m "docs(status): record the P0-1 tooling and the remaining annotatio
 
 | 设计文档章节 | 对应任务 |
 |---|---|
-| §2.1 多选合并 / 拖拽合并 / 确认 | Task 2（后端批量合并 + 批次撤销）、Task 3（前端三件套）、Task 4（文案） |
-| §3.1 `persons.reviewed_at` | Task 1（迁移 38 + `Person::confirm` + `confirm_person` 命令） |
-| §3.2 `cluster_snapshots` | Task 1（迁移 38 + `store_cluster_snapshot` + 聚类后写入） |
+| §2.1 多选合并 | **A 已落地**（`PersonGrid.vue` 复选框 + `merge_persons_batch`），本计划复用，不重做 |
+| §2.1 拖拽合并 | **不做**——A 的产品决定是「用复选框，不用拖拽」（设计文档 §3 非目标） |
+| §2.1 确认 | Task 1（`reviewed_at` + `confirm_person` 命令）、Task 3（左栏确认按钮）、Task 4（文案） |
+| §3.1 `persons.reviewed_at` | Task 1（迁移 39 + `Person::confirm` + `confirm_person` 命令） |
+| §3.2 `cluster_snapshots` | Task 1（迁移 39 + `store_cluster_snapshot` + 聚类后写入） |
 | §4.1 干预率 / 误合并 / 漏合并 | Task 5（交叉计算 + `interventions.json`）、Task 6（读进独立的 block） |
 | §4.2 F1 类指标 | Task 6（复用 `evaluate_embedding_dataset`） |
 | §4.3 不可用脸的处理 | Task 5（未归组/未确认的脸不参与计分但计数上报） |
@@ -1529,7 +1397,7 @@ git commit -m "docs(status): record the P0-1 tooling and the remaining annotatio
 **2. Placeholder scan**：全文无 TBD / 「类似 Task N」/ 「补充错误处理」；每个代码步骤都给出可粘贴的代码。
 
 **3. Type consistency**：
-- `t_sqlite::Person::{confirm, reviewed_at, store_cluster_snapshot, latest_cluster_snapshot, merge_many}` —— Task 1、2 定义，后续任务按这些名字调用。
+- `t_sqlite::Person::{confirm, reviewed_at, store_cluster_snapshot, latest_cluster_snapshot}` —— Task 1 定义，后续任务按这些名字调用；`merge_batch` / `undo_last_merge_batch` / `has_merge_undo` 是 **A 已落地**的，本计划只复用（Task 2 只在它们上面补 `source_reviewed_at`）。
 - `ClusterSnapshot { id, created_at, threshold, embedding_model, face_count, assignment }` —— Task 1 定义，Task 5 读取。
 - `EvaluationFace` / `EvaluationReport` —— Task 5 定义，Task 6 消费。
 - `ScoreOptions { dataset, labels, meta, threshold }` —— Task 6 定义，`meta` 是**必填**路径（不是 Option）：没有来源证明就没有准确率。
@@ -1537,6 +1405,6 @@ git commit -m "docs(status): record the P0-1 tooling and the remaining annotatio
 
 **4. 已知取舍**
 - 快照只保留最近 5 份：导出必须用**最新**那份；要评估更早的一次聚类得先保留它。
-- `merge_many` 的批次撤销靠 `batch_id`：历史遗留的单次合并（`batch_id` 为 NULL）仍然一次撤销一条。
+- 批次撤销是 **A 的实现**（`Person::undo_last_merge_batch_with_conn`）：一次多选合并记一个 `batch_id`，撤销按批次回滚；历史遗留的单次合并（`batch_id` 为 NULL）仍然一次撤销一条。本计划只在同一条路径上补 `source_reviewed_at`。
 - 干预率的分母是「快照覆盖的脸数」，不是「已确认的脸数」——否则人工少确认几个簇就会让干预率虚高。
 - 双标注的 kappa 用成对决策：只改身份编号不算分歧，拆开一对才算。

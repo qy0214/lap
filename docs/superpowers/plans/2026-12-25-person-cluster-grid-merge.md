@@ -1965,6 +1965,8 @@ git commit -m "feat(person): show the cluster grid in the content area"
 
 > **执行后修订（2026-12-25）**：本表原列的 `grid_unnamed` 在评审修复轮里被删掉（它与既有 `menu.person.unnamed` 是同义 key，违反上面那条规则），网格与合并弹框改用 `menu.person.unnamed`；`back_to_grid` 的英文值从 `Back to people` 改为 `Back to grid`（它与既有的 `menu.person.back_to_people` 是两个不同动作），同时 17 个非中文 locale 的 `back_to_people` 补上了真实翻译。详见 `.superpowers/sdd/2026-12-25-person-cluster-grid-merge/progress.md`。
 
+> **执行后修订（2026-12-26）**：P0-1 的计划（`docs/superpowers/plans/2026-12-25-p0-1-human-annotation-eval.md`）已按 A 重写：它的迁移**顺延为 39**（迁移 38 的 `batch_id` 归 A），并且**复用** A 的合并原语（`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `merge_persons_batch`）——**不会有第二份合并实现**。
+
 - [ ] **Step 1: 给 19 个 locale 加 key**
 
 对 `src-vite/src/locales/` 下的每个 json 文件，在 `menu.person` 对象里插入上面 15 个 key，值按语言翻译。**必须 19 个文件全部有**，`test:locales` 会检查 key 集合一致。
