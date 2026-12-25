@@ -111,6 +111,10 @@ vi.mock('@/common/api', () => ({
 
 import Content from '@/components/Content.vue';
 import PersonGrid from '@/components/PersonGrid.vue';
+import Breadcrumb from '@/components/Breadcrumb.vue';
+import FilterPanel from '@/components/FilterPanel.vue';
+import TButton from '@/components/TButton.vue';
+import ToolbarSearch from '@/components/ToolbarSearch.vue';
 import { config, libConfig } from '@/common/config';
 import { SIDEBAR } from '@/common/constants';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
@@ -128,10 +132,17 @@ const GridViewStub = defineComponent({
       getScrollTop() { return 0; },
       scrollToItem() {},
       scrollToRowIndex() {},
+      scrollItemToTop() {},
       refreshLayout() {},
       cancelPointerDrag() {},
       getNextItemIndex() { return 0; },
       getColumnCount() { return 1; },
+      getContainerWidth() { return 0; },
+      getScrollMetrics() { return { clientHeight: 0 }; },
+      // The view focus is remembered while the photo level is on screen, so
+      // the stub needs the same surface as the real grid.
+      getVisibleAnchorFileId() { return 0; },
+      isItemVisibleAtScrollTop() { return false; },
     });
     return () => h('div', { class: 'grid-view-stub' });
   },
@@ -162,6 +173,20 @@ function findBackButton(wrapper) {
   return wrapper.findAll('t-button-stub').find(
     (button) => button.attributes('tooltip') === en.menu.person.back_to_grid,
   );
+}
+
+// A toolbar button, found by its translated tooltip.
+function toolbarButton(wrapper, tooltip) {
+  return wrapper
+    .findAllComponents(TButton)
+    .find((button) => button.props('tooltip') === tooltip);
+}
+
+// The content area reloads its file list on a timer, so the title bar only
+// shows the section name after that tick.
+async function waitForContentUpdate() {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await flushPromises();
 }
 
 describe('Content cluster grid', () => {
@@ -195,6 +220,51 @@ describe('Content cluster grid', () => {
     // The label alone is not enough: the people list and the people grid are
     // different actions, so the key itself has to be pinned.
     expect(tSpy).toHaveBeenCalledWith('menu.person.back_to_grid');
+  });
+
+  it('hides the file controls on the cluster grid but keeps the map toggle', async () => {
+    const { wrapper } = mountContent();
+    await flushPromises();
+
+    // The cluster grid shows no file list, so the file controls would
+    // operate on a list that is not on screen.
+    expect(wrapper.findComponent(ToolbarSearch).exists()).toBe(false);
+    expect(wrapper.findComponent(FilterPanel).exists()).toBe(false);
+    expect(toolbarButton(wrapper, en.settings.grid.size)).toBeFalsy();
+    expect(toolbarButton(wrapper, en.info_panel.bulk_actions)).toBeFalsy();
+    expect(toolbarButton(wrapper, en.info_panel.dedup.title)).toBeFalsy();
+    expect(toolbarButton(wrapper, en.toolbar.tooltip.info)).toBeFalsy();
+    // The map view is a global setting, so its toggle stays reachable.
+    expect(toolbarButton(wrapper, en.sidebar.map)).toBeTruthy();
+  });
+
+  it('shows the file controls on the photo level', async () => {
+    const { wrapper } = mountContent();
+    await flushPromises();
+
+    usePersonBrowse().openPerson(7, 'Alice');
+    await nextTick();
+    await flushPromises();
+
+    expect(wrapper.findComponent(ToolbarSearch).exists()).toBe(true);
+    expect(wrapper.findComponent(FilterPanel).exists()).toBe(true);
+    expect(toolbarButton(wrapper, en.settings.grid.size)).toBeTruthy();
+    expect(toolbarButton(wrapper, en.info_panel.bulk_actions)).toBeTruthy();
+    expect(toolbarButton(wrapper, en.info_panel.dedup.title)).toBeTruthy();
+    expect(toolbarButton(wrapper, en.toolbar.tooltip.info)).toBeTruthy();
+    expect(toolbarButton(wrapper, en.sidebar.map)).toBeTruthy();
+  });
+
+  it('titles the cluster grid with the section name', async () => {
+    const { wrapper } = mountContent();
+    await flushPromises();
+    await waitForContentUpdate();
+
+    // The grid shows every cluster, so the title says "People" - not
+    // "All files" and not an empty title bar.
+    const breadcrumb = wrapper.findComponent(Breadcrumb);
+    expect(breadcrumb.exists()).toBe(true);
+    expect(breadcrumb.props('items')[0].label).toBe(en.sidebar.people);
   });
 
   it('returns to the cluster grid when the back button is clicked', async () => {

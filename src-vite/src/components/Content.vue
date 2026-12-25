@@ -67,63 +67,71 @@
       <!-- toolbar -->
       <div class="flex items-center shrink-0">
 
-        <ToolbarSearch ref="toolbarSearchRef" v-model="libConfig.search.searchText" :scope="contentTitle || $t('library.all_files')" :disabled="isScanStreamingMode" />
-        <FilterPanel :type="activeFileTypeMask" :types="fileTypeOptions" :disabled="isBrowserFilterDisabled"
-          :result-count="browserFilterMatched" :baseline="browserFilterBaseline"
-          @type="setBrowserFileType" @open="browserFilterOpen = $event" />
+        <!-- The cluster grid shows no file list, so the file controls would
+             operate on a list that is not on screen. -->
+        <template v-if="!personBrowseShowGrid">
+          <ToolbarSearch ref="toolbarSearchRef" v-model="libConfig.search.searchText" :scope="contentTitle || $t('library.all_files')" :disabled="isScanStreamingMode" />
+          <FilterPanel :type="activeFileTypeMask" :types="fileTypeOptions" :disabled="isBrowserFilterDisabled"
+            :result-count="browserFilterMatched" :baseline="browserFilterBaseline"
+            @type="setBrowserFileType" @open="browserFilterOpen = $event" />
 
-        <ContextMenu :iconMenu="toolbarSortOrder === 0 ? IconSortingAsc : IconSortingDesc"
-          :tooltip="sortGroupTooltip" :menuItems="sortGroupMenuItems" :disabled="isSortControlDisabled" />
+          <ContextMenu :iconMenu="toolbarSortOrder === 0 ? IconSortingAsc : IconSortingDesc"
+            :tooltip="sortGroupTooltip" :menuItems="sortGroupMenuItems" :disabled="isSortControlDisabled" />
+        </template>
 
         <!-- select and layout section -->
         <div class="flex flex-row items-center">
-          <IconSeparator class="t-icon-size text-base-content/15" />
-          
-          <!-- grid size slider -->
-          <div class="flex flex-row items-center gap-2 px-2 shrink-0 group">
-            <TButton :tooltip="$t('settings.grid.size')">
-              <SliderInput v-model="gridSizePosition"
-                :min="0" :max="100" :step="1" label="" :slider_width="80"
-                :disabled="isMapView"
-              />
-            </TButton>
-          </div>
+          <template v-if="!personBrowseShowGrid">
+            <IconSeparator class="t-icon-size text-base-content/15" />
+            
+            <!-- grid size slider -->
+            <div class="flex flex-row items-center gap-2 px-2 shrink-0 group">
+              <TButton :tooltip="$t('settings.grid.size')">
+                <SliderInput v-model="gridSizePosition"
+                  :min="0" :max="100" :step="1" label="" :slider_width="80"
+                  :disabled="isMapView"
+                />
+              </TButton>
+            </div>
 
-          <!-- grid layout view & style selector -->
-          <ContextMenu :menuItems="gridStyleMenuItems" :disabled="tempViewMode === 'map'">
-            <template #trigger="{ toggle }">
-              <TButton
-                :icon="[IconCard, IconTile, IconJustified, IconJustified][config.settings.grid.style]"
-                :iconStyle="{
-                  transform: `rotate(${config.settings.grid.style === 3 ? 90 : 0}deg)`,
-                }"
-                :tooltip="localeMsg.settings.grid.style_options[config.settings.grid.style]"
-                :selected="isGridLayoutView"
-                :hasDropdown="true"
-                :disabled="tempViewMode === 'map'"
-                @click="handleGridButtonClick(toggle, $event)"
-              />
-            </template>
-          </ContextMenu>
+            <!-- grid layout view & style selector -->
+            <ContextMenu :menuItems="gridStyleMenuItems" :disabled="tempViewMode === 'map'">
+              <template #trigger="{ toggle }">
+                <TButton
+                  :icon="[IconCard, IconTile, IconJustified, IconJustified][config.settings.grid.style]"
+                  :iconStyle="{
+                    transform: `rotate(${config.settings.grid.style === 3 ? 90 : 0}deg)`,
+                  }"
+                  :tooltip="localeMsg.settings.grid.style_options[config.settings.grid.style]"
+                  :selected="isGridLayoutView"
+                  :hasDropdown="true"
+                  :disabled="tempViewMode === 'map'"
+                  @click="handleGridButtonClick(toggle, $event)"
+                />
+              </template>
+            </ContextMenu>
 
-          <!-- filmstrip view & placement selector -->
-          <ContextMenu :menuItems="filmstripPositionMenuItems" :disabled="tempViewMode === 'map'">
-            <template #trigger="{ toggle }">
-              <TButton
-                :icon="IconFilmstrip"
-                :iconStyle="{
-                  transform: `rotate(${config.settings.grid.previewPosition === 0 ? 180 : (config.settings.grid.previewPosition === 2 ? 90 : (config.settings.grid.previewPosition === 3 ? 270 : 0))}deg)`,
-                  transition: 'transform 0.3s ease-in-out'
-                }"
-                :tooltip="localeMsg.settings.grid.filmstrip_view.title"
-                :selected="isFilmstripView"
-                :hasDropdown="true"
-                :disabled="tempViewMode === 'map'"
-                @click="handleFilmstripButtonClick(toggle, $event)"
-              />
-            </template>
-          </ContextMenu>
+            <!-- filmstrip view & placement selector -->
+            <ContextMenu :menuItems="filmstripPositionMenuItems" :disabled="tempViewMode === 'map'">
+              <template #trigger="{ toggle }">
+                <TButton
+                  :icon="IconFilmstrip"
+                  :iconStyle="{
+                    transform: `rotate(${config.settings.grid.previewPosition === 0 ? 180 : (config.settings.grid.previewPosition === 2 ? 90 : (config.settings.grid.previewPosition === 3 ? 270 : 0))}deg)`,
+                    transition: 'transform 0.3s ease-in-out'
+                  }"
+                  :tooltip="localeMsg.settings.grid.filmstrip_view.title"
+                  :selected="isFilmstripView"
+                  :hasDropdown="true"
+                  :disabled="tempViewMode === 'map'"
+                  @click="handleFilmstripButtonClick(toggle, $event)"
+                />
+              </template>
+            </ContextMenu>
+          </template>
 
+          <!-- The map view is a global setting, so its toggle stays available
+               even on the cluster grid. -->
           <TButton
             :icon="IconMapDefault"
             :tooltip="$t('sidebar.map')"
@@ -131,33 +139,35 @@
             @click="toggleMapView"
           />
 
-          <IconSeparator class="t-icon-size text-base-content/15" />
-          <!-- toggle select mode -->
-          <TButton
-            :icon="IconMultiSelect"
-            :tooltip="$t('info_panel.bulk_actions')"
-            :selected="selectionPanelOpen"
-            :disabled="isScanStreamingMode || isMapVisible"
-            @click="toggleSelectMode"
-          />
+          <template v-if="!personBrowseShowGrid">
+            <IconSeparator class="t-icon-size text-base-content/15" />
+            <!-- toggle select mode -->
+            <TButton
+              :icon="IconMultiSelect"
+              :tooltip="$t('info_panel.bulk_actions')"
+              :selected="selectionPanelOpen"
+              :disabled="isScanStreamingMode || isMapVisible"
+              @click="toggleSelectMode"
+            />
 
-          <!-- toggle dedup panel -->
-          <TButton
-            :icon="IconSimilar"
-            :tooltip="$t('info_panel.dedup.title')"
-            :selected="isDedupPanelOpen"
-            :disabled="isScanStreamingMode"
-            @click="toggleDedupPanel"
-          />
+            <!-- toggle dedup panel -->
+            <TButton
+              :icon="IconSimilar"
+              :tooltip="$t('info_panel.dedup.title')"
+              :selected="isDedupPanelOpen"
+              :disabled="isScanStreamingMode"
+              @click="toggleDedupPanel"
+            />
 
-          <!-- toggle info panel -->
-          <TButton
-            :icon="IconInformation"
-            :tooltip="$t('toolbar.tooltip.info')"
-            :shortcut="shortcut('meta.info')"
-            :selected="isInfoPanelOpen"
-            @click="toggleInfoPanel"
-          />
+            <!-- toggle info panel -->
+            <TButton
+              :icon="IconInformation"
+              :tooltip="$t('toolbar.tooltip.info')"
+              :shortcut="shortcut('meta.info')"
+              :selected="isInfoPanelOpen"
+              @click="toggleInfoPanel"
+            />
+          </template>
         </div>
       </div>
     </div>
@@ -9812,7 +9822,9 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
   }
   else if(newIndex === SIDEBAR.PERSON) {
     if (libConfig.person.id === null) {
-      contentTitle.value = "";
+      // The cluster grid is on screen, so the title says "People" - the file
+      // list is empty, but the section is not.
+      contentTitle.value = personSectionTitle();
       showEmptyContent(requestId);
     } else {
       contentTitle.value = personSectionTitle();

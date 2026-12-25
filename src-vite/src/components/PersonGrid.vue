@@ -145,7 +145,6 @@ const toast = useToast();
 const { search, revision, invalidateClusters } = usePersonBrowse();
 
 const clusters = ref<Cluster[]>([]);
-const total = ref(0);
 const hasMore = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
@@ -194,7 +193,6 @@ async function loadClusters(reset = true) {
     if (token !== loadToken || !page) return;
     const rows = (page.persons || []) as Cluster[];
     clusters.value = reset ? rows : [...clusters.value, ...rows];
-    total.value = page.total || 0;
     hasMore.value = Boolean(page.has_more);
   } finally {
     if (token === loadToken) {
