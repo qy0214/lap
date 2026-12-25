@@ -661,8 +661,8 @@ impl Person {
             });
         }
 
-        // A generated name (auto number or folder derived) never overrides a
-        // name the user or the folder provided.
+        // A generated name (auto "Person N", missing or blank) never overrides
+        // a meaningful name the user or the folder provided.
         let is_generated = |name: &Option<String>, source: i64| {
             source == 1
                 || name
@@ -806,6 +806,8 @@ impl Person {
 
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut restored = 0usize;
+        let mut restored_ids: Vec<i64> = Vec::new();
+        let mut target_ids: Vec<i64> = Vec::new();
         for (history_id, _source_id, source_name, source_name_source, target_id, face_ids_json) in
             rows
         {
@@ -847,9 +849,23 @@ impl Person {
                 params![history_id],
             )
             .map_err(|e| e.to_string())?;
+            restored_ids.push(restored_id);
+            if !target_ids.contains(&target_id) {
+                target_ids.push(target_id);
+            }
             restored += 1;
         }
         tx.commit().map_err(|e| e.to_string())?;
+
+        // The covers are caches: a failed refresh must not undo a committed
+        // undo. The restored person needs a fresh cover, and the target's
+        // cover must stop showing the faces that went back to it.
+        for person_id in target_ids.iter().chain(restored_ids.iter()) {
+            if let Err(error) = Self::update_thumbnail_with_conn(conn, *person_id) {
+                crate::t_log::lap_warn!("person thumbnail not refreshed after undo: {error}");
+            }
+        }
+
         Ok(restored)
     }
 
@@ -950,7 +966,7 @@ fn new_merge_batch_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
+        .map_or(0, |d| t_utils::nanos_u64(d.as_nanos()));
     format!("b{nanos}-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
@@ -1574,6 +1590,16 @@ mod tests {
         .unwrap()
     }
 
+    /// Cached cover blob of a person.
+    fn person_thumbnail(conn: &Connection, id: i64) -> Option<Vec<u8>> {
+        conn.query_row(
+            "SELECT thumbnail FROM persons WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
     fn person_name(conn: &Connection, id: i64) -> Option<String> {
         conn.query_row(
             "SELECT name FROM persons WHERE id = ?1",
@@ -1717,6 +1743,18 @@ mod tests {
         insert_face(&conn, 30, 3);
 
         Person::merge_batch_with_conn(&conn, &[1, 2], 3, None).unwrap();
+        // A stale cover on the target must be refreshed by the undo. The
+        // fixture has no files to crop, so the refreshed cover is NULL.
+        conn.execute(
+            "UPDATE persons SET thumbnail = X'DEADBEEF' WHERE id = 3",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            person_thumbnail(&conn, 3),
+            Some(vec![0xde, 0xad, 0xbe, 0xef])
+        );
+
         let restored = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
 
         assert_eq!(restored, 2);
@@ -1725,6 +1763,8 @@ mod tests {
         assert!(face_owner(&conn, 10).is_some());
         assert!(face_owner(&conn, 20).is_some());
         assert_eq!(face_owner(&conn, 30), Some(3));
+        // The undo refreshed the target's cover, so the stale blob is gone.
+        assert_eq!(person_thumbnail(&conn, 3), None);
         // The restored persons are recreated with fresh ids, so they are
         // looked up through the faces that went back to them.
         let names: Vec<Option<String>> =
