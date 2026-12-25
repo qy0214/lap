@@ -31,6 +31,7 @@ vi.mock('@/common/api', () => ({
 
 import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
+import { useToast } from '@/common/toast';
 import PersonGrid from '@/components/PersonGrid.vue';
 import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
 
@@ -70,6 +71,8 @@ describe('PersonGrid', () => {
     mergePersonsBatch.mockResolvedValue(null);
     undoLastPersonMerge.mockReset();
     undoLastPersonMerge.mockResolvedValue(0);
+    // The toast store is shared between the cases.
+    useToast().items.splice(0);
     config.settings.personSort = 0;
     usePersonBrowse().reset();
   });
@@ -194,6 +197,9 @@ describe('PersonGrid', () => {
   it('merges the selected clusters into the chosen survivor', async () => {
     const second = { id: 8, name: 'Person 8', count: 4, thumbnail: null };
     getPersonsPage.mockResolvedValue({ persons: [CLUSTER, second], has_more: false, total: 2 });
+    // The undo state is only known after the merge: the first query (on mount)
+    // finds nothing, the second one finds the fresh batch.
+    hasPersonMergeUndo.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     mergePersonsBatch.mockResolvedValue({
       batch_id: 'b1',
       target_id: 7,
@@ -228,6 +234,11 @@ describe('PersonGrid', () => {
     expect(usePersonBrowse().revision.value).toBe(revision + 1);
     // The merge cleared the selection, so there is nothing left to merge.
     expect(wrapper.find('[data-testid="merge-button"]').exists()).toBe(false);
+    // The grid reloaded its rows and re-queried the undo state, so the undo
+    // action is reachable right after the merge.
+    expect(getPersonsPage).toHaveBeenCalledTimes(2);
+    expect(hasPersonMergeUndo).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="undo-button"]').exists()).toBe(true);
   });
 
   it('undoes the last merge and tells the sidebar to reload', async () => {
@@ -244,5 +255,65 @@ describe('PersonGrid', () => {
     expect(undoLastPersonMerge).toHaveBeenCalled();
     expect(wrapper.emitted('undone')[0][0]).toEqual({ restored: 2 });
     expect(usePersonBrowse().revision.value).toBe(revision + 1);
+    // The grid reloaded its rows and re-queried the undo state.
+    expect(getPersonsPage).toHaveBeenCalledTimes(2);
+    expect(hasPersonMergeUndo).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows an error toast when the merge fails', async () => {
+    const second = { id: 8, name: 'Person 8', count: 4, thumbnail: null };
+    getPersonsPage.mockResolvedValue({ persons: [CLUSTER, second], has_more: false, total: 2 });
+    mergePersonsBatch.mockRejectedValue(new Error('merge failed'));
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="cluster-check-7"]').trigger('click');
+    await wrapper.find('[data-testid="cluster-check-8"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('[data-testid="merge-button"]').trigger('click');
+    wrapper.findComponent(PersonMergeDialog).vm.$emit('confirm', { targetId: 7, newName: null });
+    await flushPromises();
+    await flushPromises();
+
+    const errorToast = useToast().items.find((item) => item.type === 'error');
+    expect(errorToast).toBeTruthy();
+    expect(errorToast.message).toContain('merge failed');
+    // Nothing was merged, so the dialog stays open for another try.
+    expect(wrapper.emitted('merged')).toBeFalsy();
+    expect(wrapper.findComponent(PersonMergeDialog).exists()).toBe(true);
+  });
+
+  it('shows an error toast when the undo fails', async () => {
+    hasPersonMergeUndo.mockResolvedValue(true);
+    undoLastPersonMerge.mockRejectedValue(new Error('undo failed'));
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="undo-button"]').trigger('click');
+    await flushPromises();
+    await flushPromises();
+
+    const errorToast = useToast().items.find((item) => item.type === 'error');
+    expect(errorToast).toBeTruthy();
+    expect(errorToast.message).toContain('undo failed');
+    expect(wrapper.emitted('undone')).toBeFalsy();
+  });
+
+  it('drops the selection when the sort order changes', async () => {
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="cluster-check-7"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
+
+    config.settings.personSort = 1;
+    await flushPromises();
+    await flushPromises();
+    // The picked persons may not even be in the new order, so the selection
+    // goes with the old rows - otherwise the merge would swallow persons
+    // that the dialog never showed.
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="merge-button"]').exists()).toBe(false);
   });
 });
+

@@ -275,6 +275,9 @@ watch(
 watch(
   () => config.settings.personSort,
   () => {
+    // The picked persons may not even be in the new order, so the selection
+    // is dropped together with the old rows.
+    clearSelection();
     void loadClusters(true);
   },
 );
