@@ -22,10 +22,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub const USAGE: &str = "Usage: lap face-dump --dir <root> --out <dataset.bin> [--folders 200] [--per-folder 40] [--depth 1] [--ep auto|cuda|cpu] [--workers 2] [--models <dir>]";
+pub const USAGE: &str = "Usage: lap face-dump --dir <root> --out <dataset.bin> [--folders 200] [--per-folder 40] [--depth 1] [--full] [--sample 2000] [--seed 1] [--identity-map <file>] [--ep auto|cuda|cpu] [--workers 2] [--models <dir>]";
 
 /// Magic + version of the binary dataset format.
 const MAGIC: &[u8; 8] = b"LAPEMBD1";
+/// Version 2 adds a second label axis (identity groups) next to the shoot
+/// groups. Version 1 datasets stay readable: they simply have no identities.
+const MAGIC_V2: &[u8; 8] = b"LAPEMBD2";
 
 #[derive(Debug, Clone)]
 pub struct DumpOptions {
@@ -41,12 +44,29 @@ pub struct DumpOptions {
     pub depth: usize,
     /// Model profile: "fast" (det_500m + MBF) or "accurate" (det_10g + R50).
     pub profile: Option<String>,
+    /// Full-library mode: every image under the root is processed and the
+    /// group label is the ancestor directory at `depth` level (the file's own
+    /// parent when the file is shallower than that). The sampling limits
+    /// (`folders`, `per_folder`) do not apply.
+    pub full: bool,
+    /// Take at most this many images, picked at random from the whole
+    /// library. 0 means "every image". The sample is reproducible: the same
+    /// seed always picks the same images.
+    pub sample: usize,
+    /// Seed of the random sample.
+    pub seed: u64,
+    /// Per-top-level-folder identity level: "<top-level folder> <level>".
+    /// The identity of an image is its ancestor directory at that level. A
+    /// top-level folder that is not listed uses level 1.
+    pub identity_map: Option<PathBuf>,
 }
 
 /// One extracted face.
 #[derive(Debug, Clone)]
 pub struct DumpFace {
     pub group: u32,
+    /// Identity group of the face (the ancestor folder at the identity level).
+    pub identity: u32,
     pub file_index: u32,
     pub embedding: Vec<f32>,
     pub quality: f32,
@@ -62,6 +82,189 @@ fn is_image(path: &Path) -> bool {
             .as_str(),
         "jpg" | "jpeg" | "png" | "webp" | "bmp" | "jfif"
     )
+}
+
+/// One image planned for extraction, with both label axes.
+struct PlannedImage {
+    path: PathBuf,
+    /// Shoot group (the ancestor directory at the requested depth).
+    group: u32,
+    /// Identity group (the ancestor directory at the level the identity map
+    /// assigns to the image's top-level folder).
+    identity: u32,
+}
+
+/// Read the per-top-level-folder identity levels from an identity map file
+/// ("<top-level folder> <level>" per line, `#` starts a comment). A folder
+/// that is not listed uses level 1.
+fn read_identity_levels(path: Option<&Path>) -> Result<std::collections::HashMap<String, usize>, String> {
+    let Some(path) = path else {
+        return Ok(std::collections::HashMap::new());
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("read identity map {}: {e}", path.display()))?;
+    let mut levels = std::collections::HashMap::new();
+    // The line each folder was first seen on: a repeated folder is a mistake
+    // and must not silently overwrite the first entry.
+    let mut first_seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // An inline comment starts at a '#' that follows whitespace: a folder
+        // name may contain a '#' ("C#"), so only a whitespace-delimited one
+        // starts a comment. Any whitespace counts, not only a space.
+        let mut comment_at: Option<usize> = None;
+        let mut previous: Option<char> = None;
+        for (index, character) in line.char_indices() {
+            if character == '#' && previous.is_some_and(|before| before.is_whitespace()) {
+                comment_at = Some(index);
+                break;
+            }
+            previous = Some(character);
+        }
+        let line = match comment_at {
+            Some(position) => line[..position].trim_end(),
+            None => line,
+        };
+        // The level is the last token; the folder name may contain spaces.
+        let Some((folder, level)) = line.rsplit_once(char::is_whitespace) else {
+            return Err(format!("identity map line {} has no level", index + 1));
+        };
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return Err(format!(
+                "identity map line {} has no folder name",
+                index + 1
+            ));
+        }
+        let level = level
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| format!("identity map line {} has no level", index + 1))?;
+        if level == 0 {
+            return Err(format!(
+                "identity map line {} has level 0, which would mean the library root",
+                index + 1
+            ));
+        }
+        // Folder names are matched case-insensitively: a map that says "Site"
+        // must not silently fall back to level 1 for "site".
+        let key = folder.to_lowercase();
+        if let Some(first) = first_seen.insert(key.clone(), index + 1) {
+            return Err(format!(
+                "identity map line {} repeats the folder {:?} (already set on line {first})",
+                index + 1,
+                folder
+            ));
+        }
+        levels.insert(key, level);
+    }
+    Ok(levels)
+}
+
+/// The path of an image relative to the root, split into components.
+fn relative_components(root: &Path, path: &Path) -> Vec<String> {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The ancestor directory key at `level` (1 = top-level folder). A file that
+/// lives shallower than that level belongs to its own parent directory, and a
+/// file directly in the root belongs to the root itself.
+fn ancestor_key(components: &[String], level: usize) -> String {
+    let directories = &components[..components.len().saturating_sub(1)];
+    let take = level.max(1).min(directories.len());
+    directories[..take].join("/")
+}
+
+/// The identity key of an image: the ancestor directory at the level the
+/// identity map assigns to the image's top-level folder.
+fn identity_key_for(
+    components: &[String],
+    identity_levels: &std::collections::HashMap<String, usize>,
+) -> String {
+    let top = components.first().cloned().unwrap_or_default();
+    let level = identity_levels
+        .get(&top.to_lowercase())
+        .copied()
+        .unwrap_or(1);
+    ancestor_key(components, level)
+}
+
+/// Plan every image to process, with both label axes.
+///
+/// Sampling mode keeps the historical behaviour: the directories at exactly
+/// `depth` level, each contributing up to `per_folder` images, skipping the
+/// ones with fewer images than that. Full mode walks the whole library and
+/// labels every image by the ancestor directory at `depth` level, so a big
+/// library is measured end to end instead of through a sample.
+fn plan_images(
+    options: &DumpOptions,
+    identity_levels: &std::collections::HashMap<String, usize>,
+) -> Vec<PlannedImage> {
+    let mut keyed: Vec<(PathBuf, String, String)> = Vec::new();
+    if options.full || options.sample > 0 {
+        let mut images: Vec<PathBuf> = walkdir::WalkDir::new(&options.dir)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_type().is_file() && is_image(entry.path()))
+            .map(walkdir::DirEntry::into_path)
+            .collect();
+        images.sort();
+        if options.sample > 0 && images.len() > options.sample {
+            // A random sample of the whole library: the same seed always picks
+            // the same images, so a run can be reproduced.
+            use rand::seq::SliceRandom;
+            use rand::SeedableRng;
+            let mut rng = rand::rngs::StdRng::seed_from_u64(options.seed);
+            images.shuffle(&mut rng);
+            images.truncate(options.sample);
+            images.sort();
+        }
+        for path in images {
+            let components = relative_components(&options.dir, &path);
+            let group_key = ancestor_key(&components, options.depth);
+            let identity_key = identity_key_for(&components, identity_levels);
+            keyed.push((path, group_key, identity_key));
+        }
+    } else {
+        let groups = collect_groups(
+            &options.dir,
+            options.folders,
+            options.per_folder,
+            options.depth,
+        );
+        for (group, files) in groups {
+            for path in files {
+                let components = relative_components(&options.dir, &path);
+                let group_key = format!("g{group}");
+                let identity_key = identity_key_for(&components, identity_levels);
+                keyed.push((path, group_key, identity_key));
+            }
+        }
+    }
+
+    let mut group_ids: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut identity_ids: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    keyed
+        .into_iter()
+        .map(|(path, group_key, identity_key)| {
+            let next_group = u32::try_from(group_ids.len()).unwrap_or(u32::MAX);
+            let group = *group_ids.entry(group_key).or_insert(next_group);
+            let next_identity = u32::try_from(identity_ids.len()).unwrap_or(u32::MAX);
+            let identity = *identity_ids.entry(identity_key).or_insert(next_identity);
+            PlannedImage {
+                path,
+                group,
+                identity,
+            }
+        })
+        .collect()
 }
 
 /// Group folders (sorted) with at least `per_folder` images, and the images
@@ -138,15 +341,15 @@ fn load_engine(
     Ok((cpu, EpKind::Cpu))
 }
 
-/// Write the binary dataset: magic, count, dim, embeddings, groups, file ids,
-/// quality and detection confidence.
+/// Write the binary dataset: magic, count, dim, embeddings, groups,
+/// identities, file ids, quality and detection confidence.
 pub(crate) fn write_dataset(out: &Path, faces: &[DumpFace]) -> Result<(), String> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
     }
     let file = std::fs::File::create(out).map_err(|e| format!("create output: {e}"))?;
     let mut writer = std::io::BufWriter::new(file);
-    writer.write_all(MAGIC).map_err(|e| format!("write magic: {e}"))?;
+    writer.write_all(MAGIC_V2).map_err(|e| format!("write magic: {e}"))?;
     let count =
         u32::try_from(faces.len()).map_err(|_| "too many faces for the dataset format".to_string())?;
     let dim = faces.first().map_or(0usize, |f| f.embedding.len());
@@ -169,6 +372,10 @@ pub(crate) fn write_dataset(out: &Path, faces: &[DumpFace]) -> Result<(), String
     writer
         .write_all(bytemuck_cast(&groups))
         .map_err(|e| format!("write groups: {e}"))?;
+    let identities: Vec<u32> = faces.iter().map(|f| f.identity).collect();
+    writer
+        .write_all(bytemuck_cast(&identities))
+        .map_err(|e| format!("write identities: {e}"))?;
     let file_ids: Vec<u32> = faces.iter().map(|f| f.file_index).collect();
     writer
         .write_all(bytemuck_cast(&file_ids))
@@ -194,17 +401,12 @@ fn bytemuck_cast<T: Copy>(values: &[T]) -> &[u8] {
 
 /// Run the extraction.
 pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
-    let groups = collect_groups(
-        &options.dir,
-        options.folders,
-        options.per_folder,
-        options.depth,
-    );
-    if groups.is_empty() {
+    let identity_levels = read_identity_levels(options.identity_map.as_deref())?;
+    let planned = plan_images(options, &identity_levels);
+    if planned.is_empty() {
         return Err(format!(
-            "no group folder under {} has {} images",
-            options.dir.display(),
-            options.per_folder
+            "no image found under {}",
+            options.dir.display()
         ));
     }
     let model_dir = match &options.model_dir {
@@ -212,7 +414,7 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
         None => super::bench::resolve_model_dir(None)?,
     };
 
-    let total_images: usize = groups.iter().map(|(_, files)| files.len()).sum();
+    let total_images: usize = planned.len();
     let started = std::time::Instant::now();
     let next = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
@@ -228,7 +430,7 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
             let cancelled = Arc::clone(&cancelled);
             let results = Arc::clone(&results);
             let ep_used = Arc::clone(&ep_used);
-            let groups = &groups;
+            let planned = &planned;
             let model_dir = &model_dir;
             let options = &options;
             let profile = options.profile.as_deref();
@@ -243,20 +445,12 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
                         break;
                     }
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let mut file_index = 0usize;
-                    let mut group = 0u32;
-                    let mut path = PathBuf::new();
-                    for (group_id, files) in groups {
-                        if index < file_index + files.len() {
-                            group = *group_id;
-                            path = files[index - file_index].clone();
-                            break;
-                        }
-                        file_index += files.len();
-                    }
-                    if path.as_os_str().is_empty() {
+                    let Some(item) = planned.get(index) else {
                         break;
-                    }
+                    };
+                    let path = item.path.clone();
+                    let group = item.group;
+                    let identity = item.identity;
                     let path_str = path.to_string_lossy().to_string();
                     if let Ok((faces, _)) = engine.process_image(&path_str) {
                         if let Some(face) = faces
@@ -270,6 +464,7 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
                             if let Ok(mut v) = results.lock() {
                                 v.push(DumpFace {
                                     group,
+                                    identity,
                                     file_index: u32::try_from(index).unwrap_or(u32::MAX),
                                     embedding: face.embedding.clone(),
                                     quality: face.quality,
@@ -296,12 +491,18 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
     write_dataset(&options.out, &faces)?;
 
     let groups_covered = faces.iter().map(|f| f.group).collect::<std::collections::BTreeSet<_>>();
+    let identities_covered = faces
+        .iter()
+        .map(|f| f.identity)
+        .collect::<std::collections::BTreeSet<_>>();
     let eps = ep_used.lock().map(|v| v.clone()).unwrap_or_default();
     let report = json!({
         "dataset": {
             "root": options.dir.to_string_lossy(),
-            "groups": groups.len(),
+            "groups": groups_covered.len(),
             "groups_with_faces": groups_covered.len(),
+            "identities": identities_covered.len(),
+            "identities_with_faces": identities_covered.len(),
             "images_scanned": total_images,
             "faces": faces.len(),
             "output": options.out.to_string_lossy(),
@@ -343,6 +544,10 @@ fn parse_args(args: &[String]) -> Result<(DumpOptions, Option<PathBuf>), String>
         model_dir: None,
         depth: 1,
         profile: None,
+        full: false,
+        sample: 0,
+        seed: 0,
+        identity_map: None,
     };
     let mut out_meta: Option<PathBuf> = None;
     let mut dir_set = false;
@@ -397,6 +602,22 @@ fn parse_args(args: &[String]) -> Result<(DumpOptions, Option<PathBuf>), String>
                     .max(1);
             }
             "--models" => options.model_dir = Some(PathBuf::from(next("--models")?)),
+            "--full" => options.full = true,
+            "--identity-map" => options.identity_map = Some(PathBuf::from(next("--identity-map")?)),
+            "--sample" => {
+                let value = next("--sample")?;
+                options.sample = value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("--sample expects a number, got {value}"))?;
+            }
+            "--seed" => {
+                let value = next("--seed")?;
+                options.seed = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("--seed expects a number, got {value}"))?;
+            }
             "--profile" => {
                 let value = next("--profile")?;
                 if value != "fast" && value != "accurate" {
@@ -426,6 +647,9 @@ pub struct Dataset {
     /// Row-major: the embedding of face i is embeddings[i * dim..(i + 1) * dim].
     pub embeddings: Vec<f32>,
     pub groups: Vec<u32>,
+    /// Identity labels. A version 1 dataset has no separate identity axis, so
+    /// the shoot groups are repeated here.
+    pub identities: Vec<u32>,
     pub file_ids: Vec<u32>,
     pub quality: Vec<f32>,
     pub confidence: Vec<f32>,
@@ -452,13 +676,37 @@ fn read_u32s(bytes: &[u8], offset: usize, count: usize) -> Vec<u32> {
 /// Read a dataset written by `lap face-dump`.
 pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read dataset: {e}"))?;
-    if bytes.len() < 16 || &bytes[0..8] != MAGIC {
+    if bytes.len() < 16 {
         return Err(format!("{} is not a lap face dataset", path.display()));
     }
+    // Version 1 stored the shoot groups only; version 2 adds the identity
+    // axis. Both are readable so datasets built by an older build stay usable.
+    let version = if &bytes[0..8] == MAGIC_V2 {
+        2
+    } else if &bytes[0..8] == MAGIC {
+        1
+    } else {
+        return Err(format!("{} is not a lap face dataset", path.display()));
+    };
     let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     let dim = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-    let vectors = count.saturating_mul(dim);
-    let expected = 16 + vectors * 4 + count * 4 * 4;
+    let label_blocks = if version == 2 { 5 } else { 4 };
+    // Checked arithmetic: a corrupt header must not overflow into a panic.
+    let vectors = count
+        .checked_mul(dim)
+        .ok_or_else(|| "dataset dimensions overflow the addressable size".to_string())?;
+    let label_bytes = count
+        .checked_mul(4)
+        .and_then(|block| block.checked_mul(label_blocks))
+        .ok_or_else(|| "dataset label size overflows".to_string())?;
+    let expected = 16usize
+        .checked_add(
+            vectors
+                .checked_mul(4)
+                .ok_or_else(|| "dataset dimensions overflow the addressable size".to_string())?,
+        )
+        .and_then(|value| value.checked_add(label_bytes))
+        .ok_or_else(|| "dataset size overflows".to_string())?;
     if bytes.len() < expected {
         return Err(format!(
             "dataset is truncated: {} bytes, expected {expected}",
@@ -470,6 +718,13 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     offset += vectors * 4;
     let groups = read_u32s(&bytes, offset, count);
     offset += count * 4;
+    let identities = if version == 2 {
+        let identities = read_u32s(&bytes, offset, count);
+        offset += count * 4;
+        identities
+    } else {
+        groups.clone()
+    };
     let file_ids = read_u32s(&bytes, offset, count);
     offset += count * 4;
     let quality = read_f32s(&bytes, offset, count);
@@ -480,6 +735,7 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
         dim,
         embeddings,
         groups,
+        identities,
         file_ids,
         quality,
         confidence,
@@ -500,6 +756,7 @@ mod tests {
         let faces = vec![
             DumpFace {
                 group: 0,
+                identity: 0,
                 file_index: 7,
                 embedding: vec![0.5, -0.25],
                 quality: 0.9,
@@ -507,6 +764,7 @@ mod tests {
             },
             DumpFace {
                 group: 1,
+                identity: 1,
                 file_index: 9,
                 embedding: vec![1.0, 2.0],
                 quality: 0.4,
@@ -519,10 +777,196 @@ mod tests {
         assert_eq!(dataset.dim, 2);
         assert_eq!(dataset.embeddings, vec![0.5, -0.25, 1.0, 2.0]);
         assert_eq!(dataset.groups, vec![0, 1]);
+        assert_eq!(dataset.identities, vec![0, 1]);
         assert_eq!(dataset.file_ids, vec![7, 9]);
         assert_eq!(dataset.quality, vec![0.9, 0.4]);
         assert_eq!(dataset.confidence, vec![0.8, 0.7]);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The full-library planner must label every image on both axes: the
+    /// shoot group from the requested depth and the identity from the level
+    /// the identity map assigns to the image's top-level folder.
+    #[test]
+    fn full_mode_labels_every_image_with_both_axes() {
+        use super::{ancestor_key, plan_images, read_identity_levels, DumpOptions};
+        let root = std::env::temp_dir().join(format!("lap-dump-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for relative in ["site/performer/a.jpg", "site/performer/b.jpg", "solo/c.jpg"] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(&path, b"x").expect("write");
+        }
+        let map = root.join("identity.txt");
+        std::fs::write(&map, b"site 2\nsolo 1\n").expect("write map");
+        let levels = read_identity_levels(Some(&map)).expect("map");
+        let options = DumpOptions {
+            dir: root.clone(),
+            out: root.join("out.bin"),
+            folders: 0,
+            per_folder: 0,
+            depth: 2,
+            ep: None,
+            workers: 1,
+            model_dir: None,
+            profile: None,
+            full: true,
+            sample: 0,
+            seed: 0,
+            identity_map: Some(map),
+        };
+        let planned = plan_images(&options, &levels);
+        assert_eq!(planned.len(), 3, "every image is planned");
+        // "site" is a container of performers, so the identity is the
+        // performer directory; "solo" is a performer itself.
+        let identity_of = |name: &str| {
+            planned
+                .iter()
+                .find(|item| item.path.ends_with(name))
+                .map(|item| item.identity)
+                .expect("planned image")
+        };
+        assert_eq!(identity_of("a.jpg"), identity_of("b.jpg"));
+        assert_ne!(identity_of("a.jpg"), identity_of("c.jpg"));
+        // The shoot group follows the requested depth instead.
+        assert_eq!(
+            ancestor_key(
+                &[
+                    "site".to_string(),
+                    "performer".to_string(),
+                    "a.jpg".to_string()
+                ],
+                2
+            ),
+            "site/performer"
+        );
+        // A file that lives shallower than the level belongs to its own
+        // parent directory.
+        assert_eq!(
+            ancestor_key(&["solo".to_string(), "c.jpg".to_string()], 2),
+            "solo"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A random sample is reproducible: the same seed picks the same images.
+    #[test]
+    fn a_random_sample_is_reproducible() {
+        use super::{plan_images, DumpOptions};
+        let root = std::env::temp_dir().join(format!("lap-dump-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for index in 0..20 {
+            let path = root.join(format!("solo/{index}.jpg"));
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(&path, b"x").expect("write");
+        }
+        let options = |sample: usize, seed: u64| DumpOptions {
+            dir: root.clone(),
+            out: root.join("out.bin"),
+            folders: 0,
+            per_folder: 0,
+            depth: 1,
+            ep: None,
+            workers: 1,
+            model_dir: None,
+            profile: None,
+            full: false,
+            sample,
+            seed,
+            identity_map: None,
+        };
+        let names = |planned: Vec<super::PlannedImage>| {
+            planned
+                .iter()
+                .map(|item| {
+                    item.path
+                        .file_name()
+                        .expect("name")
+                        .to_string_lossy()
+                        .to_string()
+                })
+                .collect::<Vec<String>>()
+        };
+        let empty = std::collections::HashMap::new();
+        let first = names(plan_images(&options(5, 7), &empty));
+        assert_eq!(first.len(), 5, "the sample has the requested size");
+        // The same seed picks the same images.
+        assert_eq!(first, names(plan_images(&options(5, 7), &empty)));
+        // Another seed picks another sample.
+        assert_ne!(first, names(plan_images(&options(5, 8), &empty)));
+        // A sample larger than the library keeps every image.
+        assert_eq!(
+            names(plan_images(&options(50, 3), &empty)).len(),
+            20
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The identity map must accept folder names with spaces and match them
+    /// case-insensitively.
+    #[test]
+    fn the_identity_map_parses_spaces_and_ignores_case() {
+        use super::read_identity_levels;
+        let dir = std::env::temp_dir().join(format!("lap-dump-map-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let map = dir.join("identity.txt");
+        std::fs::write(&map, b"# comment\nSite Folder 2\nother 1\n").expect("write map");
+        let levels = read_identity_levels(Some(&map)).expect("map");
+        assert_eq!(levels.get("site folder"), Some(&2));
+        assert_eq!(levels.get("other"), Some(&1));
+        // A line without a level is an error, not a silent default.
+        std::fs::write(&map, b"folder\n").expect("write map");
+        assert!(read_identity_levels(Some(&map)).is_err());
+        // Level 0 would mean the library root.
+        std::fs::write(&map, b"folder 0\n").expect("write map");
+        assert!(read_identity_levels(Some(&map)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The identity map must not silently accept a repeated folder and must
+    /// read an inline comment.
+    #[test]
+    fn the_identity_map_rejects_duplicates_and_reads_inline_comments() {
+        use super::read_identity_levels;
+        let dir = std::env::temp_dir().join(format!("lap-dump-map2-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let map = dir.join("identity.txt");
+        // An inline comment after the level is not part of it.
+        std::fs::write(&map, b"Site 2 # a site container\nOther 1\n").expect("write map");
+        let levels = read_identity_levels(Some(&map)).expect("map");
+        assert_eq!(levels.get("site"), Some(&2));
+        assert_eq!(levels.get("other"), Some(&1));
+        // Any whitespace separates the comment, not only a space.
+        std::fs::write(&map, b"Site 2\t# a site container\nOther 1\n").expect("write map");
+        let levels = read_identity_levels(Some(&map)).expect("map");
+        assert_eq!(levels.get("site"), Some(&2));
+        assert_eq!(levels.get("other"), Some(&1));
+        // A folder name may contain a '#'.
+        std::fs::write(&map, b"C# 2\n").expect("write map");
+        let levels = read_identity_levels(Some(&map)).expect("map");
+        assert_eq!(levels.get("c#"), Some(&2));
+        // A repeated folder is an error, not a silent overwrite.
+        std::fs::write(&map, b"Site 2\nsite 3\n").expect("write map");
+        assert!(read_identity_levels(Some(&map)).is_err());
+        // The same folder twice is a mistake too: the map is edited by hand.
+        std::fs::write(&map, b"Site 2\nSite 2\n").expect("write map");
+        assert!(read_identity_levels(Some(&map)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A corrupt header must not overflow into a panic.
+    #[test]
+    fn a_dataset_with_an_impossible_header_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("lap-dump-overflow-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("broken.bin");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"LAPEMBD2");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, &bytes).expect("write");
+        assert!(read_dataset(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file that is not a dataset must be rejected instead of misread.
