@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createI18n } from 'vue-i18n';
 
@@ -122,6 +123,36 @@ describe('Person sidebar cluster invalidation', () => {
     // Without the undo state following the revision the menu item would stay
     // disabled and the merge would have no undo entry point at all.
     expect(undoMenuItem(wrapper).disabled).toBe(false);
+  });
+
+  it('stays on the cluster grid after a merge', async () => {
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(usePersonBrowse().level.value).toBe('grid');
+
+    // The source was the selected person, so the sidebar would follow the
+    // survivor - but on the cluster grid there is no photo layer to switch.
+    wrapper.vm.selectedPerson = PERSON;
+    wrapper.vm.mergeSource = PERSON;
+    wrapper.vm.mergeTarget = TARGET;
+    await wrapper.vm.confirmMergePersons();
+
+    expect(mergePersons).toHaveBeenCalledWith(1, 2);
+    expect(usePersonBrowse().level.value).toBe('grid');
+  });
+
+  it('renames a person without leaving the cluster grid', async () => {
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(usePersonBrowse().level.value).toBe('grid');
+
+    wrapper.vm.startRenamePerson(PERSON);
+    await nextTick();
+
+    expect(wrapper.vm.isRenamingPerson).toBe(true);
+    expect(wrapper.vm.selectedPerson.id).toBe(PERSON.id);
+    // The rename must not open the person's photo layer.
+    expect(usePersonBrowse().level.value).toBe('grid');
   });
 
   it('shows an error toast when the sidebar merge fails', async () => {

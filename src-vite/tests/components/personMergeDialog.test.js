@@ -80,6 +80,39 @@ describe('PersonMergeDialog', () => {
     expect(wrapper.emitted('confirm')).toBeFalsy();
   });
 
+  it('keeps the typed name when the cluster list is reloaded', async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="merge-name-input"]').setValue('Alice');
+
+    // The grid replaces the cluster array on every reload, so the dialog gets
+    // a new array with the same clusters.
+    await wrapper.setProps({ clusters: CLUSTERS.map((cluster) => ({ ...cluster })) });
+
+    expect(wrapper.find('[data-testid="merge-name-input"]').element.value).toBe('Alice');
+  });
+
+  it('keeps the chosen survivor when the cluster list is reloaded', async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="merge-target-1"]').setValue(true);
+    expect(wrapper.find('[data-testid="merge-target-1"]').element.checked).toBe(true);
+
+    await wrapper.setProps({ clusters: CLUSTERS.map((cluster) => ({ ...cluster })) });
+
+    // The survivor must not silently switch back to the largest cluster.
+    expect(wrapper.find('[data-testid="merge-target-1"]').element.checked).toBe(true);
+  });
+
+  it('resets the form when the set of clusters really changes', async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="merge-name-input"]').setValue('Alice');
+
+    await wrapper.setProps({
+      clusters: [...CLUSTERS, { id: 3, name: 'Person 3', count: 1, thumbnail: null }],
+    });
+
+    expect(wrapper.find('[data-testid="merge-name-input"]').element.value).toBe('');
+  });
+
   it('shows the face thumbnail of every cluster', () => {
     const wrapper = mountDialog(CLUSTERS_WITH_THUMBNAILS);
     const thumbnail = wrapper.find('[data-testid="merge-thumb-1"]');

@@ -121,8 +121,11 @@ const currentName = computed(() => {
   return target?.name || '';
 });
 
+// The cluster array is replaced on every reload of the grid, so the reset
+// is keyed on the cluster ids. A new array with the same clusters must not
+// throw away what the user typed or the survivor they picked.
 watch(
-  () => props.clusters,
+  () => props.clusters.map((cluster) => cluster.id).join(','),
   () => {
     targetId.value = suggestedTargetId.value;
     name.value = '';

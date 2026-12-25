@@ -69,6 +69,24 @@ describe('usePersonBrowse', () => {
     expect(search.value).toBe('');
   });
 
+  it('falls back to the grid when the selected person is gone', async () => {
+    const { level, openPerson } = usePersonBrowse();
+    config.main.sidebarIndex = SIDEBAR.PERSON;
+    // Let the section watcher settle, so only the missing person can change
+    // the level from here on.
+    await nextTick();
+    openPerson(42, 'Alice');
+    await nextTick();
+    expect(level.value).toBe('photos');
+
+    // The person was deleted, filtered out of the list or dropped by a face
+    // reset, so there is no photo layer to show.
+    libConfig.person.id = null;
+    await nextTick();
+
+    expect(level.value).toBe('grid');
+  });
+
   it('bumps the cluster revision so the sidebar can reload', () => {
     const { revision, invalidateClusters } = usePersonBrowse();
     const before = revision.value;

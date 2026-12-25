@@ -469,7 +469,7 @@ const hasMorePersons = ref(false);
 const allPersonCount = ref(0);
 // The search term is shared with the cluster grid, so both panels filter
 // on the same query.
-const { search: personSearch, openPerson, revision, invalidateClusters } = usePersonBrowse();
+const { search: personSearch, openPerson, revision, invalidateClusters, level: personBrowseLevel } = usePersonBrowse();
 // Disable search only for a truly empty library; never lock it on a zero-match
 // search (allPersonCount now reflects the query), so the user can always clear it.
 const personSearchDisabled = computed(
@@ -624,9 +624,10 @@ async function confirmMergePersons() {
     // and the grid reload through the revision.
     invalidateClusters();
     await refreshCanUndoMerge();
-    if (selectedWasSource) {
+    if (selectedWasSource && personBrowseLevel.value === 'photos') {
       // The source was merged into the target, so the scope follows the
-      // target - openPerson reloads the target's photos.
+      // target - openPerson reloads the target's photos. On the cluster grid
+      // there is no photo layer, so the user stays where they are.
       selectPerson(target);
     }
   } catch (error) {
@@ -808,7 +809,9 @@ function selectPerson(person: any) {
 
 function startRenamePerson(person: any) {
   if (!person || isRenamingPerson.value) return;
-  selectPerson(person);
+  // A rename is a sidebar action: it must not open the person's photo
+  // layer, because the user may be on the cluster grid.
+  selectedPerson.value = person;
   isRenamingPerson.value = true;
   originalPersonName.value = person.name || '';
   nextTick(() => {

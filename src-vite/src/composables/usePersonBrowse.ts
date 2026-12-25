@@ -51,6 +51,18 @@ function registerWatchers() {
         search.value = '';
       },
     );
+
+    // The selected person can be gone (deleted, filtered out of the list or
+    // dropped by a face reset). The photo layer needs a person, so the browse
+    // falls back to the cluster grid instead of showing an empty view.
+    watch(
+      () => libConfig.person?.id ?? null,
+      (personId) => {
+        if (personId !== null) return;
+        if (level.value !== 'photos') return;
+        level.value = 'grid';
+      },
+    );
   });
 }
 
