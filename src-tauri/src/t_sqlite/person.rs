@@ -986,6 +986,7 @@ impl Face {
     }
 
     /// Same query restricted to one embedding-model tag.
+    #[allow(clippy::type_complexity)]
     pub fn get_all_for_clustering_tagged(
         model_tag: &str,
     ) -> Result<Vec<(i64, i64, Option<Vec<u8>>, String, String, String)>, String> {

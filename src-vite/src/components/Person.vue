@@ -35,7 +35,7 @@
           <span class="text-xs flex-1">
             {{ $t('face_index.incomplete', { count: incompleteCount.toLocaleString() }) }}
           </span>
-          <button class="btn btn-xs btn-primary" @click="clickIndexFaces">
+          <button class="btn btn-xs btn-primary" @click="() => clickIndexFaces()">
             {{ $t('face_index.resume') }}
           </button>
         </div>
@@ -199,7 +199,7 @@
     <!-- No Persons Found Message -->
     <div v-else-if="!isIndexing && incompleteCount > 0" class="sidebar-empty">
       <span class="text-sm text-center">{{ $t('face_index.incomplete', { count: incompleteCount.toLocaleString() }) }}</span>
-      <button class="btn btn-primary btn-sm mt-4 rounded-box" @click="clickIndexFaces">
+      <button class="btn btn-primary btn-sm mt-4 rounded-box" @click="() => clickIndexFaces()">
         <IconUpdate class="w-4 h-4" />
         {{ $t('face_index.resume') }}
       </button>

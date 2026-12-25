@@ -1,11 +1,11 @@
-> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.10**。改动可能不稳定，仅供试验测试。
+> ⚠️ **性能试验版 / Performance experiment**：本仓库是 julyx10/lap 的 Windows 性能试验分支，版本按 `0.0.x` 迭代，当前为 **LAP Performance Experiment v0.0.11**。改动可能不稳定，仅供试验测试。
 
 ## 🪟 只提供 Windows 版本
 
 本分支只做 Windows x64，且只出两种形态，其它平台不构建、不适配（需要 macOS / Linux 请用上游 [julyx10/lap](https://github.com/julyx10/lap)）：
 
-- **安装包**：`LAP Performance Experiment_0.0.10_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；默认按“所有用户”（per-machine）安装，需要管理员权限（会触发 UAC），无管理员权限请使用绿色包；
-- **免安装绿色包**：`LAP-Performance-Experiment-0.0.10-win-x64-portable.zip` — 解压即用，无需管理员权限；库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
+- **安装包**：`LAP Performance Experiment_0.0.11_x64_en-US.msi` — 含 AI 模型与 FFmpeg，自带 VC++ 运行时前置检查；默认按“所有用户”（per-machine）安装，需要管理员权限（会触发 UAC），无管理员权限请使用绿色包；
+- **免安装绿色包**：`LAP-Performance-Experiment-0.0.11-win-x64-portable.zip` — 解压即用，无需管理员权限；库数据仍保存在 `%LOCALAPPDATA%\com.julyx10.lap`，与安装版共用同一图库。
 
 要求：Windows 10/11 x64 + WebView2 运行时（Win11 自带；老 Win10 装一次 Evergreen 运行时）。
 
@@ -16,7 +16,7 @@
 >
 > 默认选实验版，因此不会再莫名其妙提示"上游有新版本"；需要回到官方版时切到上游通道即可。
 
-## 🧭 版本迭代说明（v0.0.1–v0.0.10）
+## 🧭 版本迭代说明（v0.0.1–v0.0.11）
 
 | 版本 | 定位 | 功能实现 | 性能优化（实测） |
 | --- | --- | --- | --- |
@@ -30,8 +30,9 @@
 | **v0.0.8** | 缩略图补齐与人脸索引提速 | 缩略图后台队列满时不再丢弃任务：溢出任务持久化到新增 `thumb_backfill_queue`（迁移 v34，按图库+文件去重），空闲 worker 分批回填；人脸索引遇到缺失缩略图时不再只由 2 个 GPU worker 回退解码原图，改为高优先级批量入队缩略图队列并行预生成（优先复用已有缩略图尺寸），生成后直接使用缩略图字节，失败或超时才回退原图 | 修复缩略图分片缺失导致人脸索引跌到个位数张/秒的问题；本次为代码级修复与单测验证，尚未在真实大库重新计时 |
 | **v0.0.9** | 备份恢复与导入安全加固 | 备份目标校验禁止覆盖图库数据库或配置文件；备份条目使用唯一名称并在元数据记录映射，修复清理后重名图库在恢复时互相覆盖；恢复改为流式写临时文件并增加单库 4 GiB / 总计 16 GiB 解压上限；修复图库状态保存失败仍被缓存的问题；URL 图片导入限制响应体 64 MiB 并流式校验 | 修复安全审查发现的 5 项问题（备份覆盖、恢复条目冲突与无上限解压、状态保存缓存错误、URL 导入无上限缓冲）；本次为代码级修复与单测验证 |
 | **v0.0.10** | 同步上游 v0.4.2 | 合并上游 v0.4.2（`18f6a53e`）：本地诊断日志 `t_log`、标签 AI 自动匹配、拍摄日期/GPS 与 IPTC 位置编辑、XMP 写回与读取、RAW 预览编辑、缩略图 shrink-to-fit 与 HLG tone-map、19 种语言及图库/备份/文件操作安全加固；同时保留本分支 CUDA 加速包、thumbstore、扫描断点续扫、缩略图回填队列、URL 64 MiB 上限与备份目标防覆盖等实现 | 本次为合并同步与全量单测/类型检查验证，未重新做性能基准测试 |
+| **v0.0.11** | 人物系统闭环 + 人脸高精度模型 | 人物系统闭环：未分组人脸入口（可浏览单脸并改归属）、人物拆分、合并撤销、重聚类保留用户命名；人物合并对话框与 `persons.name_source` 迁移 35；增量聚类（新脸只做增量匹配并入，不重跑全库）；P0-1 聚类评测 harness（BCubed/pairwise F1 + 单脸率/误合并率/拆簇率，`evaluate_face_dataset` 命令，固定种子可复现）；聚类核心抽为纯函数与评测共用 | 人脸高精度档：离线评测 4 模型（124 对齐脸/38 身份，flip-TTA CPU）后选定 ArcFace R50 + det_10g（balAcc 0.9049 / top-1 0.8145，253 ms/脸 vs MBF 0.8952 / 10 ms），People 菜单新增「高精度建索引」；迁移 37 `faces.embedding_model` 标记向量空间，聚类与增量分配只比较同模型向量 |
 
-> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.10 的逐条更新说明可在对应 Release 页面查看。
+> 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.11 的逐条更新说明可在对应 Release 页面查看。
 
 详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
 

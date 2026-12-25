@@ -1,6 +1,8 @@
 use crate::t_common;
 use crate::t_sqlite::{is_generated_person_name, Face, Person};
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use rand::{RngCore, SeedableRng};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -455,13 +457,6 @@ pub struct IncrementalFaceAssigner {
 }
 
 impl IncrementalFaceAssigner {
-    /// Build from the faces already assigned to people in the current
-    /// library. `None` when nothing is assigned yet (the first index run
-    /// must go through the full clustering).
-    pub fn load(threshold: f32) -> Result<Option<Self>, String> {
-        Self::load_tagged(threshold, t_common::EMBEDDING_TAG_FAST)
-    }
-
     /// Centroids over one embedding-model tag only. Vectors from different
     /// models live in different spaces and must never be averaged together.
     pub fn load_tagged(threshold: f32, model_tag: &str) -> Result<Option<Self>, String> {
@@ -576,6 +571,12 @@ pub struct ClusterEvalMetrics {
     pub true_clusters: usize,
     pub predicted_clusters: usize,
     pub cluster_count_ratio: f32,
+    /// Faces landing in a singleton predicted cluster / all faces (P0-1).
+    pub single_face_rate: f32,
+    /// Predicted clusters mixing >= 2 truth identities / predicted clusters.
+    pub mis_merged_cluster_rate: f32,
+    /// Truth identities spread over >= 2 predicted clusters / truth clusters.
+    pub split_identity_rate: f32,
 }
 
 /// BCubed + pairwise evaluation. The O(n^2) pairwise pass is fine for
@@ -660,6 +661,45 @@ pub fn evaluate_clusters(truth: &[usize], pred: &[usize]) -> Result<ClusterEvalM
         0.0
     };
 
+    // P0-1 error-shape rates: how often the prediction merges distinct
+    // identities, splits one identity across clusters, or strands a face
+    // alone. Pairwise F1 averages these away; they localize what to fix.
+    // Singleton predicted clusters are the "unassigned" bucket (MIN_SAMPLES
+    // keeps them out of the person list in production), so only clusters of
+    // size >= 2 can mis-merge or split an identity.
+    let mut cluster_identities: HashMap<usize, HashSet<usize>> = HashMap::new();
+    let mut identity_clusters: HashMap<usize, HashSet<usize>> = HashMap::new();
+    let mut cluster_sizes: HashMap<usize, usize> = HashMap::new();
+    for i in 0..n {
+        cluster_identities
+            .entry(pred[i])
+            .or_default()
+            .insert(truth[i]);
+        *cluster_sizes.entry(pred[i]).or_insert(0) += 1;
+    }
+    for i in 0..n {
+        if cluster_sizes[&pred[i]] >= 2 {
+            identity_clusters
+                .entry(truth[i])
+                .or_default()
+                .insert(pred[i]);
+        }
+    }
+    let mis_merged_clusters = cluster_identities.values().filter(|s| s.len() > 1).count();
+    let mis_merged_cluster_rate = if predicted_clusters > 0 {
+        mis_merged_clusters as f32 / predicted_clusters as f32
+    } else {
+        0.0
+    };
+    let split_identities = identity_clusters.values().filter(|s| s.len() > 1).count();
+    let split_identity_rate = if true_clusters > 0 {
+        split_identities as f32 / true_clusters as f32
+    } else {
+        0.0
+    };
+    let single_faces: usize = cluster_sizes.values().filter(|size| **size == 1).sum();
+    let single_face_rate = single_faces as f32 / n as f32;
+
     Ok(ClusterEvalMetrics {
         pairs: n,
         bcubed_precision,
@@ -671,7 +711,316 @@ pub fn evaluate_clusters(truth: &[usize], pred: &[usize]) -> Result<ClusterEvalM
         true_clusters,
         predicted_clusters,
         cluster_count_ratio,
+        single_face_rate,
+        mis_merged_cluster_rate,
+        split_identity_rate,
     })
+}
+
+/// Per-face inputs for the offline evaluation harness (P0-1). `truth` is an
+/// arbitrary identity label; `file_id` lets the same-photo constraint apply.
+pub struct EvalFace {
+    pub embedding: Vec<f32>,
+    pub quality: f32,
+    pub file_id: i64,
+    pub truth: usize,
+}
+
+/// Offline clustering evaluation (P0-1 regression gate): run the real
+/// clustering pipeline over a labeled embedding dataset and score the result
+/// with BCubed/pairwise/error-shape metrics. Uses a fixed-seed RNG so gate
+/// numbers are reproducible. Folder priors and user-name constraints are off
+/// (no folders/named people in an evaluation dataset).
+pub fn evaluate_embedding_dataset(
+    faces: &[EvalFace],
+    threshold: f32,
+) -> Result<ClusterEvalMetrics, String> {
+    if faces.is_empty() {
+        return Err("evaluation dataset is empty".to_string());
+    }
+    let n = faces.len();
+    let inputs = ClusterCoreInputs {
+        embeddings: faces.iter().map(|f| Some(f.embedding.clone())).collect(),
+        qualities: faces.iter().map(|f| f.quality).collect(),
+        file_ids: faces.iter().map(|f| f.file_id).collect(),
+        custom_person_ids: vec![None; n],
+        folder_keys: vec![None; n],
+        folder_parents: Vec::new(),
+        folder_depths: Vec::new(),
+    };
+    let mut rng = StdRng::seed_from_u64(0x1A9F_E8A1);
+    let clusters = cluster_embeddings_core(
+        inputs,
+        threshold,
+        &mut rng,
+        |_progress| {},
+        || false,
+    )?;
+
+    // Faces left unassigned (below quality floor, singleton clusters) count
+    // as their own predicted cluster — that is what production shows too.
+    let mut pred = vec![usize::MAX; n];
+    for (cluster_index, cluster) in clusters.iter().enumerate() {
+        for &face_index in cluster {
+            pred[face_index] = cluster_index;
+        }
+    }
+    let mut next_label = clusters.len();
+    for label in pred.iter_mut() {
+        if *label == usize::MAX {
+            *label = next_label;
+            next_label += 1;
+        }
+    }
+    let truth: Vec<usize> = faces.iter().map(|f| f.truth).collect();
+    evaluate_clusters(&truth, &pred)
+}
+
+/// Inputs to the pure face-clustering pipeline, index-aligned per face. The
+/// pipeline is database-free so the offline evaluation harness (P0-1) and the
+/// production path share one implementation.
+pub struct ClusterCoreInputs {
+    pub embeddings: Vec<Option<Vec<f32>>>,
+    pub qualities: Vec<f32>,
+    pub file_ids: Vec<i64>,
+    pub custom_person_ids: Vec<Option<i64>>,
+    pub folder_keys: Vec<Option<usize>>,
+    pub folder_parents: Vec<Option<usize>>,
+    pub folder_depths: Vec<u32>,
+}
+
+/// Pure clustering pipeline: quality-filtered HNSW k-NN graph -> Chinese
+/// Whispers -> quality-weighted centroid merge -> MIN_SAMPLES filter.
+/// Returns clusters as face-index lists; the caller owns naming and
+/// persistence. A cancelled run returns an empty list (the caller then
+/// keeps the old database state instead of writing).
+pub fn cluster_embeddings_core<F, C>(
+    inputs: ClusterCoreInputs,
+    threshold: f32,
+    rng: &mut dyn RngCore,
+    mut progress_fn: F,
+    is_cancelled_fn: C,
+) -> Result<Vec<Vec<usize>>, String>
+where
+    F: FnMut(ClusterProgress),
+    C: Fn() -> bool,
+{
+    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
+    const MERGE_EPSILON_RATIO: f32 = 0.8;
+
+    let ClusterCoreInputs {
+        embeddings: parsed_embeddings,
+        qualities,
+        file_ids,
+        custom_person_ids,
+        folder_keys: face_folder_keys,
+        folder_parents,
+        folder_depths,
+    } = inputs;
+    let n = parsed_embeddings.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+
+    let eligible: Vec<bool> = (0..n)
+        .map(|index| {
+            parsed_embeddings[index].is_some()
+                && qualities[index] >= t_common::MIN_CLUSTER_QUALITY
+        })
+        .collect();
+
+    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
+    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
+    // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
+    // same cosine metric rebuilds the graph in O(N log N), so libraries with
+    // hundreds of thousands of faces cluster in minutes instead of never.
+    {
+        use hnsw_rs::prelude::{DistCosine, Hnsw};
+        const SEARCH_EF: usize = 256;
+        let hnsw = Hnsw::<f32, DistCosine>::new(
+            K_NEIGHBORS.max(16),
+            n.max(1),
+            16,
+            200,
+            DistCosine {},
+        );
+        let indexed: Vec<(&Vec<f32>, usize)> = parsed_embeddings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, embedding)| {
+                if eligible[index] {
+                    embedding.as_ref().map(|value| (value, index))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        hnsw.parallel_insert(&indexed);
+
+        for (i, embedding) in parsed_embeddings.iter().enumerate() {
+            if i % 256 == 0 && is_cancelled_fn() {
+                return Ok(Vec::new());
+            }
+            if !eligible[i] {
+                continue;
+            }
+            let Some(emb_i) = embedding else { continue };
+            for neighbour in hnsw.search(emb_i, K_NEIGHBORS * 2, SEARCH_EF) {
+                let j = neighbour.d_id;
+                if j == i || j >= n || !eligible[j] {
+                    continue;
+                }
+                // Faces in the same file cannot be edges (prevents merging
+                // distinct people in the same photo).
+                if file_ids[i] == file_ids[j] {
+                    continue;
+                }
+                // User-named people are hard must-not-link constraints.
+                if let (Some(left_person), Some(right_person)) =
+                    (custom_person_ids[i], custom_person_ids[j])
+                {
+                    if left_person != right_person {
+                        continue;
+                    }
+                }
+                let dist = neighbour.distance;
+                if dist < threshold {
+                    let similarity = (1.0 - dist).max(0.0);
+                    let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
+                    let mut weight = similarity
+                        * similarity
+                        * quality_factor(qualities[i])
+                        * quality_factor(qualities[j]);
+                    // Folder-tree affinity only reinforces edges that already
+                    // pass the model threshold; it can never create a match.
+                    weight *= folder_prior_boost(
+                        face_folder_keys[i],
+                        face_folder_keys[j],
+                        &folder_parents,
+                        &folder_depths,
+                    );
+                    insert_top_k(&mut candidate_lists[i], (j, weight), K_NEIGHBORS);
+                    insert_top_k(&mut candidate_lists[j], (i, weight), K_NEIGHBORS);
+                }
+            }
+        }
+    }
+    progress_fn(ClusterProgress {
+        phase: "graph".to_string(),
+        current: 100,
+        total: 100,
+    });
+
+    // 5. Build final graph from pruned candidate lists (edges already Top-K)
+    let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
+    for (i, candidates) in candidate_lists.iter().enumerate() {
+        for &(to, weight) in candidates {
+            graph[i].push(Edge { to, weight });
+        }
+    }
+    drop(candidate_lists);
+
+    // 6. Stage 1: Chinese Whispers
+    let mut labels: Vec<usize> = (0..n).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    let max_iterations = 20;
+
+    for iter in 0..max_iterations {
+        if is_cancelled_fn() {
+            return Ok(Vec::new());
+        }
+
+        let mut changed = false;
+        progress_fn(ClusterProgress {
+            phase: "iterate".to_string(),
+            current: iter + 1,
+            total: max_iterations,
+        });
+
+        order.shuffle(rng);
+
+        for &node in &order {
+            if graph[node].is_empty() {
+                continue;
+            }
+
+            let mut label_weights: HashMap<usize, f32> = HashMap::new();
+            for edge in &graph[node] {
+                let neighbor_label = labels[edge.to];
+                *label_weights.entry(neighbor_label).or_insert(0.0) += edge.weight;
+            }
+
+            let best_label = label_weights
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(labels[node], |(label, _)| label);
+
+            if labels[node] != best_label {
+                labels[node] = best_label;
+                changed = true;
+            }
+        }
+
+        if !changed {
+            progress_fn(ClusterProgress {
+                phase: "converged".to_string(),
+                current: iter + 1,
+                total: max_iterations,
+            });
+            break;
+        }
+    }
+
+    // 7. Collect Stage-1 clusters (eligible faces only) and run Stage 2 merge.
+    let mut cluster_map: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, &label) in labels.iter().enumerate() {
+        if eligible[i] {
+            cluster_map.entry(label).or_default().push(i);
+        }
+    }
+    drop(graph);
+    drop(labels);
+    drop(order);
+
+    let initial_clusters: Vec<Vec<usize>> = cluster_map.into_values().collect();
+    let cluster_count = initial_clusters.len();
+    progress_fn(ClusterProgress {
+        phase: "merge".to_string(),
+        current: 0,
+        total: cluster_count,
+    });
+    if is_cancelled_fn() {
+        return Ok(Vec::new());
+    }
+    let merge_epsilon = (threshold * MERGE_EPSILON_RATIO).clamp(0.30, 0.55);
+    let merged_clusters = merge_over_split_clusters(
+        initial_clusters,
+        &parsed_embeddings,
+        &qualities,
+        &file_ids,
+        &custom_person_ids,
+        merge_epsilon,
+    );
+    progress_fn(ClusterProgress {
+        phase: "merge".to_string(),
+        current: cluster_count,
+        total: cluster_count,
+    });
+    drop(parsed_embeddings);
+
+    if is_cancelled_fn() {
+        return Ok(Vec::new());
+    }
+
+    // 8. Filter tiny clusters — singleton faces stay unassigned instead of
+    // becoming dozens of one-face "people".
+    const MIN_SAMPLES: usize = t_common::MIN_SAMPLES;
+    let valid_clusters: Vec<Vec<usize>> = merged_clusters
+        .into_iter()
+        .filter(|cluster| cluster.len() >= MIN_SAMPLES)
+        .collect();
+    Ok(valid_clusters)
 }
 
 pub fn cluster_faces<F, C>(
@@ -683,9 +1032,6 @@ where
     F: FnMut(ClusterProgress),
     C: Fn() -> bool,
 {
-    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
-    const MERGE_EPSILON_RATIO: f32 = 0.8;
-
     if is_cancelled_fn() {
         return Ok(0);
     }
@@ -762,205 +1108,29 @@ where
         .iter()
         .map(|(face_id, ..)| face_to_custom_person.get(face_id).copied())
         .collect();
-    let eligible: Vec<bool> = (0..n)
-        .map(|index| {
-            parsed_embeddings[index].is_some()
-                && qualities[index] >= t_common::MIN_CLUSTER_QUALITY
-        })
-        .collect();
 
-    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
-    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-    // Approximate K-NN via HNSW instead of the previous O(N^2) all-pairs loop.
-    // 200k faces would be ~4e10 comparisons per iteration; a k-NN index with the
-    // same cosine metric rebuilds the graph in O(N log N), so libraries with
-    // hundreds of thousands of faces cluster in minutes instead of never.
-    {
-        use hnsw_rs::prelude::{DistCosine, Hnsw};
-        const SEARCH_EF: usize = 256;
-        let hnsw = Hnsw::<f32, DistCosine>::new(
-            K_NEIGHBORS.max(16),
-            n.max(1),
-            16,
-            200,
-            DistCosine {},
-        );
-        let indexed: Vec<(&Vec<f32>, usize)> = parsed_embeddings
-            .iter()
-            .enumerate()
-            .filter_map(|(index, embedding)| {
-                if eligible[index] {
-                    embedding.as_ref().map(|value| (value, index))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        hnsw.parallel_insert(&indexed);
-
-        for (i, embedding) in parsed_embeddings.iter().enumerate() {
-            if i % 256 == 0 && is_cancelled_fn() {
-                return Ok(0);
-            }
-            if !eligible[i] {
-                continue;
-            }
-            let Some(emb_i) = embedding else { continue };
-            for neighbour in hnsw.search(emb_i, K_NEIGHBORS * 2, SEARCH_EF) {
-                let j = neighbour.d_id;
-                if j == i || j >= n || !eligible[j] {
-                    continue;
-                }
-                // Faces in the same file cannot be edges (prevents merging
-                // distinct people in the same photo).
-                if file_ids[i] == file_ids[j] {
-                    continue;
-                }
-                // User-named people are hard must-not-link constraints.
-                if let (Some(left_person), Some(right_person)) =
-                    (custom_person_ids[i], custom_person_ids[j])
-                {
-                    if left_person != right_person {
-                        continue;
-                    }
-                }
-                let dist = neighbour.distance;
-                if dist < threshold {
-                    let similarity = (1.0 - dist).max(0.0);
-                    let quality_factor = |quality: f32| 0.2 + 0.8 * quality.clamp(0.0, 1.0);
-                    let mut weight = similarity
-                        * similarity
-                        * quality_factor(qualities[i])
-                        * quality_factor(qualities[j]);
-                    // Folder-tree affinity only reinforces edges that already
-                    // pass the model threshold; it can never create a match.
-                    weight *= folder_prior_boost(
-                        face_folder_keys[i],
-                        face_folder_keys[j],
-                        &folder_parents,
-                        &folder_depths,
-                    );
-                    insert_top_k(&mut candidate_lists[i], (j, weight), K_NEIGHBORS);
-                    insert_top_k(&mut candidate_lists[j], (i, weight), K_NEIGHBORS);
-                }
-            }
-        }
-    }
-    progress_fn(ClusterProgress {
-        phase: "graph".to_string(),
-        current: 100,
-        total: 100,
-    });
-
-    // 5. Build final graph from pruned candidate lists (edges already Top-K)
-    let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
-    for (i, candidates) in candidate_lists.iter().enumerate() {
-        for &(to, weight) in candidates {
-            graph[i].push(Edge { to, weight });
-        }
-    }
-    drop(candidate_lists);
-
-    // 6. Stage 1: Chinese Whispers
-    let mut labels: Vec<usize> = (0..n).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut rng = rand::thread_rng();
-    let max_iterations = 20;
-
-    for iter in 0..max_iterations {
-        if is_cancelled_fn() {
-            return Ok(0);
-        }
-
-        let mut changed = false;
-        progress_fn(ClusterProgress {
-            phase: "iterate".to_string(),
-            current: iter + 1,
-            total: max_iterations,
-        });
-
-        order.shuffle(&mut rng);
-
-        for &node in &order {
-            if graph[node].is_empty() {
-                continue;
-            }
-
-            let mut label_weights: HashMap<usize, f32> = HashMap::new();
-            for edge in &graph[node] {
-                let neighbor_label = labels[edge.to];
-                *label_weights.entry(neighbor_label).or_insert(0.0) += edge.weight;
-            }
-
-            let best_label = label_weights
-                .into_iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map_or(labels[node], |(label, _)| label);
-
-            if labels[node] != best_label {
-                labels[node] = best_label;
-                changed = true;
-            }
-        }
-
-        if !changed {
-            progress_fn(ClusterProgress {
-                phase: "converged".to_string(),
-                current: iter + 1,
-                total: max_iterations,
-            });
-            break;
-        }
-    }
-
-    // 7. Collect Stage-1 clusters (eligible faces only) and run Stage 2 merge.
-    let mut cluster_map: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, &label) in labels.iter().enumerate() {
-        if eligible[i] {
-            cluster_map.entry(label).or_default().push(i);
-        }
-    }
-    drop(graph);
-    drop(labels);
-    drop(order);
-
-    let initial_clusters: Vec<Vec<usize>> = cluster_map.into_values().collect();
-    let cluster_count = initial_clusters.len();
-    progress_fn(ClusterProgress {
-        phase: "merge".to_string(),
-        current: 0,
-        total: cluster_count,
-    });
+    // Pure pipeline (graph + Chinese Whispers + centroid merge + MIN_SAMPLES
+    // filter), shared with the P0-1 offline evaluation harness. Naming and
+    // persistence continue below. A cancelled run yields an empty cluster
+    // list, which leaves the database untouched.
+    let valid_clusters = cluster_embeddings_core(
+        ClusterCoreInputs {
+            embeddings: parsed_embeddings,
+            qualities,
+            file_ids,
+            custom_person_ids: custom_person_ids.clone(),
+            folder_keys: face_folder_keys,
+            folder_parents,
+            folder_depths,
+        },
+        threshold,
+        &mut rand::thread_rng(),
+        &mut progress_fn,
+        &is_cancelled_fn,
+    )?;
     if is_cancelled_fn() {
         return Ok(0);
     }
-    let merge_epsilon = (threshold * MERGE_EPSILON_RATIO).clamp(0.30, 0.55);
-    let merged_clusters = merge_over_split_clusters(
-        initial_clusters,
-        &parsed_embeddings,
-        &qualities,
-        &file_ids,
-        &custom_person_ids,
-        merge_epsilon,
-    );
-    progress_fn(ClusterProgress {
-        phase: "merge".to_string(),
-        current: cluster_count,
-        total: cluster_count,
-    });
-    drop(parsed_embeddings);
-
-    if is_cancelled_fn() {
-        return Ok(0);
-    }
-
-    // 8. Filter tiny clusters — singleton faces stay unassigned instead of
-    // becoming dozens of one-face "people".
-    const MIN_SAMPLES: usize = t_common::MIN_SAMPLES;
-    let valid_clusters: Vec<Vec<usize>> = merged_clusters
-        .into_iter()
-        .filter(|cluster| cluster.len() >= MIN_SAMPLES)
-        .collect();
     let total_clusters = valid_clusters.len();
 
     // 9. Preserve user-given names: each old named person keeps their name on
@@ -1213,5 +1383,116 @@ mod eval_tests {
         assert!((metrics.pairwise_precision - 1.0).abs() < 1e-6);
         assert!(metrics.pairwise_recall < 0.01);
         assert!((metrics.cluster_count_ratio - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn error_shape_rates_are_zero_on_perfect_clustering() {
+        let truth = [0, 0, 1, 1, 2, 2];
+        let pred = [5, 5, 3, 3, 9, 9];
+        let metrics = evaluate_clusters(&truth, &pred).unwrap();
+        assert!(metrics.single_face_rate.abs() < 1e-6);
+        assert!(metrics.mis_merged_cluster_rate.abs() < 1e-6);
+        assert!(metrics.split_identity_rate.abs() < 1e-6);
+    }
+
+    #[test]
+    fn error_shape_rates_localize_merge_and_split() {
+        // Person 0 + person 1 merged into one cluster; person 2 split over
+        // two two-member clusters.
+        let truth = [0, 0, 1, 1, 2, 2, 2, 2];
+        let pred = [0, 0, 0, 0, 1, 1, 2, 2];
+        let metrics = evaluate_clusters(&truth, &pred).unwrap();
+        // 1 of 3 predicted clusters mixes identities (the {0,1} cluster).
+        assert!((metrics.mis_merged_cluster_rate - 1.0 / 3.0).abs() < 1e-6);
+        // 1 of 3 identities (person 2) is spread over clusters {1, 2}.
+        assert!((metrics.split_identity_rate - 1.0 / 3.0).abs() < 1e-6);
+        assert!(metrics.single_face_rate.abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod dataset_eval_tests {
+    use super::{evaluate_embedding_dataset, EvalFace};
+
+    fn face(embedding: [f32; 2], truth: usize, file_id: i64) -> EvalFace {
+        let norm = (embedding[0] * embedding[0] + embedding[1] * embedding[1]).sqrt();
+        EvalFace {
+            embedding: vec![embedding[0] / norm, embedding[1] / norm],
+            quality: 0.9,
+            file_id,
+            truth,
+        }
+    }
+
+    #[test]
+    fn dataset_eval_recovers_three_well_separated_identities() {
+        // Three tight identity groups around (1,0), (0,1), (-1,0), two faces
+        // each in distinct files.
+        let faces = vec![
+            face([1.0, 0.05], 0, 1),
+            face([1.0, -0.05], 0, 2),
+            face([0.05, 1.0], 1, 3),
+            face([-0.05, 1.0], 1, 4),
+            face([-1.0, 0.05], 2, 5),
+            face([-1.0, -0.05], 2, 6),
+        ];
+        let metrics = evaluate_embedding_dataset(&faces, 0.55).unwrap();
+        assert!(metrics.bcubed_f1 > 0.99, "f1 = {}", metrics.bcubed_f1);
+        assert!(metrics.pairwise_f1 > 0.99);
+        assert!((metrics.cluster_count_ratio - 1.0).abs() < 1e-6);
+        assert!(metrics.mis_merged_cluster_rate.abs() < 1e-6);
+        assert!(metrics.split_identity_rate.abs() < 1e-6);
+        assert!(metrics.single_face_rate.abs() < 1e-6);
+    }
+
+    #[test]
+    fn same_file_faces_never_merge() {
+        // Two distinct identities rendered inside the same photo file: the
+        // same-file constraint must keep them apart even at a generous
+        // threshold.
+        let mut faces = vec![
+            face([1.0, 0.1], 0, 100),
+            face([1.0, -0.1], 0, 101),
+            face([-1.0, 0.1], 1, 100),
+            face([-1.0, -0.1], 1, 102),
+        ];
+        // A same-file couple of near-identical crops of the same person is
+        // also fine: same file still blocks the edge.
+        faces.push(face([0.9, 0.0], 0, 100));
+        let metrics = evaluate_embedding_dataset(&faces, 0.90).unwrap();
+        assert!(
+            metrics.mis_merged_cluster_rate.abs() < 1e-6,
+            "rate = {}",
+            metrics.mis_merged_cluster_rate
+        );
+    }
+
+    #[test]
+    fn low_quality_faces_stay_unassigned_as_singletons() {
+        // Identity 0 has two eligible faces plus one below the quality floor;
+        // identity 1 has two eligible faces. Only the low-quality face may
+        // end up unassigned.
+        let mut low = face([1.0, 0.02], 0, 1);
+        low.quality = 0.05; // below MIN_CLUSTER_QUALITY
+        let faces = vec![
+            low,
+            face([1.0, 0.05], 0, 2),
+            face([1.0, -0.05], 0, 3),
+            face([0.05, 1.0], 1, 4),
+            face([-0.05, 1.0], 1, 5),
+        ];
+        let metrics = evaluate_embedding_dataset(&faces, 0.55).unwrap();
+        assert!((metrics.single_face_rate - 0.20).abs() < 1e-6, "rate = {}", metrics.single_face_rate);
+        assert!(metrics.mis_merged_cluster_rate.abs() < 1e-6);
+        // The truth identities are each intact in one predicted cluster; the
+        // singleton label of the low-quality face carries only its own
+        // identity, so no identity is split.
+        assert!(metrics.split_identity_rate.abs() < 1e-6, "sir = {}", metrics.split_identity_rate);
+    }
+
+    #[test]
+    fn empty_dataset_is_an_error() {
+        let faces: Vec<EvalFace> = Vec::new();
+        assert!(evaluate_embedding_dataset(&faces, 0.55).is_err());
     }
 }

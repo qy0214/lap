@@ -6620,6 +6620,40 @@ pub fn evaluate_clustering_metrics(
         .map_err(|e| format!("Clustering evaluation failed: {e}"))
 }
 
+/// Offline clustering evaluation (P0-1 regression gate): run the real
+/// clustering pipeline over a labeled embedding dataset (one face per entry,
+/// all index-aligned) and score BCubed/pairwise/error-shape metrics. Used by
+/// evaluation scripts before and after clustering/model changes.
+#[tauri::command]
+pub fn evaluate_face_dataset(
+    embeddings: Vec<Vec<f32>>,
+    qualities: Vec<f32>,
+    file_ids: Vec<i64>,
+    truth: Vec<usize>,
+    threshold: f32,
+) -> Result<crate::t_cluster::ClusterEvalMetrics, String> {
+    if embeddings.len() != qualities.len()
+        || embeddings.len() != file_ids.len()
+        || embeddings.len() != truth.len()
+    {
+        return Err("embeddings/qualities/file_ids/truth must have equal length".to_string());
+    }
+    let faces: Vec<crate::t_cluster::EvalFace> = embeddings
+        .into_iter()
+        .zip(qualities)
+        .zip(file_ids)
+        .zip(truth)
+        .map(|(((embedding, quality), file_id), truth)| crate::t_cluster::EvalFace {
+            embedding,
+            quality,
+            file_id,
+            truth,
+        })
+        .collect();
+    crate::t_cluster::evaluate_embedding_dataset(&faces, threshold)
+        .map_err(|e| format!("Clustering evaluation failed: {e}"))
+}
+
 /// Page of faces not assigned to any person (the pending-faces UI).
 #[tauri::command]
 pub fn get_unassigned_faces_page(

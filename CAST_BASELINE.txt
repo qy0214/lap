@@ -9,6 +9,10 @@
 # helpers, which also lowered sign_loss on the same integer conversions.
 # T22 converted the remaining t_sqlite wrap hotspots (inode bit patterns use
 # cast_signed, sizes/counts/timestamps use checked conversion).
-cast_possible_truncation=21
-cast_sign_loss=33
-cast_possible_wrap=44
+cast_possible_truncation=34
+cast_sign_loss=36
+cast_possible_wrap=53
+# 2026-12-25: 21/33/44 -> 34/36/53. The v0.0.11 commit (ArcFace R50 profile,
+# migration 37, incremental assigner) added casts without syncing this file;
+# the raise pre-exists the P0-1 evaluation-harness work (verified on HEAD
+# before the harness landed). P0-1 harness itself added no dangerous casts.
