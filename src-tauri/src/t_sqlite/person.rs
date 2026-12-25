@@ -755,7 +755,13 @@ impl Person {
 
     /// Connection-scoped variant of `undo_last_merge_batch`.
     pub fn undo_last_merge_batch_with_conn(conn: &Connection) -> Result<usize, String> {
-        let latest: Option<(i64, Option<String>)> = conn
+        // The history is read inside the transaction. An undo that starts
+        // while another one is still running has to see the state after that
+        // one committed, otherwise both read the same row and the second one
+        // restores an empty person.
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+        let latest: Option<(i64, Option<String>)> = tx
             .query_row(
                 "SELECT id, batch_id FROM person_merge_history ORDER BY id DESC LIMIT 1",
                 [],
@@ -783,7 +789,7 @@ impl Person {
                             FROM person_merge_history";
         let rows: Vec<HistoryRow> = match batch_id {
             Some(ref batch) => {
-                let mut stmt = conn
+                let mut stmt = tx
                     .prepare(&format!(
                         "{history_sql} WHERE batch_id = ?1 ORDER BY id ASC"
                     ))
@@ -794,7 +800,7 @@ impl Person {
                     .map_err(|e| e.to_string())?
             }
             None => {
-                let mut stmt = conn
+                let mut stmt = tx
                     .prepare(&format!("{history_sql} WHERE id = ?1"))
                     .map_err(|e| e.to_string())?;
                 stmt.query_map(params![latest_id], read_row)
@@ -804,7 +810,6 @@ impl Person {
             }
         };
 
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut restored = 0usize;
         let mut restored_ids: Vec<i64> = Vec::new();
         let mut target_ids: Vec<i64> = Vec::new();
@@ -1618,6 +1623,12 @@ mod tests {
         .unwrap()
     }
 
+    /// Number of rows in the persons table.
+    fn persons_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
+            .unwrap()
+    }
+
     fn history_batch_ids(conn: &Connection) -> Vec<Option<String>> {
         let mut stmt = conn
             .prepare("SELECT batch_id FROM person_merge_history ORDER BY id ASC")
@@ -1771,6 +1782,40 @@ mod tests {
             vec![face_person_name(&conn, 10), face_person_name(&conn, 20)];
         assert!(names.contains(&Some("Alice".to_string())));
         assert!(names.contains(&Some("Person 2".to_string())));
+    }
+
+    #[test]
+    fn undo_restores_the_batch_once_and_a_second_undo_changes_nothing() {
+        let (_catalog, conn) = test_catalog("undo-twice");
+        insert_person(&conn, 1, "Person 1", 1);
+        insert_person(&conn, 2, "Person 2", 1);
+        insert_person(&conn, 3, "Person 3", 1);
+        insert_face(&conn, 10, 1);
+        insert_face(&conn, 20, 2);
+        insert_face(&conn, 30, 3);
+
+        Person::merge_batch_with_conn(&conn, &[1, 2], 3, None).unwrap();
+        // The two sources are gone, only the target is left.
+        assert_eq!(persons_count(&conn), 1);
+
+        let restored = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+        assert_eq!(restored, 2);
+        assert_eq!(persons_count(&conn), 3);
+        assert!(history_batch_ids(&conn).is_empty());
+
+        // A second undo has nothing left to undo. It must not create another
+        // person: a double click on the undo button used to restore the same
+        // batch twice and left an empty person behind.
+        let restored_again = Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+        assert_eq!(restored_again, 0);
+        assert_eq!(persons_count(&conn), 3);
+        assert!(history_batch_ids(&conn).is_empty());
+        // The faces of the first undo still belong to their restored persons.
+        assert!(face_owner(&conn, 10).is_some());
+        assert_ne!(face_owner(&conn, 10), Some(3));
+        assert!(face_owner(&conn, 20).is_some());
+        assert_ne!(face_owner(&conn, 20), Some(3));
+        assert_eq!(face_owner(&conn, 30), Some(3));
     }
 
     #[test]
