@@ -1,7 +1,7 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-25（P0-1 harness + P1-2 聚类升级落地并完成真实数据 A/B，HEAD `d78e71be` 之后；**A（人物簇网格 + 多选批量合并）已落地**，HEAD `c92ae758`，版本号 0.0.11，**未推送、未发布 0.0.11 包**；见 §9、§9.6）
+> 最近更新：2026-12-26（**A（人物簇网格 + 多选批量合并）已闭环**，见 §9.6；**P0-1 全部 8 个 Task 的工程能力已落地**，见 §9.7，人工标注评测集仍未建立；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
 > **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，第七轮执行结果见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
@@ -130,18 +130,18 @@
 # 编译环境（必须 dot-source，它会把 cwd 切到 src-tauri）
 . C:\Users\Admin\Desktop\lap-dev\.tools\pcargo.ps1
 cargo check --all-targets
-cargo test --lib -- --test-threads=1       # 495 通过 / 0 失败 / 11 ignored（29.53 s；模块测试已随 lib 目标）
+cargo test --lib -- --test-threads=1       # 626 通过 / 0 失败 / 14 ignored（模块测试已随 lib 目标）
 cargo clippy --all-targets -- -D warnings  # 0 告警（门禁口径）
-python ..\scripts\count_unwraps.py --check # ok: 166 <= 166
-python ..\scripts\count_casts.py <pedantic.json> # 21 / 33 / 44（只降不升）
+python ..\scripts\count_unwraps.py --check # ok: 154 <= 166
+python ..\scripts\count_casts.py <pedantic.json> # 33 / 36 / 50（只降不升）
 
 # 前端（pnpm 经 corepack）
 cd C:\Users\Admin\Desktop\lap-dev\src-vite
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck      # 0
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:js   # 0（基线 0）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run typecheck:vue  # 0（基线 0，8.9 s）
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 559 / 61 文件
-& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 34 / 9 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:all       # 573 / 61 文件
+& 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:component # 86 / 15 文件
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:locales   # 2 / 基线 37
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run test:browser   # 1 passed（playwright-core + 系统 Edge；CI 独立 job）
 & 'C:\Program Files\nodejs\corepack.cmd' pnpm run build          # Home chunk 42.42 KB，Content 懒加载 433 KB
@@ -190,7 +190,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 ## 9. 人脸聚类三阶段：已落地、未验证、未实施与下一步工程计划（2026-12-25）
 
-> 当前状态：v0.0.11 未推送未发布（HEAD `92722f71`）。只允许改 `lap-dev`；任何真实图库文件只读；改动真实 `%LOCALAPPDATA%\com.julyx10.lap` 前必须备份/隔离并可恢复。
+> 当前状态：v0.0.11 未推送未发布（HEAD 以 `git log -1` 为准；A 与 P0-1 工具链均已落地，见 §9.6、§9.7）。只允许改 `lap-dev`；任何真实图库文件只读；改动真实 `%LOCALAPPDATA%\com.julyx10.lap` 前必须备份/隔离并可恢复。
 >
 > **方法论约束（用户明确要求）**：本机所有真实图库（`4444444444`、第二/第三个测试图库、`D:\hegre-archives` 等）**一律只作工程验证参照**，**不是基准**：只能用来验证吞吐、峰值内存、稳定性、GPU/CPU 一致性与可复现性；**不得**从它们得出识别率/精度/质量结论，**不得**据此调阈值或调参，也**不得**把它们当作「泛化基线」。原因：这些库的目录层级只是**代理标签**（一次拍摄可能有多人、同一人可能出现在多个拍摄集、存在多人合影），不是人工标注的真实身份。
 > 准确率口径**只能**来自**人工标注**的评测集（P0-1，≥100 人；标签必须人工标，不能沿用目录名）。在它就绪之前，唯一可作门禁的数字是**确定性合成基准**（`algorithm_bench`）；真实图库上的数字只能用于「同一批样本、同一套代理标签下的相对比较」。
@@ -242,7 +242,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 ### 9.4 下一步工程计划（按优先级，完成一项再进入下一项）
 
-- **P0-1 建立安全评测基线**（✅ harness 代码已落地；⏳ 真实数据集部分待做，需要真实图库采样，动真库前先备份）
+- **P0-1 建立安全评测基线**（✅ 全部 8 个 Task 的工程能力已落地：迁移 39、确认标记、`eval-set export|score|agree`、门禁脚本与手册，见 §9.7；⏳ 真实**人工标注**评测集仍待建立，需要真实图库采样与人工确认，动真库前先备份）
   - ✅ 指标与入口：BCubed F1、pairwise F1、人物数偏差、单脸率、误合并率、拆簇率全部落地（`evaluate_clusters` / `evaluate_embedding_dataset` / `evaluate_face_dataset` 命令，固定种子可复现），单测 6 条锁住。
   - ⏳ 剩余：先备份并可恢复真实 `%LOCALAPPDATA%\com.julyx10.lap`；从真实图库**只读采样**候选图片，**标签必须人工标注**（不能沿用目录名——目录名只是噪声很高的代理标签），建立带标注评测集（建议 ≥2,000 张脸、≥100 人，含小脸/侧脸/多年跨度）；在真实集上跑出基线数字后，本项才完全闭环。**在那之前，任何图库（含本机所有测试图库）都不能作为准确率基线，也不能用于调参。**
 - **P0-2 人物系统闭环**（✅ v0.0.11 `1c37718c` 已落地）
@@ -335,6 +335,22 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 **与 P0-1 的关系**：**迁移 38 归 A**，P0-1 的 `cluster_snapshots` / `persons.reviewed_at` 迁移**顺延为 39**；P0-1 的计划文档 `docs/superpowers/plans/2026-12-25-p0-1-human-annotation-eval.md` **已按 A 改写**（2026-12-26）：迁移改为 **39**、**复用** A 的合并原语（`Person::merge_batch_with_conn` / `Person::undo_last_merge_batch_with_conn` / `merge_persons_batch`），**不会有第二份合并实现**；P0-1 剩下的产品工作只有**确认标记**（拖拽合并按 A 的决定「用复选框，不用拖拽」**不做**）。
 
 **没做的**：桌面 GUI 端到端点击验证（本机无可用 GUI 自动化，见 §9.2 第 7 条）；拆分与确认标记仍只在左栏。
+
+### 9.7 P0-1 工具链已落地、人工标注待做（2026-12-26）
+
+> **口径不变**：本节只记录工程能力落地；**评测集尚未建立**，因此仍没有任何真实识别率/精度数字，`scripts/p0_baseline.json` 的 `metrics` 为空、`intervention_rate_per_1000` 为 `null`。不得用本机任何测试图库的代理标签填基线或调参。
+
+- **迁移 39**：`persons.reviewed_at`、`person_merge_history.source_reviewed_at`、`cluster_snapshots`（只保留最近 5 份；A 占用 38，本轮不动 38）。`cluster_faces` 在分配事务 COMMIT 后自动写快照；`Person::confirm` + `confirm_person` 命令 + `api.js::confirmPerson` + `Person.vue` 左栏确认按钮/确认标记，19 个 locale 同步新文案（`test:locales` 棘轮 0，1554 key 全齐）。
+- **合并撤销补洞**：A 的 `merge_batch_with_conn` / `undo_last_merge_batch_with_conn` 在历史行多读写一列 `source_reviewed_at`，撤销后恢复源人物原来的确认标记；没有第二份合并实现。
+- **`lap eval-set` 三个子命令**（`src-tauri/src/t_face/eval_set/`）：
+  - `export --db <db> --out <workspace>`：只读打开 catalog，从最新快照 + 当前人物归属 + 确认标记派生 `dataset.bin` / `labels.tsv` / `manifest.tsv` / `snapshot.json` / `labels.meta.json` / `interventions.json`；`source` 只有「存在已确认脸且无未确认/未归组脸」时才是 `human`，否则 `partial`。误合并＝一个快照簇横跨 ≥2 个人物，漏合并＝一个人物含 ≥2 个快照簇的脸；干预率分母是全部脸。
+  - `score --dataset --labels --meta --threshold 0.45 --out <report.json>`：强制校验 `meta.source == "human"` 与 `dataset_sha256`，否则拒绝出准确率；复用 `evaluate_embedding_dataset`（精确 CPU、固定种子），把 `metrics` 与 `intervention` 分成两个独立 block（干预率直接读 `interventions.json`，不在评分里重算）。
+  - `agree --a <labels.tsv> --b <labels.tsv> [--out]`：成对决策的 Cohen's kappa（只换身份编号算同一聚类，拆开一对才算分歧）。
+- **门禁与手册**：`.verify/run_p0_gate.ps1`（评测集缺失则跳过；存在则按 `scripts/p0_baseline.json` 只降不升）、`docs/P0_1_ANNOTATION_GUIDE.md`（隔离、看/纠错/确认、导出、评分、双标注、禁做清单）、`.verify/run_p0_smoke.ps1` + `p0_smoke_fixture.py`（合成夹具全链路冒烟，不碰真实图库）。
+- **顺手修掉一个既有竞态**：`t_thumb_store::open_shard` 加 `OPEN_LOCK` 串行化新分片首开，修复 Windows 下多线程同时创建同一 SQLite 分片偶发的 `attempt to write a readonly database`（原全量单测里 `concurrent_writes_all_succeed` 会红；连跑 3 次通过）。
+- **计划与实现的口径取舍**：计划文档 Task 5 的示例代码把 `source` 判定与误/漏合并命名写得和冒烟脚本/设计语义相反；实现以**安全原则与冒烟断言**为准：任何未确认簇/未归组脸都使 `source=partial`，快照簇被拆开记为 `over_merge`。`ClusterSnapshot::assignment` 同时兼容 `[[face_id, cluster], ...]` 与 `[{"face_id":..,"cluster":..}]` 两种 JSON 形态。
+- **最终门禁**：Rust 单测 **626 passed / 0 failed / 14 ignored**（`RUST_TEST_THREADS=1`）、clippy 0 告警、unwrap 154≤166、cast 棘轮下调并锁到 **33/36/50**（`CAST_BASELINE.txt`）、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 86 用例**、`test:locales` 2、`build` 通过、release 构建通过（`Lap.exe` 78,908,416 字节）、`P0-1 smoke passed`、`Lap.exe ep-status` 仍 `decided:false`（隔离未破）。
+- **仍未做**：真实人工标注评测集（≥2,000 张脸、≥100 人，双标注 kappa）与桌面 GUI 端到端点击验证；在此之前不产出任何准确率数字，也不迭代/推送/发布 0.0.11。
 
 **最终评审与收尾（2026-12-26）**：全分支评审（`c6d5ceda..45de83a3`）判定「Needs fixes」，挑出 9 项并全部修完（`7c828539` 撤销入口两边都可达、`0f6a44d1` 左栏合并/撤销失败弹 toast、`c5883211` 撤销在事务内读历史、`7e5cc980` 网格层隐藏文件控件 + 标题改「People」、`8112dc19` 网格层不被侧栏动作带跑 + 弹框按 id 重置 + §4.2 兜底、`5828109c` 合并后先切到保留者再刷新列表），复核结论「全部 findings addressed，无新的 Critical/Important」。最终门禁：Rust 单测 **611 passed / 0 failed / 14 ignored**、clippy 0 警告、unwrap 154≤166、cast **33/36/53**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 84 用例**、`test:locales` 通过、`build` 通过、release 构建通过。
 

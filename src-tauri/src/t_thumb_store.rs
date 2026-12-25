@@ -93,7 +93,16 @@ fn shard_file(dir: &Path, index: usize, suffix: &str) -> PathBuf {
     dir.join(format!("thumb-{index:02}.db{suffix}"))
 }
 
+/// Serialize the first open of a shard: on Windows, several worker threads
+/// creating the same brand-new SQLite file at once can leave one connection
+/// with a readonly/uninitialised handle ("attempt to write a readonly
+/// database"). Pooled connections make this lock cold after warm-up.
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
+
 fn open_shard(path: &Path) -> Result<Connection, String> {
+    let _open = OPEN_LOCK
+        .lock()
+        .map_err(|_| "Shard open lock is unavailable.".to_string())?;
     let conn = Connection::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     // Concurrent workers write the same shard; without a busy timeout a second
     // writer fails with SQLITE_BUSY and the thumbnail is silently dropped.
