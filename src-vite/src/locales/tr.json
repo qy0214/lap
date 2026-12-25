@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Yüzleri indeksle (yüksek doğruluk)"
+      "index_faces_hq": "Yüzleri indeksle (yüksek doğruluk)",
+      "grid_unnamed": "Adsız",
+      "grid_empty": "Kişi bulunamadı",
+      "grid_empty_search": "Uygun kişi bulunamadı",
+      "grid_load_more": "Daha fazla yükle",
+      "grid_selected_count": "{count} seçildi",
+      "grid_merge": "Birleştir",
+      "grid_clear_selection": "Seçimi temizle",
+      "grid_merged": "{count} kişi birleştirildi",
+      "grid_undone": "{count} kişi geri yüklendi",
+      "merge_dialog_title": "Kişileri birleştir",
+      "merge_dialog_name": "Ad",
+      "merge_dialog_name_hint": "Devralınan adı korumak için boş bırakın",
+      "merge_dialog_confirm": "Birleştir",
+      "merge_dialog_cancel": "İptal",
+      "back_to_grid": "Kişilere dön"
     },
     "tag": {
       "rename": "Yeniden adlandır",

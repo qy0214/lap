@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Gesichter indexieren (hohe Genauigkeit)"
+      "index_faces_hq": "Gesichter indexieren (hohe Genauigkeit)",
+      "grid_unnamed": "Unbenannt",
+      "grid_empty": "Keine Personen gefunden",
+      "grid_empty_search": "Keine passenden Personen",
+      "grid_load_more": "Mehr laden",
+      "grid_selected_count": "{count} ausgewählt",
+      "grid_merge": "Zusammenführen",
+      "grid_clear_selection": "Auswahl aufheben",
+      "grid_merged": "{count} Personen zusammengeführt",
+      "grid_undone": "{count} Personen wiederhergestellt",
+      "merge_dialog_title": "Personen zusammenführen",
+      "merge_dialog_name": "Name",
+      "merge_dialog_name_hint": "Leer lassen, um den übernommenen Namen beizubehalten",
+      "merge_dialog_confirm": "Zusammenführen",
+      "merge_dialog_cancel": "Abbrechen",
+      "back_to_grid": "Zurück zu den Personen"
     },
     "tag": {
       "rename": "Umbenennen",

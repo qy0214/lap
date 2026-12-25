@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Indexovat obličeje (vysoká přesnost)"
+      "index_faces_hq": "Indexovat obličeje (vysoká přesnost)",
+      "grid_unnamed": "Bez názvu",
+      "grid_empty": "Nenalezeny žádné osoby",
+      "grid_empty_search": "Žádné odpovídající osoby",
+      "grid_load_more": "Načíst další",
+      "grid_selected_count": "Vybráno {count}",
+      "grid_merge": "Sloučit",
+      "grid_clear_selection": "Zrušit výběr",
+      "grid_merged": "Sloučeno {count} osob",
+      "grid_undone": "Obnoveno {count} osob",
+      "merge_dialog_title": "Sloučit osoby",
+      "merge_dialog_name": "Název",
+      "merge_dialog_name_hint": "Ponechte prázdné pro zachování přebratého názvu",
+      "merge_dialog_confirm": "Sloučit",
+      "merge_dialog_cancel": "Zrušit",
+      "back_to_grid": "Zpět na osoby"
     },
     "tag": {
       "rename": "Přejmenovat",

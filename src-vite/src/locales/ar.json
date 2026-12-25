@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "فهرسة الوجوه (دقة عالية)"
+      "index_faces_hq": "فهرسة الوجوه (دقة عالية)",
+      "grid_unnamed": "بدون اسم",
+      "grid_empty": "لم يتم العثور على أشخاص",
+      "grid_empty_search": "لا يوجد أشخاص مطابقون",
+      "grid_load_more": "تحميل المزيد",
+      "grid_selected_count": "المحدد: {count}",
+      "grid_merge": "دمج",
+      "grid_clear_selection": "مسح التحديد",
+      "grid_merged": "تم دمج {count} من الأشخاص",
+      "grid_undone": "تمت استعادة {count} من الأشخاص",
+      "merge_dialog_title": "دمج الأشخاص",
+      "merge_dialog_name": "الاسم",
+      "merge_dialog_name_hint": "اتركه فارغًا للحفاظ على الاسم الموروث",
+      "merge_dialog_confirm": "دمج",
+      "merge_dialog_cancel": "إلغاء",
+      "back_to_grid": "العودة إلى الأشخاص"
     },
     "tag": {
       "rename": "إعادة تسمية",

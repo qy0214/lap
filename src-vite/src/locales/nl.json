@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Gezichten indexeren (hoge nauwkeurigheid)"
+      "index_faces_hq": "Gezichten indexeren (hoge nauwkeurigheid)",
+      "grid_unnamed": "Naamloos",
+      "grid_empty": "Geen personen gevonden",
+      "grid_empty_search": "Geen overeenkomende personen",
+      "grid_load_more": "Meer laden",
+      "grid_selected_count": "{count} geselecteerd",
+      "grid_merge": "Samenvoegen",
+      "grid_clear_selection": "Selectie wissen",
+      "grid_merged": "{count} personen samengevoegd",
+      "grid_undone": "{count} personen hersteld",
+      "merge_dialog_title": "Personen samenvoegen",
+      "merge_dialog_name": "Naam",
+      "merge_dialog_name_hint": "Laat leeg om de overgenomen naam te behouden",
+      "merge_dialog_confirm": "Samenvoegen",
+      "merge_dialog_cancel": "Annuleren",
+      "back_to_grid": "Terug naar personen"
     },
     "tag": {
       "rename": "Wijzig naam",

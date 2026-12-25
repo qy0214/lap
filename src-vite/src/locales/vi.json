@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Chỉ mục khuôn mặt (độ chính xác cao)"
+      "index_faces_hq": "Chỉ mục khuôn mặt (độ chính xác cao)",
+      "grid_unnamed": "Chưa đặt tên",
+      "grid_empty": "Không tìm thấy người nào",
+      "grid_empty_search": "Không có người phù hợp",
+      "grid_load_more": "Tải thêm",
+      "grid_selected_count": "Đã chọn {count}",
+      "grid_merge": "Hợp nhất",
+      "grid_clear_selection": "Xóa lựa chọn",
+      "grid_merged": "Đã hợp nhất {count} người",
+      "grid_undone": "Đã khôi phục {count} người",
+      "merge_dialog_title": "Hợp nhất người",
+      "merge_dialog_name": "Tên",
+      "merge_dialog_name_hint": "Để trống để giữ tên được kế thừa",
+      "merge_dialog_confirm": "Hợp nhất",
+      "merge_dialog_cancel": "Hủy",
+      "back_to_grid": "Quay lại danh sách người"
     },
     "tag": {
       "rename": "Đổi tên",

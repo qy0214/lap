@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "얼굴 인덱싱 (고정밀)"
+      "index_faces_hq": "얼굴 인덱싱 (고정밀)",
+      "grid_unnamed": "이름 없음",
+      "grid_empty": "인물을 찾을 수 없습니다",
+      "grid_empty_search": "일치하는 인물이 없습니다",
+      "grid_load_more": "더 불러오기",
+      "grid_selected_count": "{count}개 선택됨",
+      "grid_merge": "병합",
+      "grid_clear_selection": "선택 해제",
+      "grid_merged": "{count}명을 병합했습니다",
+      "grid_undone": "{count}명을 복원했습니다",
+      "merge_dialog_title": "인물 병합",
+      "merge_dialog_name": "이름",
+      "merge_dialog_name_hint": "상속된 이름을 유지하려면 비워 두세요",
+      "merge_dialog_confirm": "병합",
+      "merge_dialog_cancel": "취소",
+      "back_to_grid": "인물 목록으로 돌아가기"
     },
     "tag": {
       "rename": "이름 변경",

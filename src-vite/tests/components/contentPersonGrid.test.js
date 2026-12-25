@@ -152,9 +152,10 @@ function mountContent() {
 }
 
 // The title-bar button that returns from the photo layer to the cluster grid.
+// The tooltip is a translated label, so it must match the English message.
 function findBackButton(wrapper) {
   return wrapper.findAll('t-button-stub').find(
-    (button) => button.attributes('tooltip') === 'menu.person.back_to_grid',
+    (button) => button.attributes('tooltip') === en.menu.person.back_to_grid,
   );
 }
 

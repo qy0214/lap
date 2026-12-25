@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Arcok indexelése (magas pontosság)"
+      "index_faces_hq": "Arcok indexelése (magas pontosság)",
+      "grid_unnamed": "Névtelen",
+      "grid_empty": "Nem található személy",
+      "grid_empty_search": "Nincs egyező személy",
+      "grid_load_more": "Továbbiak betöltése",
+      "grid_selected_count": "{count} kijelölve",
+      "grid_merge": "Összevonás",
+      "grid_clear_selection": "Kijelölés törlése",
+      "grid_merged": "{count} személy összevonva",
+      "grid_undone": "{count} személy visszaállítva",
+      "merge_dialog_title": "Személyek összevonása",
+      "merge_dialog_name": "Név",
+      "merge_dialog_name_hint": "Hagyja üresen az örökölt név megtartásához",
+      "merge_dialog_confirm": "Összevonás",
+      "merge_dialog_cancel": "Mégse",
+      "back_to_grid": "Vissza a személyekhez"
     },
     "tag": {
       "rename": "Átnevezés",

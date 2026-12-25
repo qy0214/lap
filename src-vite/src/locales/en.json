@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Index faces (high accuracy)"
+      "index_faces_hq": "Index faces (high accuracy)",
+      "grid_unnamed": "Unnamed",
+      "grid_empty": "No people found",
+      "grid_empty_search": "No matching people",
+      "grid_load_more": "Load more",
+      "grid_selected_count": "{count} selected",
+      "grid_merge": "Merge",
+      "grid_clear_selection": "Clear selection",
+      "grid_merged": "Merged {count} people",
+      "grid_undone": "Restored {count} people",
+      "merge_dialog_title": "Merge people",
+      "merge_dialog_name": "Name",
+      "merge_dialog_name_hint": "Leave empty to keep the inherited name",
+      "merge_dialog_confirm": "Merge",
+      "merge_dialog_cancel": "Cancel",
+      "back_to_grid": "Back to people"
     },
     "tag": {
       "rename": "Rename",

@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "顔をインデックス（高精度）"
+      "index_faces_hq": "顔をインデックス（高精度）",
+      "grid_unnamed": "名前なし",
+      "grid_empty": "人物が見つかりません",
+      "grid_empty_search": "該当する人物がありません",
+      "grid_load_more": "さらに読み込む",
+      "grid_selected_count": "{count} 件選択",
+      "grid_merge": "マージ",
+      "grid_clear_selection": "選択を解除",
+      "grid_merged": "{count} 人をマージしました",
+      "grid_undone": "{count} 人を元に戻しました",
+      "merge_dialog_title": "人物をマージ",
+      "merge_dialog_name": "名前",
+      "merge_dialog_name_hint": "空欄のままにすると継承された名前を使用します",
+      "merge_dialog_confirm": "マージ",
+      "merge_dialog_cancel": "キャンセル",
+      "back_to_grid": "人物一覧に戻る"
     },
     "tag": {
       "rename": "名前を変更",

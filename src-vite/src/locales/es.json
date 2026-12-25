@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Indexar rostros (alta precisión)"
+      "index_faces_hq": "Indexar rostros (alta precisión)",
+      "grid_unnamed": "Sin nombre",
+      "grid_empty": "No se encontraron personas",
+      "grid_empty_search": "No hay personas coincidentes",
+      "grid_load_more": "Cargar más",
+      "grid_selected_count": "{count} seleccionados",
+      "grid_merge": "Combinar",
+      "grid_clear_selection": "Borrar selección",
+      "grid_merged": "Se combinaron {count} personas",
+      "grid_undone": "Se restauraron {count} personas",
+      "merge_dialog_title": "Combinar personas",
+      "merge_dialog_name": "Nombre",
+      "merge_dialog_name_hint": "Déjalo vacío para conservar el nombre heredado",
+      "merge_dialog_confirm": "Combinar",
+      "merge_dialog_cancel": "Cancelar",
+      "back_to_grid": "Volver a las personas"
     },
     "tag": {
       "rename": "Renombrar",

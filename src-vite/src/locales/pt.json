@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Indexar rostos (alta precisão)"
+      "index_faces_hq": "Indexar rostos (alta precisão)",
+      "grid_unnamed": "Sem nome",
+      "grid_empty": "Nenhuma pessoa encontrada",
+      "grid_empty_search": "Nenhuma pessoa correspondente",
+      "grid_load_more": "Carregar mais",
+      "grid_selected_count": "{count} selecionados",
+      "grid_merge": "Mesclar",
+      "grid_clear_selection": "Limpar seleção",
+      "grid_merged": "{count} pessoas mescladas",
+      "grid_undone": "{count} pessoas restauradas",
+      "merge_dialog_title": "Mesclar pessoas",
+      "merge_dialog_name": "Nome",
+      "merge_dialog_name_hint": "Deixe vazio para manter o nome herdado",
+      "merge_dialog_confirm": "Mesclar",
+      "merge_dialog_cancel": "Cancelar",
+      "back_to_grid": "Voltar para as pessoas"
     },
     "tag": {
       "rename": "Renomear",

@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Индексировать лица (высокая точность)"
+      "index_faces_hq": "Индексировать лица (высокая точность)",
+      "grid_unnamed": "Без имени",
+      "grid_empty": "Не найдено ни одного человека",
+      "grid_empty_search": "Не найдено подходящих людей",
+      "grid_load_more": "Загрузить ещё",
+      "grid_selected_count": "{count} выбрано",
+      "grid_merge": "Объединить",
+      "grid_clear_selection": "Снять выделение",
+      "grid_merged": "Объединено {count} человек",
+      "grid_undone": "Восстановлено {count} человек",
+      "merge_dialog_title": "Объединить людей",
+      "merge_dialog_name": "Имя",
+      "merge_dialog_name_hint": "Оставьте пустым, чтобы сохранить унаследованное имя",
+      "merge_dialog_confirm": "Объединить",
+      "merge_dialog_cancel": "Отмена",
+      "back_to_grid": "Назад к людям"
     },
     "tag": {
       "rename": "Переименовать",

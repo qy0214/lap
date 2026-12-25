@@ -848,7 +848,22 @@
       "load_more": "Load more",
       "undo_merge": "Undo last merge",
       "detach_from_person": "Remove faces from person",
-      "index_faces_hq": "Індексувати обличчя (висока точність)"
+      "index_faces_hq": "Індексувати обличчя (висока точність)",
+      "grid_unnamed": "Без імені",
+      "grid_empty": "Не знайдено людей",
+      "grid_empty_search": "Не знайдено відповідних людей",
+      "grid_load_more": "Завантажити ще",
+      "grid_selected_count": "{count} вибрано",
+      "grid_merge": "Об’єднати",
+      "grid_clear_selection": "Очистити вибір",
+      "grid_merged": "Об’єднано {count} осіб",
+      "grid_undone": "Відновлено {count} осіб",
+      "merge_dialog_title": "Об’єднати людей",
+      "merge_dialog_name": "Назва",
+      "merge_dialog_name_hint": "Залиште порожнім, щоб зберегти успадковану назву",
+      "merge_dialog_confirm": "Об’єднати",
+      "merge_dialog_cancel": "Скасувати",
+      "back_to_grid": "Назад до людей"
     },
     "tag": {
       "rename": "Перейменувати",
