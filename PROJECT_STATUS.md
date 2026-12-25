@@ -186,7 +186,9 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 ## 9. 人脸聚类三阶段：已落地、未验证、未实施与下一步工程计划（2026-12-25）
 
-> 当前状态：v0.0.10 已发布（`main`/tag），本轮人脸聚类三阶段优化在 `C:\Users\Admin\Desktop\lap-dev` 工作区**尚未提交**。只允许改 `lap-dev`；任何真实图库文件只读；改动真实 `%LOCALAPPDATA%\com.julyx10.lap` 前必须备份/隔离并可恢复。
+> 当前状态：v0.0.11 未推送未发布（HEAD `92722f71`）。只允许改 `lap-dev`；任何真实图库文件只读；改动真实 `%LOCALAPPDATA%\com.julyx10.lap` 前必须备份/隔离并可恢复。
+>
+> **方法论约束（用户明确要求）**：`4444444444` 测试图库只是准确率/识别率的**验证参照**，不是调参目标。迭代前该库（整库同一人）识别率很低；迭代目标是**通用泛化**——换任何其他人的图库也要保持高准确率。因此：禁止针对该图库分布调阈值/参数；泛化结论只能来自多身份带标注评测集（P0-1 ≥100 人）；合成基准与单一图库回归只是必要条件。
 
 ### 9.1 已落地并有门禁验证
 
@@ -201,7 +203,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - 文件夹参考：仅按相对路径文件夹层级做弱权重提升（同文件夹 1.20、父子/兄弟 1.10、深层共同祖先 1.05）；不解析/不猜测文件夹名称、不用文件夹名命名人物、不改变阈值/不新建边，模型始终是最终依据。人物页按 `personId` 查询整个图库，不按当前文件夹过滤，跨文件夹查看同一人物；不修改任何图库文件。
 - P0-1 评测 harness（12-25）：`evaluate_clusters` 补齐计划要求的误差形态指标——单脸率、误合并率（混入 ≥2 身份的簇占比）、拆簇率（跨 ≥2 个多成员簇的身份占比；单例簇按生产语义视为"未分配"，不计入拆簇）；聚类管线抽成纯函数 `cluster_embeddings_core`（HNSW 图 → CW → 质心合并 → MIN_SAMPLES 过滤），生产路径与评测共用一份实现，CW 迭代可注入确定性 RNG；`evaluate_embedding_dataset` + `evaluate_face_dataset` 命令：吃标注嵌入数据集（embedding/quality/file_id/truth 对齐）跑真实聚类并打分，固定种子 0x1A9F_E8A1 保证门禁数字可复现；新增 6 条单测（误差形态 ×2、数据集评测 ×4）。
 - P1-2 聚类算法升级（12-25，`d78e71be`）：图构建加 **k-reciprocal 重排**（top-K 互反边 ×1.5 加权并记录真实余弦相似度）；质心合并改为**迭代式 AHC**（每轮用当前质心重derive候选对，最多 12 轮，链式合并不再依赖初始快照）；新增**桥接证据守卫**：质心距离 ≥0.25 的合并必须存在一张脸对两个簇同时有 ≥2 条互反强边（sim ≥0.85）——单条噪声边伪造不了桥，一张脸也不可能同时与两个真实身份强关联。确定性合成基准（`algorithm_bench`，--ignored）：D2 硬负例误合并率 v1 1.000 → v2 0.667，其余四个场景持平全对。
-- **真实数据 A/B（4444444444 目录，1049 张对齐裁剪，全部同一人）**：三次采样对比（A=随机1000、B=随机1000、C=全量1049）× R50/MBF 双模型 × 5 档阈值，v1 与 v2 簇数/F1 逐点几乎一致（仅 mbf_B@0.42 差 1 簇，属 RNG 噪声级）。结论：**v2 无过拆回归，保留为主路径**（不加 AB 开关）。真实数据揭示的真正瓶颈是同一人跨年代/跨站的类内方差（同人 cos 均值 0.687、p01 仅 0.176），R50@0.60 仍拆成 4 簇——需要每库自适应阈值校准（P1-2 尾项），已列入待办。
+- **真实数据 A/B（4444444444 目录，1049 张对齐裁剪，全部同一人；仅作回归参照，不作调参目标，见上方方法论约束）**：三次采样对比（A=随机1000、B=随机1000、C=全量1049）× R50/MBF 双模型 × 5 档阈值，v1 与 v2 簇数/F1 逐点几乎一致（仅 mbf_B@0.42 差 1 簇，属 RNG 噪声级）。结论：**v2 无过拆回归，保留为主路径**（不加 AB 开关）。真实数据揭示的真正瓶颈是同一人跨年代/跨站的类内方差（同人 cos 均值 0.687、p01 仅 0.176），R50@0.60 仍拆成 4 簇——需要每库自适应阈值校准（P1-2 尾项），已列入待办。
 - **P0-1 真实数据评测链路已通**：`Lap.exe face-eval --dir <目录> --folders N --per-folder M --dump-crops <dir>`（真实 det_10g+对齐）→ `.verify/embed_real_crops.py`（离线 R50/MBF 嵌入出 JSON）→ `t_cluster.rs` 追加 `.verify/real_eval_snippet.rs` 后跑 `cargo test --lib real_data_eval -- --ignored --nocapture`（LAP_EVAL_DATASET 指向 JSON）；v1/v2 对比 = `git show eee571a3:./src/t_cluster.rs` 覆盖后同 snippet 复跑。
 - 当前门禁：Rust 单测 572 passed / 0 failed / 11 ignored（**须 `RUST_TEST_THREADS=1`，并行有与本分支无关的环境性 flaky**）；`cargo clippy --all-targets -- -D warnings` 通过（顺带修掉 v0.0.11 遗留的 4 处：IncrementalFaceAssigner::load 死代码删除、Person.vue 两处 `@click` 包装、`get_all_for_clustering_tagged` type_complexity allow）；`count_unwraps` 154≤166；cast 基线 21/33/44 → **34/36/53**（v0.0.11 提交时未同步，已在 HEAD 上复核为既有增量，harness 本身未新增 dangerous cast）；前端 `typecheck:vue`/`typecheck:js` 0 错误，`test:all` 570 passed，`test:locales` 通过，`build` 通过。
 
