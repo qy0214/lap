@@ -34,7 +34,7 @@
 
 > 各版本的安装包与免安装绿色包见 [Releases](https://github.com/qy0214/lap/releases)；v0.0.1–v0.0.11 的逐条更新说明可在对应 Release 页面查看。
 
-详细说明、环境变量与基准复现方法见 [PERFORMANCE.md](https://github.com/qy0214/lap/blob/main/PERFORMANCE.md)（英文）；改造方案与实施状态见 [PERF_IMPROVEMENT_PLAN.md](https://github.com/qy0214/lap/blob/main/PERF_IMPROVEMENT_PLAN.md)（中文）。
+详细说明、环境变量与基准复现方法见 [docs/performance-engineering.md](docs/performance-engineering.md)（合并归档原 PERFORMANCE.md / PERF_IMPROVEMENT_PLAN.md / GPU_ACCELERATION_PLAN.md / PERFORMANCE_SCAN_FIX.md）。
 
 <div align="center">
   <img src="docs/public/icon.png" alt="Lap Logo" width="120" style="border-radius: 20px">

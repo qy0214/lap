@@ -2,7 +2,7 @@
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
 > 最近更新：2026-12-26（**A 闭环、P0-1 工具链落地、B/C 与聚类增强落地、GUI 浏览器端到端与迁移升级实测完成**，见 §9.6–§9.8；**评测定位改判（2026-12-26 用户决定）**：人工标注评测集降级为开发者**可选**回归对照，不再是任何功能的阻塞项；用户侧以每库自动派生的人工干预率为准；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
-> **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，第七轮执行结果见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
+> **数字口径只保留一份**：门禁基线、历史轮次索引与开放项见 `AUDIT_REPORT.md`（2026-12-26 精简版）。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
 
@@ -14,7 +14,7 @@
 
 ## 2. 当前状态（一句话）
 
-性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页、只读查询、人物/人脸、相册四块（还剩 12,002 行），组件测试 9 文件 / 34 用例与全部 72 个前端测试文件/用例已进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五、六、七轮审计与修复已落地**（0 阻断；T18–T24 全部完成：依赖漂移分栏、拆 `src/lib.rs` 解锁 fuzz、cast 208→98、`impl Album` 搬出、组件用例 6→9 文件；T20 的 Linux CI 首跑待推送后触发，T9 阻塞在前置完成后待首跑验证；第六轮复审见 `AUDIT_REPORT.md` §1d，第七轮执行结果见 §11）。**A（人物簇网格 + 多选批量合并）已落地**：People 栏主区默认就是人脸簇网格，格子＝大脸图 + 名字 + 照片数，格子右上角复选框多选后可整批合并、整批撤销（见 §9.6）。当前指标与长期项见 `AUDIT_REPORT.md` §1 / §8。
+性能与稳定性修复、四轮审计的 Critical/High 全部落地并实测；入库慢根因归因完成、三刀全部落地（实测 12.6 → 28.5 张/秒，2.26x）；**缩略图像素存储已切到分片库 thumbstore**（原每张一文件的磁盘缓存降级为 legacy 只读层，新缩略图不再产生碎片文件，存储位置跟随设置；`f77ee4b9`）；`t_sqlite.rs` 已拆出分页、只读查询、人物/人脸、相册四块（还剩 12,002 行），组件测试 9 文件 / 34 用例与全部 72 个前端测试文件/用例已进门禁；**上游 11 个提交已同步**（IPTC 位置字段 + Edit Location 重做、dedup 忽略 JPEG 元数据、视图焦点记忆等，冲突取舍见 §3b）；**第五、六、七轮审计与修复已落地**（0 阻断；T18–T24 全部完成：依赖漂移分栏、拆 `src/lib.rs` 解锁 fuzz、cast 208→98、`impl Album` 搬出、组件用例 6→9 文件；T20 的 Linux CI 首跑待推送后触发，T9 阻塞在前置完成后待首跑验证；第六轮复审与第七轮执行结果见 git 历史中的审计台账）。**A（人物簇网格 + 多选批量合并）已落地**：People 栏主区默认就是人脸簇网格，格子＝大脸图 + 名字 + 照片数，格子右上角复选框多选后可整批合并、整批撤销（见 §9.6）。当前指标与长期项见 `AUDIT_REPORT.md`（精简版）。
 
 ## 3a. 入库速度归因与三刀（12-14 晚，最新进展）
 
@@ -110,12 +110,12 @@
 
 ## 5. 已知待办（按优先级）
 
-> 完整计划（含验收口径与「明确不做」清单）见 `AUDIT_REPORT.md` **§9 第五轮计划（执行状态）**、**§10 第六轮计划（执行状态）** 与 **§11 第七轮修复与优化计划**。
+> 早期轮次（第五~七轮）的完整计划与执行台账见 git 历史中的 `AUDIT_REPORT.md`（2026-12-26 已精简为结论版）。
 > 第六轮复审（`c55d0d64`）：全部门禁复跑通过，0 阻断；发现 T12 的 `dependency-watch.yml` 首跑会因已跟踪的 2 条 quick-xml 公告开 issue，列入 §11 T18。
 > 第五轮已闭环（`0aa249b4`）：✅ T1 静默失败加日志（`t_log.rs`）、✅ T4 连接池高水位告警、✅ T14 清 61 处 `console.log`、✅ T5 `checkJs`（696 → **0**）、✅ T16 `vue-tsc`（87 个 SFC / 31,970 行 `<script>`，278 → **0**，全量 8.9 s，顺带修掉 4 处上游死引用）。
 > 第六轮阶段 A/B/C 已闭环（`cf094c47`）：✅ T2 启动期 pending 计数 + 告警按 file_id 去重（不加 schema 列）、✅ T3 迁移 31 的 FTS 重建「分块 + 回调、仍同步」、✅ T17 切片测试助手（`tests/helpers/sliceSource.mjs`，`test:all` 555→**559**）、✅ T7 三个破坏性弹窗用例（组件用例 8→**19** / 3→**6** 文件）、✅ T6 truncation **121→78**（基线同步下调）、✅ T8 `Person`/`Face` 搬出成 `t_sqlite/person.rs`（现 825 行；`t_sqlite.rs` 13,507→**12,766**，T11 后 12,748）、✅ T15 `Home` chunk **480.56 → 42.42 KB**（Content 改动态 import）。
 > 第六轮阶段 D：✅ T11 pedantic 机械修（4,843→**3,052** 原始口径 / 2,428→**1,508** 去重；`uninlined_format_args` 1,345→0）、✅ T10 `pnpm run test:browser`（playwright-core 1.66.0 + 系统 Edge，1 passed）+ CI 独立 job `browser-tests`、✅ T12 每周依赖漂移 workflow（`dependency-watch.yml`）+ `scripts/cargo_tree_duplicates.baseline.txt`（333 条）、✅ T13 `opt-level="s"` 体积实验（只测量，见 §10）；⛔ **T9（cargo-fuzz）阻塞**：cargo-fuzz 未安装/无 nightly、官方不支持 Windows、且 `Lap` 只有二进制目标无法被 fuzz crate 依赖（需先拆 lib 目标 + 有 Linux 环境）。
-> 第七轮已落地（`c55d0d64`→`b09c32e3`）：✅ T18 `dependency-watch.yml` 已知公告（RUSTSEC-2026-0194/0195）与新公告分栏（离线 known=2/new=0；远程 `workflow_dispatch` 待推送后首跑）；✅ T19 拆 `src/lib.rs` + `main.rs` 9 行、CI 改 `cargo test --lib`、`build.rs` 用 `app-manifest.xml` 给 lib 测试补 manifest；🟡 T20 fuzz crate 3 targets + `fuzz-nightly.yml`（Linux CI 首跑待触发）；✅ T21/T22 cast **21/33/44**（总计 98，基线同步）；✅ T23 `impl Album` → `t_sqlite/album.rs`（`t_sqlite.rs` 12,002 行）；✅ T24 组件用例 **9 文件 / 34 用例**（`DedupPane` 桩超 200 行退化为 `AlbumEdit`）。详见 `AUDIT_REPORT.md` §11 执行结果。
+> 第七轮已落地（`c55d0d64`→`b09c32e3`）：✅ T18 `dependency-watch.yml` 已知公告（RUSTSEC-2026-0194/0195）与新公告分栏（离线 known=2/new=0；远程 `workflow_dispatch` 待推送后首跑）；✅ T19 拆 `src/lib.rs` + `main.rs` 9 行、CI 改 `cargo test --lib`、`build.rs` 用 `app-manifest.xml` 给 lib 测试补 manifest；🟡 T20 fuzz crate 3 targets + `fuzz-nightly.yml`（Linux CI 首跑待触发）；✅ T21/T22 cast **21/33/44**（总计 98，基线同步）；✅ T23 `impl Album` → `t_sqlite/album.rs`（`t_sqlite.rs` 12,002 行）；✅ T24 组件用例 **9 文件 / 34 用例**（`DedupPane` 桩超 200 行退化为 `AlbumEdit`）。执行台账见 git 历史。
 
 1. **重测入库吞吐**：用今晚构建的 0.0.4（23:29 之后含嵌入降核 + 点查询化）重新添加图库，确认 catalog 从 17.8 张/秒的提升幅度；`scan-timing.log` 会给出子步骤均值。
 2. **重测入库吞吐（刀③版）**：01:10 的 0.0.4 包含全部三刀；对照 28.5 张/秒（点查询化后），预期 35+ 张/秒。
@@ -182,11 +182,11 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 ## 8. 相关文档
 
-- `AUDIT_REPORT.md` — 第一轮全面审计（code-review / tech-debt / testing-strategy / deploy-checklist）
-- `AUDIT_REPORT_2.md` — 第二轮复审（含对自己新代码的反向审计 N1–N7）
-- `FACE_ACCURACY.md` — 人脸**工程对照**记录（5 点对齐、det_10g 与嵌入模型的相对变化；⚠️ 建立在代理标签上，**不是准确率基准**，见该文件开头的口径说明）
-- `PERFORMANCE_SCAN_FIX.md` — 卡顿修复的实测与改动清单
-- `PERFORMANCE.md` / `PERF_IMPROVEMENT_PLAN.md` / `GPU_ACCELERATION_PLAN.md` — 上游/早期性能文档
+- `AUDIT_REPORT.md` — 审计结论精简版（口径声明、门禁基线、历史轮次索引、开放项；完整台账在 git 历史）
+- `FACE_ACCURACY.md` — 人脸**工程对照方法**（2026-12-26 重写：只留方法与命令，历史代理标签数字已移除）
+- `docs/performance-engineering.md` — 性能工程记录（合并归档原 `PERFORMANCE.md` / `PERF_IMPROVEMENT_PLAN.md` / `GPU_ACCELERATION_PLAN.md` / `PERFORMANCE_SCAN_FIX.md`，四份已删，git 历史可取）
+- `docs/superpowers/specs/` — 设计文档（情景聚类、模型升级方案等）
+- 执行账本 `.superpowers/sdd/` 已随 2026-12-26 文档精简删除（两个账本均已完结/改判），结论并入本文与 `AUDIT_REPORT.md`
 
 ## 9. 人脸聚类三阶段：已落地、未验证、未实施与下一步工程计划（2026-12-25）
 
@@ -321,7 +321,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **是什么**：把 People 栏的主区从「必须先选中左栏人物才看到照片」改成**默认就是人脸簇网格**——所有聚类一格一个（大脸图 + 名字 + 照片数），点格子主体下钻到该人物的照片层，点「← 返回网格」回来；格子右上角复选框做多选，选中 ≥1 个时浮出工具条（已选 N / 合并 / 取消选择 / 撤销上次合并），「合并」弹框选保留者（默认照片数最多的那个，可改名），**整批一次撤销**。左栏竖排保留，点名字直达照片层。
 
-**范围**：只做「浏览 + 多选合并」；拆分、确认标记、干预率、准确率都归 P0-1，A 与它解耦。设计文档 `docs/superpowers/specs/2026-12-25-person-cluster-grid-merge-design.md`，实现计划 `docs/superpowers/plans/2026-12-25-person-cluster-grid-merge.md`，执行账本 `.superpowers/sdd/2026-12-25-person-cluster-grid-merge/progress.md`。
+**范围**：只做「浏览 + 多选合并」；拆分、确认标记、干预率、准确率都归 P0-1，A 与它解耦。设计文档 `docs/superpowers/specs/2026-12-25-person-cluster-grid-merge-design.md`，实现计划 `docs/superpowers/plans/2026-12-25-person-cluster-grid-merge.md`（执行账本已随 2026-12-26 精简删除，git 历史可取）。
 
 **后端**：
 - 迁移 38：`person_merge_history.batch_id`（可空，历史行保持 NULL；`t_migration.rs` 用 `table_has_column` 保证幂等）。
@@ -346,7 +346,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
   - `export --db <db> --out <workspace>`：只读打开 catalog，从最新快照 + 当前人物归属 + 确认标记派生 `dataset.bin` / `labels.tsv` / `manifest.tsv` / `snapshot.json` / `labels.meta.json` / `interventions.json`；`source` 只有「存在已确认脸且无未确认/未归组脸」时才是 `human`，否则 `partial`。误合并＝一个快照簇横跨 ≥2 个人物，漏合并＝一个人物含 ≥2 个快照簇的脸；干预率分母是全部脸。
   - `score --dataset --labels --meta --threshold 0.45 --out <report.json>`：强制校验 `meta.source == "human"` 与 `dataset_sha256`，否则拒绝出准确率；复用 `evaluate_embedding_dataset`（精确 CPU、固定种子），把 `metrics` 与 `intervention` 分成两个独立 block（干预率直接读 `interventions.json`，不在评分里重算）。
   - `agree --a <labels.tsv> --b <labels.tsv> [--out]`：成对决策的 Cohen's kappa（只换身份编号算同一聚类，拆开一对才算分歧）。
-- **门禁与手册**：`.verify/run_p0_gate.ps1`（评测集缺失则跳过；存在则按 `scripts/p0_baseline.json` 只降不升）、`docs/P0_1_ANNOTATION_GUIDE.md`（隔离、看/纠错/确认、导出、评分、双标注、禁做清单）、`.verify/run_p0_smoke.ps1` + `p0_smoke_fixture.py`（合成夹具全链路冒烟，不碰真实图库）。
+- **门禁与手册**：`.verify/run_p0_gate.ps1`（评测集缺失则跳过；存在则按 `scripts/p0_baseline.json` 只降不升）、`.verify/run_p0_smoke.ps1` + `p0_smoke_fixture.py`（合成夹具全链路冒烟，不碰真实图库）。原 `docs/P0_1_ANNOTATION_GUIDE.md` 操作手册已随 2026-12-26 精简删除（评测已改判为可选工具，git 历史可取）。
 - **顺手修掉一个既有竞态**：`t_thumb_store::open_shard` 加 `OPEN_LOCK` 串行化新分片首开，修复 Windows 下多线程同时创建同一 SQLite 分片偶发的 `attempt to write a readonly database`（原全量单测里 `concurrent_writes_all_succeed` 会红；连跑 3 次通过）。
 - **计划与实现的口径取舍**：计划文档 Task 5 的示例代码把 `source` 判定与误/漏合并命名写得和冒烟脚本/设计语义相反；实现以**安全原则与冒烟断言**为准：任何未确认簇/未归组脸都使 `source=partial`，快照簇被拆开记为 `over_merge`。`ClusterSnapshot::assignment` 同时兼容 `[[face_id, cluster], ...]` 与 `[{"face_id":..,"cluster":..}]` 两种 JSON 形态。
 - **最终门禁**：Rust 单测 **626 passed / 0 failed / 14 ignored**（`RUST_TEST_THREADS=1`）、clippy 0 告警、unwrap 154≤166、cast 棘轮下调并锁到 **33/36/50**（`CAST_BASELINE.txt`）、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 86 用例**、`test:locales` 2、`build` 通过、release 构建通过（`Lap.exe` 78,908,416 字节）、`P0-1 smoke passed`、`Lap.exe ep-status` 仍 `decided:false`（隔离未破）。
