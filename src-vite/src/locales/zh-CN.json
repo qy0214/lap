@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "取消",
       "back_to_grid": "返回网格",
       "confirm_cluster": "标记为已确认",
-      "cluster_confirmed": "已确认"
+      "cluster_confirmed": "已确认",
+      "view_sphere": "3D 球形",
+      "view_grid": "网格视图",
+      "sphere_hint": "拖拽旋转 · Shift+点击多选",
+      "scenario_view": "情景",
+      "scenario_empty": "暂无情景"
     },
     "tag": {
       "rename": "重命名",

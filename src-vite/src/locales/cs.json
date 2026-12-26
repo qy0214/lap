@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Zrušit",
       "back_to_grid": "Zpět na mřížku",
       "confirm_cluster": "Označit jako zkontrolované",
-      "cluster_confirmed": "Zkontrolováno"
+      "cluster_confirmed": "Zkontrolováno",
+      "view_sphere": "Kulová zobrazení",
+      "view_grid": "Mřížka",
+      "sphere_hint": "Táhněte pro otočení · Shift+klik pro výběr",
+      "scenario_view": "Scénáře",
+      "scenario_empty": "Žádné scénáře"
     },
     "tag": {
       "rename": "Přejmenovat",

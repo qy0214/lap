@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Abbrechen",
       "back_to_grid": "Zurück zum Raster",
       "confirm_cluster": "Als geprüft markieren",
-      "cluster_confirmed": "Geprüft"
+      "cluster_confirmed": "Geprüft",
+      "view_sphere": "Kugelansicht",
+      "view_grid": "Rasteransicht",
+      "sphere_hint": "Ziehen zum Drehen · Shift+Klick zum Auswählen",
+      "scenario_view": "Szenen",
+      "scenario_empty": "Keine Szenen"
     },
     "tag": {
       "rename": "Umbenennen",

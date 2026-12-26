@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Cancel",
       "back_to_grid": "Back to grid",
       "confirm_cluster": "Mark as reviewed",
-      "cluster_confirmed": "Reviewed"
+      "cluster_confirmed": "Reviewed",
+      "view_sphere": "3D sphere",
+      "view_grid": "Grid view",
+      "sphere_hint": "Drag to rotate · Shift+click to select",
+      "scenario_view": "Scenes",
+      "scenario_empty": "No scenarios"
     },
     "tag": {
       "rename": "Rename",

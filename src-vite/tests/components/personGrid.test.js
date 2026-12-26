@@ -27,6 +27,7 @@ vi.mock('@/common/api', () => ({
   hasPersonMergeUndo,
   undoLastPersonMerge,
   mergePersonsBatch,
+  getScenarioClusters: vi.fn(async () => []),
 }));
 
 import { config } from '@/common/config';

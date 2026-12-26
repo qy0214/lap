@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Mégse",
       "back_to_grid": "Vissza a rácsra",
       "confirm_cluster": "Megjelölés ellenőrzöttként",
-      "cluster_confirmed": "Ellenőrzött"
+      "cluster_confirmed": "Ellenőrzött",
+      "view_sphere": "Gömbnézet",
+      "view_grid": "Rácsnézet",
+      "sphere_hint": "Húzás a forgatáshoz · Shift+kattintás a kijelöléshez",
+      "scenario_view": "Jelenetek",
+      "scenario_empty": "Nincs jelenet"
     },
     "tag": {
       "rename": "Átnevezés",

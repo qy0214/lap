@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Annuler",
       "back_to_grid": "Retour à la grille",
       "confirm_cluster": "Marquer comme vérifié",
-      "cluster_confirmed": "Vérifié"
+      "cluster_confirmed": "Vérifié",
+      "view_sphere": "Vue sphérique",
+      "view_grid": "Vue grille",
+      "sphere_hint": "Glisser pour tourner · Maj+clic pour sélectionner",
+      "scenario_view": "Scènes",
+      "scenario_empty": "Aucune scène"
     },
     "tag": {
       "rename": "Renommer",

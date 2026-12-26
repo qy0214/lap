@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Annulla",
       "back_to_grid": "Torna alla griglia",
       "confirm_cluster": "Segna come verificato",
-      "cluster_confirmed": "Verificato"
+      "cluster_confirmed": "Verificato",
+      "view_sphere": "Vista sferica",
+      "view_grid": "Vista griglia",
+      "sphere_hint": "Trascina per ruotare · Shift+clic per selezionare",
+      "scenario_view": "Scene",
+      "scenario_empty": "Nessuna scena"
     },
     "tag": {
       "rename": "Rinomina",

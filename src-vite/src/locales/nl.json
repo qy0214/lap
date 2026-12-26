@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Annuleren",
       "back_to_grid": "Terug naar het raster",
       "confirm_cluster": "Markeren als gecontroleerd",
-      "cluster_confirmed": "Gecontroleerd"
+      "cluster_confirmed": "Gecontroleerd",
+      "view_sphere": "3D-bol",
+      "view_grid": "Rasterweergave",
+      "sphere_hint": "Sleep om te draaien · Shift+klik om te selecteren",
+      "scenario_view": "Scènes",
+      "scenario_empty": "Geen scènes"
     },
     "tag": {
       "rename": "Wijzig naam",

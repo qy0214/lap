@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "İptal",
       "back_to_grid": "Izgaraya dön",
       "confirm_cluster": "İncelendi olarak işaretle",
-      "cluster_confirmed": "İncelendi"
+      "cluster_confirmed": "İncelendi",
+      "view_sphere": "Küre görünümü",
+      "view_grid": "Izgara görünümü",
+      "sphere_hint": "Döndürmek için sürükleyin · Seçmek için Shift+tık",
+      "scenario_view": "Sahneler",
+      "scenario_empty": "Sahne yok"
     },
     "tag": {
       "rename": "Yeniden adlandır",

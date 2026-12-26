@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Cancelar",
       "back_to_grid": "Volver a la cuadrícula",
       "confirm_cluster": "Marcar como revisado",
-      "cluster_confirmed": "Revisado"
+      "cluster_confirmed": "Revisado",
+      "view_sphere": "Vista esférica",
+      "view_grid": "Vista de cuadrícula",
+      "sphere_hint": "Arrastra para girar · Shift+clic para seleccionar",
+      "scenario_view": "Escenas",
+      "scenario_empty": "Sin escenas"
     },
     "tag": {
       "rename": "Renombrar",

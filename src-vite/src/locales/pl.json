@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Anuluj",
       "back_to_grid": "Powrót do siatki",
       "confirm_cluster": "Oznacz jako sprawdzone",
-      "cluster_confirmed": "Sprawdzone"
+      "cluster_confirmed": "Sprawdzone",
+      "view_sphere": "Widok kuli",
+      "view_grid": "Widok siatki",
+      "sphere_hint": "Przeciągnij, aby obracać · Shift+klik, aby zaznaczyć",
+      "scenario_view": "Sceny",
+      "scenario_empty": "Brak scen"
     },
     "tag": {
       "rename": "Zmień nazwę",

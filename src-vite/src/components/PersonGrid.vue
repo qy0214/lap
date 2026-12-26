@@ -32,8 +32,47 @@
       </button>
     </div>
 
-    <!-- cluster grid -->
+    <!-- renderer switch (A grid by default, B 3D sphere as an alternate renderer) -->
+    <div class="flex-none flex justify-end px-3 py-1">
+      <button
+        data-testid="sphere-toggle"
+        type="button"
+        class="btn btn-xs btn-ghost"
+        :title="viewMode === 'sphere' ? $t('menu.person.view_grid') : $t('menu.person.view_sphere')"
+        @click="viewMode = viewMode === 'sphere' ? 'grid' : 'sphere'"
+      >
+        {{ viewMode === 'sphere' ? $t('menu.person.view_grid') : $t('menu.person.view_sphere') }}
+      </button>
+      <button
+        data-testid="scenario-toggle"
+        type="button"
+        class="btn btn-xs btn-ghost"
+        @click="toggleScenarios()"
+      >
+        {{ scenarioMode ? $t('menu.person.view_grid') : $t('menu.person.scenario_view') }}
+      </button>
+    </div>
+
+    <!-- C: scenario clusters (decoupled from face identity) -->
+    <ScenarioGrid
+      v-if="scenarioMode"
+      :clusters="scenarioClusters"
+      :loading="scenarioLoading"
+      @open-scenario="(cluster: any) => emit('open-scenario', cluster)"
+    />
+
+    <!-- B renderer: 3D sphere; consumes the same clusters + selection + events -->
+    <PersonSphere
+      v-else-if="viewMode === 'sphere'"
+      :clusters="clusters"
+      :selected-ids="selectedIds"
+      @open-person="openClusterById"
+      @toggle-select="toggleSelected"
+    />
+
+    <!-- cluster grid (A renderer) -->
     <div
+      v-else-if="!scenarioMode"
       data-testid="cluster-grid"
       class="grow overflow-y-auto px-3 pb-6 pt-3"
       @scroll="handleScroll"
@@ -115,11 +154,14 @@ import { PERSON_PAGE_SIZE } from '@/common/constants';
 import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
+import PersonSphere from '@/components/PersonSphere.vue';
+import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import {
   getPersonsPage,
   hasPersonMergeUndo,
   mergePersonsBatch,
   undoLastPersonMerge,
+  getScenarioClusters,
 } from '@/common/api';
 import { useToast } from '@/common/toast';
 
@@ -139,6 +181,7 @@ const emit = defineEmits<{
     moved_faces: number;
   }): void;
   (event: 'undone', payload: { restored: number }): void;
+  (event: 'open-scenario', payload: any): void;
 }>();
 
 const toast = useToast();
@@ -149,6 +192,21 @@ const hasMore = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const selectedIds = ref<Set<number>>(new Set());
+const viewMode = ref<'grid' | 'sphere'>('grid');
+const scenarioMode = ref(false);
+const scenarioClusters = ref<any[]>([]);
+const scenarioLoading = ref(false);
+
+async function toggleScenarios() {
+  scenarioMode.value = !scenarioMode.value;
+  if (!scenarioMode.value) return;
+  scenarioLoading.value = true;
+  try {
+    scenarioClusters.value = await getScenarioClusters();
+  } finally {
+    scenarioLoading.value = false;
+  }
+}
 const canUndo = ref(false);
 // The undo command pops the newest merge batch, so a second request while
 // the first one is still running would undo a second batch.
@@ -225,6 +283,11 @@ function clearSelection() {
 
 function openCluster(cluster: Cluster) {
   emit('open-person', { personId: cluster.id, personName: cluster.name });
+}
+
+function openClusterById(personId: number) {
+  const cluster = clusters.value.find((item) => item.id === personId);
+  if (cluster) openCluster(cluster);
 }
 
 async function refreshUndoState() {

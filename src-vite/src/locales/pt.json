@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Cancelar",
       "back_to_grid": "Voltar para a grade",
       "confirm_cluster": "Marcar como revisado",
-      "cluster_confirmed": "Revisado"
+      "cluster_confirmed": "Revisado",
+      "view_sphere": "Vista esférica",
+      "view_grid": "Vista em grade",
+      "sphere_hint": "Arraste para girar · Shift+clique para selecionar",
+      "scenario_view": "Cenas",
+      "scenario_empty": "Sem cenas"
     },
     "tag": {
       "rename": "Renomear",

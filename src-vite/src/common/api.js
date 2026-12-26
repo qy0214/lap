@@ -2429,6 +2429,16 @@ export async function confirmPerson(personId) {
   }
 }
 
+// C: scenario clusters (time-continuous runs of photos in the same folder)
+export async function getScenarioClusters(gapSecs = null) {
+  try {
+    return await invoke('get_scenario_clusters', { gapSecs });
+  } catch (error) {
+    console.error('Failed to get scenario clusters:', error);
+    return [];
+  }
+}
+
 // delete a person (faces will have person_id set to null)
 export async function deletePerson(personId) {
   try {

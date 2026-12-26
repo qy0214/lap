@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Hủy",
       "back_to_grid": "Quay lại lưới",
       "confirm_cluster": "Đánh dấu đã xác nhận",
-      "cluster_confirmed": "Đã xác nhận"
+      "cluster_confirmed": "Đã xác nhận",
+      "view_sphere": "Dạng hình cầu",
+      "view_grid": "Dạng lưới",
+      "sphere_hint": "Kéo để xoay · Shift+nhấp để chọn",
+      "scenario_view": "Phân cảnh",
+      "scenario_empty": "Không có phân cảnh"
     },
     "tag": {
       "rename": "Đổi tên",

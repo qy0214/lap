@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Отмена",
       "back_to_grid": "Назад к сетке",
       "confirm_cluster": "Отметить как проверенное",
-      "cluster_confirmed": "Проверено"
+      "cluster_confirmed": "Проверено",
+      "view_sphere": "Сферический вид",
+      "view_grid": "Сетка",
+      "sphere_hint": "Перетащите для вращения · Shift+щёлчок для выбора",
+      "scenario_view": "Сцены",
+      "scenario_empty": "Нет сцен"
     },
     "tag": {
       "rename": "Переименовать",

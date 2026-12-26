@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "キャンセル",
       "back_to_grid": "グリッドに戻る",
       "confirm_cluster": "確認済みにする",
-      "cluster_confirmed": "確認済み"
+      "cluster_confirmed": "確認済み",
+      "view_sphere": "3D 球体",
+      "view_grid": "グリッド表示",
+      "sphere_hint": "ドラッグで回転 · Shift+クリックで選択",
+      "scenario_view": "シーン",
+      "scenario_empty": "シーンがありません"
     },
     "tag": {
       "rename": "名前を変更",

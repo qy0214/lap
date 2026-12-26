@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "Скасувати",
       "back_to_grid": "Назад до сітки",
       "confirm_cluster": "Позначити як перевірене",
-      "cluster_confirmed": "Перевірено"
+      "cluster_confirmed": "Перевірено",
+      "view_sphere": "Сферичний вид",
+      "view_grid": "Сітка",
+      "sphere_hint": "Перетягніть для обертання · Shift+клік для вибору",
+      "scenario_view": "Сцени",
+      "scenario_empty": "Немає сцен"
     },
     "tag": {
       "rename": "Перейменувати",

@@ -864,7 +864,12 @@
       "merge_dialog_cancel": "إلغاء",
       "back_to_grid": "العودة إلى الشبكة",
       "confirm_cluster": "وضع علامة كمُراجَع",
-      "cluster_confirmed": "مُراجَع"
+      "cluster_confirmed": "مُراجَع",
+      "view_sphere": "عرض كروي",
+      "view_grid": "عرض شبكي",
+      "sphere_hint": "اسحب للتدوير · Shift+نقرة للتحديد",
+      "scenario_view": "السيناريوهات",
+      "scenario_empty": "لا توجد سيناريوهات"
     },
     "tag": {
       "rename": "إعادة تسمية",
