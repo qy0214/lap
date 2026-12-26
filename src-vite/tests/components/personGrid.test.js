@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
 
-const { invoke, getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge, confirmPerson } =
+const { invoke, getPersonsPage, getPersons, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge, confirmPerson } =
   vi.hoisted(() => ({
     invoke: vi.fn(async () => null),
     getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
+    getPersons: vi.fn(async () => []),
     hasPersonMergeUndo: vi.fn(async () => false),
     mergePersonsBatch: vi.fn(async () => null),
     undoLastPersonMerge: vi.fn(async () => 0),
@@ -25,6 +26,7 @@ vi.mock('@/common/config', async () => {
 });
 vi.mock('@/common/api', () => ({
   getPersonsPage,
+  getPersons,
   hasPersonMergeUndo,
   undoLastPersonMerge,
   mergePersonsBatch,
@@ -81,6 +83,10 @@ describe('PersonGrid', () => {
     mergePersonsBatch.mockResolvedValue(null);
     undoLastPersonMerge.mockReset();
     undoLastPersonMerge.mockResolvedValue(0);
+    getPersons.mockReset();
+    getPersons.mockResolvedValue([]);
+    confirmPerson.mockReset();
+    confirmPerson.mockResolvedValue(1);
     // The toast store is shared between the cases.
     useToast().items.splice(0);
     config.settings.personSort = 0;
@@ -416,6 +422,10 @@ describe('PersonGrid', () => {
       batch_id: 'b1', target_id: 8, merged_persons: 1, moved_faces: 2,
     });
     const revision = usePersonBrowse().revision.value;
+    // The survivor picker covers the WHOLE library (getPersons), not just the
+    // loaded grid page: the right target is usually not on screen yet.
+    const third = { id: 9, name: 'Carol', count: 1, thumbnail: null };
+    getPersons.mockResolvedValue([CLUSTER, second, third]);
 
     const wrapper = mountGrid();
     await flushPromises();
@@ -426,8 +436,8 @@ describe('PersonGrid', () => {
     const dialog = wrapper.findComponent(MergeIntoDialog);
     expect(dialog.exists()).toBe(true);
     expect(dialog.props('source').id).toBe(7);
-    // The source itself is not a candidate survivor.
-    expect(dialog.props('clusters').map((cluster) => cluster.id)).toEqual([8]);
+    await flushPromises();
+    expect(dialog.props('clusters').map((cluster) => cluster.id)).toEqual([8, 9]);
 
     dialog.vm.$emit('confirm', { targetId: 8 });
     await flushPromises();

@@ -166,7 +166,7 @@
     <MergeIntoDialog
       v-if="mergeIntoSource"
       :source="mergeIntoSource"
-      :clusters="clusters.filter((item) => item.id !== mergeIntoSource?.id)"
+      :clusters="mergeIntoTargets"
       :busy="merging"
       @confirm="confirmMergeInto"
       @cancel="mergeIntoSource = null"
@@ -227,6 +227,7 @@ import PersonSphere from '@/components/PersonSphere.vue';
 import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import {
   confirmPerson,
+  getPersons,
   getPersonsPage,
   hasPersonMergeUndo,
   mergePersonsBatch,
@@ -379,10 +380,26 @@ function openCellMenu(cluster: Cluster, event: MouseEvent) {
 }
 
 const mergeIntoSource = ref<Cluster | null>(null);
+// The survivor picker must cover the whole library, not just the loaded grid
+// page: with a real library the right target is usually not on screen yet.
+const mergeIntoTargets = ref<Cluster[]>([]);
 
-function startMergeInto(cluster: Cluster) {
+async function startMergeInto(cluster: Cluster) {
   cellMenu.value = null;
   mergeIntoSource.value = cluster;
+  mergeIntoTargets.value = clusters.value.filter((item) => item.id !== cluster.id);
+  try {
+    const all = (await getPersons(config.settings.personSort)) as Cluster[] | null;
+    // An empty reply (or a race where the dialog already moved on) keeps the
+    // fallback list from the loaded page.
+    if (all && all.length > 0 && mergeIntoSource.value?.id === cluster.id) {
+      mergeIntoTargets.value = all.filter((item) => item.id !== cluster.id);
+    }
+  } catch (error) {
+    // The loaded page stays as the fallback list; the merge itself does not
+    // depend on the full fetch.
+    toast.error(String(error));
+  }
 }
 
 async function confirmMergeInto(payload: { targetId: number }) {
