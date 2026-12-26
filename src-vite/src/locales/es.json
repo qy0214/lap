@@ -2009,7 +2009,12 @@
         "confirm_title": "Descargar paquete de modelos faciales",
         "confirm_message": "Los pesos provienen de las releases oficiales de InsightFace en GitHub. Su licencia es solo para investigación no comercial; al descargar aceptas dichos términos. Tras la descarga se verifica un SHA-256 fijado antes de usarlos.",
         "confirm_ok": "Aceptar y descargar"
-      }
+      },
+      "model_algo_title": "Modelo y algoritmo utilizados",
+      "model_algo_fast": "Estándar: detector SCRFD-500MF + embedding MobileFaceNet (similitud coseno 512-d) — los mismos modelos que incluye Lap original.",
+      "model_algo_acc": "Alta precisión: detector SCRFD-10GF + embedding ArcFace ResNet50 — usado por «Indexación de alta precisión»; descargue antes el paquete en «Componentes y modelos».",
+      "threshold_meaning": "El umbral es el radio de fusión del clustering (distancia coseno; el número tras cada opción): más bajo = más estricto — más personas, menos fusiones erróneas; más alto = más laxo.",
+      "threshold_indep": "El modelo decide «quién es quién»; el umbral decide «cuánta similitud cuenta como la misma persona». Son independientes: cambiar de modelo nunca altera su umbral."
     },
     "about": {
       "title": "Acerca de",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Componentes y modelos",
+      "subtitle": "Nada de esto viene con el instalador: cada elemento se descarga de su canal oficial y se verifica con sumas SHA-256 fijadas. Instale, consulte o elimine aquí.",
+      "clip_title": "Modelo multilingüe de búsqueda de imágenes",
+      "clip_hint": "El modelo por defecto solo entiende descripciones en inglés. El modelo multilingüe (CLIP, del canal de releases oficial de Lap original, ~155 MB) añade chino y otros idiomas.",
+      "moved_hint": "Las descargas y eliminaciones se centralizan en la página «Componentes y modelos».",
+      "open": "Abrir"
     }
   },
   "face_model_pack": {

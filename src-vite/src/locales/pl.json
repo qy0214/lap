@@ -2009,7 +2009,12 @@
         "confirm_title": "Pobierz pakiet modeli twarzy",
         "confirm_message": "Wagi pochodzą z oficjalnych wydań InsightFace na GitHub. Licencja dotyczy wyłącznie badań niekomercyjnych; pobierając, akceptujesz te warunki. Po pobraniu przed użyciem wykonywana jest weryfikacja SHA-256.",
         "confirm_ok": "Zgadzam się i pobieram"
-      }
+      },
+      "model_algo_title": "Używany model i algorytm",
+      "model_algo_fast": "Standard: detektor SCRFD-500MF + embedding MobileFaceNet (podobieństwo cosinusowe 512-wym.) — te same modele, które dołącza Lap (upstream).",
+      "model_algo_acc": "Wysoka dokładność: detektor SCRFD-10GF + embedding ArcFace ResNet50 — dla „Indeksowania wysokiej dokładności”; najpierw pobierz pakiet na „Komponenty i modele”.",
+      "threshold_meaning": "Próg to promień łączenia w klastrowaniu (odległość cosinusowa; liczba po każdej opcji): niższy = surowiej — więcej osób, mniej błędnych połączeń; wyższy = luźniej.",
+      "threshold_indep": "Model decyduje „kto jest kim”; próg decyduje „jak duże podobieństwo oznacza tę samą osobę”. Są niezależne: zmiana modelu nigdy nie zmienia Twojego progu."
     },
     "about": {
       "title": "Informacje",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Komponenty i modele",
+      "subtitle": "Żaden z tych elementów nie jest dołączony do instalatora: każdy pobierany jest z oficjalnego kanału dystrybucji i weryfikowany ustalonymi sumami SHA-256. Instalacja, status i usuwanie — tutaj.",
+      "clip_title": "Wielojęzyczny model wyszukiwania obrazów",
+      "clip_hint": "Model domyślny rozumie tylko angielskie opisy. Model wielojęzyczny (CLIP, z oficjalnego kanału wydań Lap, ~155 MB) dodaje chiński i inne języki.",
+      "moved_hint": "Pobieranie i usuwanie zebrano na stronie „Komponenty i modele“.",
+      "open": "Otwórz"
     }
   },
   "face_model_pack": {

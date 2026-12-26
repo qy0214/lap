@@ -2009,7 +2009,12 @@
         "confirm_title": "顔モデルパックのダウンロード",
         "confirm_message": "重みは InsightFace 公式 GitHub リリースから提供され、ライセンスは非商用研究のみです。ダウンロードにより規約に同意したものとみなされます。ダウンロード後、使用前に SHA-256 検証を行います。",
         "confirm_ok": "同意してダウンロード"
-      }
+      },
+      "model_algo_title": "使用されるモデルとアルゴリズム",
+      "model_algo_fast": "標準：SCRFD-500MF 検出 + MobileFaceNet 埋め込み（512 次元コサイン類似度）— 上流 Lap 同梱のモデルと同一。",
+      "model_algo_acc": "高精度：SCRFD-10GF 検出 + ArcFace ResNet50 埋め込み — 「高精度インデックス」用。「コンポーネントとモデル」で高精度パックを先にダウンロードしてください。",
+      "threshold_meaning": "しきい値はクラスタリングの統合半径（コサイン距離、選択肢の後ろに数値を表示）：低いほど厳格 — 人数が多く誤統合が少ない、高いほど寛容。",
+      "threshold_indep": "モデルは「誰が誰か」を、しきい値は「どの程度似ていたら同一人物か」を決めます。両者は独立で、モデルを切り替えてもしきい値は変わりません。"
     },
     "about": {
       "title": "情報",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "コンポーネントとモデル",
+      "subtitle": "以下はインストーラーに同梱されません。いずれも公式の配布チャネルからダウンロードし、固定 SHA-256 で検証してから有効化します。ここで一括してインストール・状態確認・削除できます。",
+      "clip_title": "画像検索の多言語モデル",
+      "clip_hint": "既定のモデルは英語の説明のみ対応。多言語モデル（CLIP、上流 Lap の公式リリースチャネルから、約 155 MB）は中国語などの検索に対応します。",
+      "moved_hint": "ダウンロードと削除は「コンポーネントとモデル」ページに集約されました。",
+      "open": "開く"
     }
   },
   "face_model_pack": {

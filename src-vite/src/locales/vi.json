@@ -2009,7 +2009,12 @@
         "confirm_title": "Tải gói mô hình khuôn mặt",
         "confirm_message": "Trọng số đến từ bản phát hành GitHub chính thức của InsightFace. Giấy phép chỉ dành cho nghiên cứu phi thương mại; việc tải xuống đồng nghĩa chấp nhận các điều khoản đó. Sau khi tải, sẽ kiểm tra SHA-256 cố định trước khi sử dụng.",
         "confirm_ok": "Đồng ý và tải xuống"
-      }
+      },
+      "model_algo_title": "Mô hình và thuật toán đang dùng",
+      "model_algo_fast": "Tiêu chuẩn: bộ phát hiện SCRFD-500MF + embedding MobileFaceNet (độ tương đồng cosine 512 chiều) — cùng mô hình mà Lap thượng nguồn kèm theo.",
+      "model_algo_acc": "Chính xác cao: bộ phát hiện SCRFD-10GF + embedding ArcFace ResNet50 — dùng cho „Lập chỉ mục chính xác cao“; hãy tải gói trước tại „Thành phần và mô hình“.",
+      "threshold_meaning": "Ngưỡng là bán kính gộp của phân cụm (khoảng cách cosine; số sau mỗi lựa chọn): thấp hơn = nghiêm ngặt hơn — nhiều người hơn, ít gộp sai hơn; cao hơn = nới lỏng hơn.",
+      "threshold_indep": "Mô hình quyết định „ai là ai“; ngưỡng quyết định „giống nhau bao nhiêu thì tính là cùng một người“. Hai thứ độc lập: đổi mô hình không bao giờ đổi ngưỡng của bạn."
     },
     "about": {
       "title": "Giới thiệu",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Thành phần và mô hình",
+      "subtitle": "Không mục nào đi kèm bộ cài: mỗi mục tải từ kênh phân phối chính thức của nó và được xác minh bằng tổng kiểm tra SHA-256 cố định. Cài đặt, xem trạng thái hoặc gỡ bỏ tại đây.",
+      "clip_title": "Mô hình đa ngôn ngữ cho tìm kiếm ảnh",
+      "clip_hint": "Mô hình mặc định chỉ hiểu mô tả tiếng Anh. Mô hình đa ngôn ngữ (CLIP, từ kênh phát hành chính thức của Lap thượng nguồn, ~155 MB) thêm tiếng Trung và các ngôn ngữ khác.",
+      "moved_hint": "Tải xuống và gỡ bỏ đã tập trung tại trang „Thành phần và mô hình“.",
+      "open": "Mở"
     }
   },
   "face_model_pack": {

@@ -2009,7 +2009,12 @@
         "confirm_title": "Gesichtsmodellpaket herunterladen",
         "confirm_message": "Die Gewichte stammen aus den offiziellen InsightFace-GitHub-Releases. Ihre Lizenz gilt nur für nicht-kommerzielle Forschung; mit dem Download akzeptieren Sie diese Bedingungen. Nach dem Download wird vor der Nutzung eine SHA-256-Prüfung durchgeführt.",
         "confirm_ok": "Zustimmen und herunterladen"
-      }
+      },
+      "model_algo_title": "Verwendetes Modell und Algorithmus",
+      "model_algo_fast": "Standard: SCRFD-500MF-Detektor + MobileFaceNet-Embedding (512-dim. Kosinusähnlichkeit) — dieselben Modelle, die Upstream Lap beilegt.",
+      "model_algo_acc": "Hohe Präzision: SCRFD-10GF-Detektor + ArcFace-ResNet50-Embedding — für „Hochpräzisions-Indexierung“; zuerst das Hochpräzisionspaket auf „Komponenten & Modelle“ herunterladen.",
+      "threshold_meaning": "Der Schwellenwert ist der Verschmelzungsradius beim Clustering (Kosinusdistanz; die Zahl hinter jeder Option): niedriger = strenger — mehr Personen, weniger Fehlverschmelzungen; höher = lockerer.",
+      "threshold_indep": "Das Modell entscheidet „wer wer ist“, der Schwellenwert „wie ähnlich zählt als dieselbe Person“. Beides ist unabhängig: Ein Modellwechsel ändert Ihre Schwelle nie."
     },
     "about": {
       "title": "Über",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Komponenten & Modelle",
+      "subtitle": "Nichts davon liegt dem Installer bei: Alles wird aus dem jeweiligen offiziellen Vertriebskanal geladen und vor der Nutzung gegen feste SHA-256-Prüfsummen verifiziert. Hier können Sie zentral installieren, Status prüfen oder entfernen.",
+      "clip_title": "Mehrsprachiges Modell für Bildersuche",
+      "clip_hint": "Das Standardmodell versteht nur englische Beschreibungen. Das mehrsprachige Modell (CLIP, aus dem offiziellen Release-Kanal von Upstream Lap, ca. 155 MB) unterstützt Chinesisch und weitere Sprachen.",
+      "moved_hint": "Downloads und Entfernungen sind auf der Seite „Komponenten & Modelle“ gebündelt.",
+      "open": "Öffnen"
     }
   },
   "face_model_pack": {

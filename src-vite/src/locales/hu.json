@@ -2009,7 +2009,12 @@
         "confirm_title": "Arcmodell-csomag letöltése",
         "confirm_message": "A súlyok az InsightFace hivatalos GitHub-kiadásaiból származnak. Licencük csak nem kereskedelmi kutatásra szól; a letöltéssel elfogadja ezeket a feltételeket. Letöltés után használat előtt SHA-256 ellenőrzés történik.",
         "confirm_ok": "Elfogadom és letöltöm"
-      }
+      },
+      "model_algo_title": "Használt modell és algoritmus",
+      "model_algo_fast": "Standard: SCRFD-500MF detektor + MobileFaceNet embedding (512-dim. koszinusz hasonlóság) — ugyanazok a modellek, amelyeket az upstream Lap mellékel.",
+      "model_algo_acc": "Nagy pontosság: SCRFD-10GF detektor + ArcFace ResNet50 embedding — a „Nagy pontosságú indexelés“ használja; előbb töltse le a csomagot a „Komponensek és modellek“ oldalon.",
+      "threshold_meaning": "A küszöb a klaszterezés összeolvasztási sugara (koszinusz távolság; minden opció után szám): alacsonyabb = szigorúbb — több személy, kevesebb hibás összeolvasztás; magasabb = engedékenyebb.",
+      "threshold_indep": "A modell dönti el „ki ki kicsoda”; a küszöb dönti el „mennyire hasonló számít ugyanannak a személynek”. Kettő független: modellváltás sosem változtatja meg a küszöböt."
     },
     "about": {
       "title": "Névjegy",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Komponensek és modellek",
+      "subtitle": "Egyik sem jár a telepítővel: mindegyik a hivatalos terjesztési csatornáról töltődik le, és rögzített SHA-256 ellenőrzőösszegekkel igazolásra kerül. Telepítés, állapot és eltávolítás — itt.",
+      "clip_title": "Többnyelvű képkeresési modell",
+      "clip_hint": "Az alapértelmezett modell csak angol leírásokat ért. A többnyelvű modell (CLIP, az upstream Lap hivatalos kiadási csatornájáról, ~155 MB) kínai és további nyelveket támogat.",
+      "moved_hint": "A letöltések és eltávolítások a „Komponensek és modellek“ oldalon összpontosulnak.",
+      "open": "Megnyitás"
     }
   },
   "face_model_pack": {

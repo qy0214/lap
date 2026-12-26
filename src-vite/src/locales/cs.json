@@ -2009,7 +2009,12 @@
         "confirm_title": "Stáhnout balíček modelů obličejů",
         "confirm_message": "Váhy pocházejí z oficiálních vydání InsightFace na GitHub. Licence je pouze pro nekomerční výzkum; stažením tyto podmínky přijímáte. Po stažení se před použitím provádí ověření SHA-256.",
         "confirm_ok": "Souhlasím a stáhnout"
-      }
+      },
+      "model_algo_title": "Použitý model a algoritmus",
+      "model_algo_fast": "Standard: detektor SCRFD-500MF + embedding MobileFaceNet (kosínusová podobnost, 512-dim.) — stejné modely, které přikládá původní Lap.",
+      "model_algo_acc": "Vysoká přesnost: detektor SCRFD-10GF + embedding ArcFace ResNet50 — pro „Indexování s vysokou přesností“; nejdřív stáhněte balíček na „Komponenty a modely“.",
+      "threshold_meaning": "Práh je poloměr slučování při klastru (kosínusová vzdálenost; číslo za každou volbou): nižší = přísněji — více osob, méně chybných sloučení; vyšší = volněji.",
+      "threshold_indep": "Model rozhoduje „kdo je kdo“; práh rozhoduje „jak velká podobnost znamená tutéž osobu“. Jsou nezávislé: změna modelu nikdy nemění váš práh."
     },
     "about": {
       "title": "O aplikaci",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Komponenty a modely",
+      "subtitle": "Nic z toho není součástí instalátoru: vše se stahuje z oficiálního distribučního kanálu a před použitím se ověří pevnými kontrolními součty SHA-256. Instalace, stav i odstranění — zde.",
+      "clip_title": "Vícejazyčný model vyhledávání obrázků",
+      "clip_hint": "Výchozí model rozumí jen anglickým popisům. Vícejazyčný model (CLIP, z oficiálního kanálu vydání Lap, ~155 MB) přidává češtinu a další jazyky.",
+      "moved_hint": "Stažení a odstranění jsou soustředěny na stránce „Komponenty a modely“.",
+      "open": "Otevřít"
     }
   },
   "face_model_pack": {

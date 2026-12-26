@@ -2009,7 +2009,12 @@
         "confirm_title": "Télécharger un pack de modèles faciaux",
         "confirm_message": "Les poids proviennent des releases GitHub officielles d'InsightFace. Leur licence est réservée à la recherche non commerciale ; le téléchargement vaut acceptation de ces conditions. Après téléchargement, une vérification SHA-256 est effectuée avant utilisation.",
         "confirm_ok": "Accepter et télécharger"
-      }
+      },
+      "model_algo_title": "Modèle et algorithme utilisés",
+      "model_algo_fast": "Standard : détecteur SCRFD-500MF + embedding MobileFaceNet (similarité cosinus 512-d) — les mêmes modèles que ceux fournis par Lap amont.",
+      "model_algo_acc": "Haute précision : détecteur SCRFD-10GF + embedding ArcFace ResNet50 — utilisé par « Indexation haute précision » ; téléchargez d'abord le pack sur « Composants & modèles ».",
+      "threshold_meaning": "Le seuil est le rayon de fusion du clustering (distance cosinus ; le nombre après chaque option) : plus bas = plus strict — plus de personnes, moins de fusions erronées ; plus haut = plus souple.",
+      "threshold_indep": "Le modèle décide « qui est qui » ; le seuil décide « à quel point il faut se ressembler pour être la même personne ». Les deux sont indépendants : changer de modèle ne modifie jamais votre seuil."
     },
     "about": {
       "title": "À propos",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Composants & modèles",
+      "subtitle": "Rien de tout cela n'est inclus dans l'installateur : chaque élément est téléchargé depuis son canal de distribution officiel et vérifié par des sommes SHA-256 figées. Installez, consultez ou supprimez ici.",
+      "clip_title": "Modèle multilingue de recherche d'images",
+      "clip_hint": "Le modèle par défaut ne comprend que les descriptions en anglais. Le modèle multilingue (CLIP, depuis le canal de releases officiel de Lap amont, ~155 Mo) ajoute le chinois et d'autres langues.",
+      "moved_hint": "Téléchargements et suppressions sont regroupés sur la page « Composants & modèles ».",
+      "open": "Ouvrir"
     }
   },
   "face_model_pack": {

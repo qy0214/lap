@@ -2009,7 +2009,12 @@
         "confirm_title": "Descarregar pacote de modelos faciais",
         "confirm_message": "Os pesos provêm das versões oficiais do InsightFace no GitHub. A licença é apenas para investigação não comercial; ao descarregar aceita esses termos. Após o download é verificada uma checksum SHA-256 antes de usar.",
         "confirm_ok": "Aceitar e descarregar"
-      }
+      },
+      "model_algo_title": "Modelo e algoritmo utilizados",
+      "model_algo_fast": "Padrão: detetor SCRFD-500MF + embedding MobileFaceNet (similaridade de cosseno 512-dim) — os mesmos modelos que o Lap original inclui.",
+      "model_algo_acc": "Alta precisão: detetor SCRFD-10GF + embedding ArcFace ResNet50 — usado por «Indexação de alta precisão»; descarregue primeiro o pacote em «Componentes e modelos».",
+      "threshold_meaning": "O limiar é o raio de fusão do agrupamento (distância de cosseno; o número após cada opção): mais baixo = mais rigoroso — mais pessoas, menos fusões erradas; mais alto = mais flexível.",
+      "threshold_indep": "O modelo decide «quem é quem»; o limiar decide «quanta semelhança conta como a mesma pessoa». São independentes: mudar de modelo nunca altera o seu limiar."
     },
     "about": {
       "title": "Sobre",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Componentes e modelos",
+      "subtitle": "Nada disto acompanha o instalador: cada item é descarregado do respetivo canal oficial e verificado com checksums SHA-256 fixados. Instale, consulte ou remova aqui.",
+      "clip_title": "Modelo multilingue de pesquisa de imagens",
+      "clip_hint": "O modelo predefinido só compreende descrições em inglês. O modelo multilingue (CLIP, do canal de releases oficial do Lap original, ~155 MB) acrescenta chinês e outros idiomas.",
+      "moved_hint": "Descarregamentos e remoções foram concentrados na página «Componentes e modelos».",
+      "open": "Abrir"
     }
   },
   "face_model_pack": {

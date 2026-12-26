@@ -2009,7 +2009,12 @@
         "confirm_title": "Yüz model paketi indir",
         "confirm_message": "Ağırlıklar InsightFace resmi GitHub sürümlerinden sağlanır. Lisansları yalnızca ticari olmayan araştırma içindir; indirerek bu koşulları kabul edersiniz. İndirmeden sonra kullanım öncesinde sabitlenmiş SHA-256 doğrulaması yapılır.",
         "confirm_ok": "Onayla ve indir"
-      }
+      },
+      "model_algo_title": "Kullanılan model ve algoritma",
+      "model_algo_fast": "Standart: SCRFD-500MF dedektörü + MobileFaceNet embedding (512-boyutlu kosinüs benzerliği) — upstream Lap'ın eklediği modellerle aynı.",
+      "model_algo_acc": "Yüksek doğruluk: SCRFD-10GF dedektörü + ArcFace ResNet50 embedding — „Yüksek doğruluklu indeksleme“ tarafından kullanılır; önce „Bileşenler ve modeller“ sayfasından paketi indirin.",
+      "threshold_meaning": "Eşik, kümelemedeki birleştirme yarıçapıdır (kosinüs mesafesi; her seçeneğin ardından sayı): düşük = daha katı — daha çok kişi, daha az hatalı birleştirme; yüksek = daha gevşek.",
+      "threshold_indep": "Model „kim kimdir“e karar verir; eşik „ne kadar benzerlik aynı kişi sayılır“a karar verir. İkisi bağımsızdır: model değiştirmek eşiğinizi asla değiştirmez."
     },
     "about": {
       "title": "Hakkında",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Bileşenler ve modeller",
+      "subtitle": "Aşağıdakilerin hiçbiri kurulum paketine dahil değildir: her biri kendi resmi dağıtım kanalından indirilir ve sabitlenmiş SHA-256 sağlama toplamlarıyla doğrulanır. Kurulum, durum ve kaldırma burada.",
+      "clip_title": "Çok dilli görsel arama modeli",
+      "clip_hint": "Varsayılan model yalnızca İngilizce açıklamaları anlar. Çok dilli model (CLIP, upstream Lap'ın resmi sürüm kanalından, ~155 MB) Çince ve diğer dilleri ekler.",
+      "moved_hint": "İndirme ve kaldırma işlemleri „Bileşenler ve modeller“ sayfasında toplandı.",
+      "open": "Aç"
     }
   },
   "face_model_pack": {

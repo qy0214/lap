@@ -529,6 +529,13 @@
                 </div>
                 <div class="ui-section-label-desp">{{ $t('settings.face_recognition.cluster_threshold_hint') }}</div>
                 <div v-if="clusterThresholdSummary" class="ui-section-label-desp">{{ clusterThresholdSummary }}</div>
+                <div class="mt-1 text-xs leading-5 opacity-80 border-s-2 border-base-content/20 ps-2">
+                  <div class="font-medium">{{ $t('settings.face_recognition.model_algo_title') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_algo_fast') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_algo_acc') }}</div>
+                  <div class="mt-1">{{ $t('settings.face_recognition.threshold_meaning') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.threshold_indep') }}</div>
+                </div>
               </div>
               <div class="flex flex-col items-end gap-1 shrink-0">
                 <select class="select select-bordered select-sm min-w-32" v-model="config.settings.face.clusterThresholdIndex" :disabled="!config.settings.face.enabled">
@@ -568,96 +575,15 @@
             </div>
             <div v-if="config.settings.face.enabled" class="ui-section-row">
               <div class="flex flex-col gap-0.5 ui-section-label">
-                <div>{{ $t('settings.face_recognition.cuda_pack') }}</div>
-                <div class="ui-section-label-desp">{{ cudaPackStatusText }}</div>
+                <div>{{ $t('settings.face_recognition.cuda_pack') }} · {{ $t('settings.face_recognition.model_packs.title') }}</div>
+                <div class="ui-section-label-desp">{{ $t('settings.components.moved_hint') }}</div>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button
-                  v-if="!cudaPackInstalled"
-                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                  :disabled="cudaPackBusy"
-                  @click="installCudaPack"
-                >
-                  <span v-if="cudaPackBusy" class="loading loading-spinner loading-xs"></span>
-                  <span v-else>{{ $t('settings.face_recognition.cuda_pack_download') }}</span>
-                </button>
-                <button
-                  v-else
-                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                  :disabled="cudaPackBusy"
-                  @click="removeCudaPack"
-                >
-                  {{ $t('settings.face_recognition.cuda_pack_remove') }}
-                </button>
-              </div>
-            </div>
-            <!-- face model packs: not bundled (non-commercial license); the
-                 benchmark numbers are official public academic results from
-                 the insightface model zoo, compared against the fast pack
-                 that upstream Lap ships. -->
-            <div v-if="config.settings.face.enabled" class="ui-section-row">
-              <div class="flex flex-col gap-2 ui-section-label min-w-0">
-                <div>{{ $t('settings.face_recognition.model_packs.title') }}</div>
-                <div class="ui-section-label-desp">{{ $t('settings.face_recognition.model_packs.hint') }}</div>
-                <div class="text-xs leading-5 opacity-80 border-s-2 border-base-content/20 ps-2">
-                  <div class="font-medium">{{ $t('settings.face_recognition.model_packs.fast_name') }}</div>
-                  <div>{{ $t('settings.face_recognition.model_packs.fast_desc') }}</div>
-                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.fast_bench') }}</div>
-                  <div class="mt-1.5 font-medium">{{ $t('settings.face_recognition.model_packs.accurate_name') }}</div>
-                  <div>{{ $t('settings.face_recognition.model_packs.accurate_desc') }}</div>
-                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.accurate_bench') }}</div>
-                  <div class="mt-1.5 opacity-70">{{ $t('settings.face_recognition.model_packs.speed_note') }}</div>
-                </div>
-              </div>
-              <div class="flex flex-col items-end gap-2 shrink-0">
-                <div class="flex items-center gap-2">
-                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.fast_label') }}</span>
-                  <span
-                    class="text-xs"
-                    :class="facePackStatus?.fast_installed ? 'text-success' : 'opacity-50'"
-                  >{{ facePackStatus?.fast_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
-                  <button
-                    v-if="!facePackStatus?.fast_installed"
-                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                    :disabled="facePackBusy"
-                    @click="askInstallFaceModelPack('fast')"
-                  >
-                    {{ $t('settings.face_recognition.model_packs.download') }}
-                  </button>
-                  <button
-                    v-else
-                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                    :disabled="facePackBusy"
-                    @click="removeFaceModelPack('fast')"
-                  >
-                    {{ $t('settings.face_recognition.model_packs.remove') }}
-                  </button>
-                </div>
-                <div class="flex items-center gap-2">
-                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.accurate_label') }}</span>
-                  <span
-                    class="text-xs"
-                    :class="facePackStatus?.accurate_installed ? 'text-success' : 'opacity-50'"
-                  >{{ facePackStatus?.accurate_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
-                  <button
-                    v-if="!facePackStatus?.accurate_installed"
-                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                    :disabled="facePackBusy"
-                    @click="askInstallFaceModelPack('accurate')"
-                  >
-                    {{ $t('settings.face_recognition.model_packs.download') }}
-                  </button>
-                  <button
-                    v-else
-                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
-                    :disabled="facePackBusy"
-                    @click="removeFaceModelPack('accurate')"
-                  >
-                    {{ $t('settings.face_recognition.model_packs.remove') }}
-                  </button>
-                </div>
-                <div v-if="facePackProgress" class="text-xs opacity-70">{{ facePackProgress }}</div>
-              </div>
+              <button
+                class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70 shrink-0"
+                @click="config.settings.tabIndex = SETTINGS_TAB.COMPONENTS"
+              >
+                {{ $t('settings.components.open') }}
+              </button>
             </div>
           </div>
         </div>
@@ -919,6 +845,166 @@
             <SettingsAbout />
         </div>
 
+        <!-- Components & Models Tab: every non-bundled download in one place.
+             All of them come from their respective official distribution
+             channels and are verified by pinned SHA-256 checksums. -->
+        <div v-else-if="config.settings.tabIndex === SETTINGS_TAB.COMPONENTS" class="flex flex-col space-y-2">
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.components.title') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div class="ui-section-label-desp">{{ $t('settings.components.subtitle') }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- face model packs (insightface weights, on-demand official download) -->
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.face_recognition.model_packs.title') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="flex flex-col gap-2 ui-section-label min-w-0">
+                <div class="text-xs leading-5 opacity-80 border-s-2 border-base-content/20 ps-2">
+                  <div class="font-medium">{{ $t('settings.face_recognition.model_packs.fast_name') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_packs.fast_desc') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.fast_bench') }}</div>
+                  <div class="mt-1.5 font-medium">{{ $t('settings.face_recognition.model_packs.accurate_name') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_packs.accurate_desc') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.accurate_bench') }}</div>
+                  <div class="mt-1.5 opacity-70">{{ $t('settings.face_recognition.model_packs.speed_note') }}</div>
+                </div>
+              </div>
+              <div class="flex flex-col items-end gap-2 shrink-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.fast_label') }}</span>
+                  <span
+                    class="text-xs"
+                    :class="facePackStatus?.fast_installed ? 'text-success' : 'opacity-50'"
+                  >{{ facePackStatus?.fast_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
+                  <button
+                    v-if="!facePackStatus?.fast_installed"
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="askInstallFaceModelPack('fast')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.download') }}
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="removeFaceModelPack('fast')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.remove') }}
+                  </button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.accurate_label') }}</span>
+                  <span
+                    class="text-xs"
+                    :class="facePackStatus?.accurate_installed ? 'text-success' : 'opacity-50'"
+                  >{{ facePackStatus?.accurate_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
+                  <button
+                    v-if="!facePackStatus?.accurate_installed"
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="askInstallFaceModelPack('accurate')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.download') }}
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="removeFaceModelPack('accurate')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.remove') }}
+                  </button>
+                </div>
+                <div v-if="facePackProgress" class="text-xs opacity-70">{{ facePackProgress }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- CUDA accelerator pack (NVIDIA official redistribution endpoints) -->
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.face_recognition.cuda_pack') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div class="ui-section-label-desp">{{ cudaPackStatusText }}</div>
+                <div class="ui-section-label-desp opacity-70">{{ $t('settings.face_recognition.cuda_pack_hint') }}</div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="!cudaPackInstalled"
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :disabled="cudaPackBusy"
+                  @click="installCudaPack"
+                >
+                  <span v-if="cudaPackBusy" class="loading loading-spinner loading-xs"></span>
+                  <span v-else>{{ $t('settings.face_recognition.cuda_pack_download') }}</span>
+                </button>
+                <button
+                  v-else
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :disabled="cudaPackBusy"
+                  @click="removeCudaPack"
+                >
+                  {{ $t('settings.face_recognition.cuda_pack_remove') }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- multilingual image-search model (CLIP, from the upstream release channel) -->
+          <div class="ui-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.components.clip_title') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div class="ui-section-label-desp">{{ $t('settings.components.clip_hint') }}</div>
+                <div v-if="isDownloadingMultilingualModel" class="ui-section-label-desp">
+                  {{ $t('settings.image_search.downloading_multilingual_model') }} · {{ multilingualModelDownloadSizeText }}
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="!isMultilingualModelAvailable && !isDownloadingMultilingualModel"
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  @click="startMultilingualModelDownload(config.settings.imageSearch.model)"
+                >
+                  {{ $t('settings.image_search.download') }}
+                </button>
+                <button
+                  v-if="isDownloadingMultilingualModel"
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  :title="$t('image_viewer.toolbar.pause')"
+                  @click="cancelMultilingualImageSearchModelDownload"
+                >
+                  <IconClose class="w-3.5 h-3.5" />
+                </button>
+                <span
+                  v-if="isMultilingualModelAvailable && !isDownloadingMultilingualModel"
+                  class="text-xs text-success"
+                >{{ $t('settings.face_recognition.model_packs.installed') }}</span>
+              </div>
+            </div>
+            <div v-if="isDownloadingMultilingualModel" class="px-2 pt-1">
+              <progress
+                class="progress progress-primary h-1.5 w-full"
+                :value="multilingualModelDownloadProgress"
+                max="100"
+              ></progress>
+            </div>
+          </div>
+        </div>
+
       </div>
     </div>
 
@@ -1111,6 +1197,7 @@ const settingsTabs = [
   { id: SETTINGS_TAB.ADVANCED, label: 'settings.advanced.title' },
   { id: SETTINGS_TAB.SHORTCUTS, label: 'settings.shortcuts.title' },
   { id: SETTINGS_TAB.ABOUT, label: 'settings.about.title' },
+  { id: SETTINGS_TAB.COMPONENTS, label: 'settings.components.title' },
 ];
 const rawPreviewFields = [
   { key: 'rawPreviewSource', hint: 'preview_source_hint', options: ['embedded', 'rendered', 'brightened'] },
@@ -1713,10 +1800,16 @@ const syncImageSearchModelStatus = async () => {
 
 // Define the face cluster threshold options
 const faceClusterOptions = computed(() => {
-  const options = localeMsg.value.settings.face_recognition?.cluster_threshold_options || 
+  const options = localeMsg.value.settings.face_recognition?.cluster_threshold_options ||
     ['Very High', 'High', 'Medium', 'Low'];
-  // Map index as value since v-model is clusterThresholdIndex
-  return options.map((label: string, i: number) => ({ label, value: i }));
+  // Map index as value since v-model is clusterThresholdIndex. Append the
+  // actual merging radius so the choice is unambiguous (the numbers are the
+  // cosine-distance epsilons the clustering stops at).
+  const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
+  return options.map((label: string, i: number) => {
+    const value = Number(thresholds?.[i]);
+    return { label: Number.isFinite(value) ? `${label} · ${value.toFixed(2)}` : label, value: i };
+  });
 });
 
 // Effective acceleration path of the last face indexing run (null until one ran)

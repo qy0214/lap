@@ -2009,7 +2009,12 @@
         "confirm_title": "下載人臉模型包",
         "confirm_message": "權重來自 InsightFace 官方 GitHub 發布渠道，授權為僅限非商業研究；下載即表示接受該條款。下載完成後會先做 SHA-256 驗證再啟用。",
         "confirm_ok": "同意並下載"
-      }
+      },
+      "model_algo_title": "使用的模型與演算法",
+      "model_algo_fast": "標準檔：SCRFD-500MF 偵測 + MobileFaceNet 嵌入（512 維餘弦相似度）——與上游 Lap 自帶模型一致。",
+      "model_algo_acc": "高精度檔：SCRFD-10GF 偵測 + ArcFace ResNet50 嵌入——供「高精度建索引」使用，需先在「元件與模型」下載高精度模型包。",
+      "threshold_meaning": "閾值是聚類合併半徑（餘弦距離，每個選項後已標數值）：越低越嚴格——人物更多、誤合併更少；越高越寬鬆。",
+      "threshold_indep": "模型檔位決定「認得出誰是誰」，閾值決定「多像才算同一人」；兩者獨立，切換模型不會改動你選的閾值。"
     },
     "about": {
       "title": "關於",
@@ -2073,6 +2078,14 @@
       "cache_clear": "清空縮圖快取",
       "cache_confirm": "將刪除已快取的縮圖（可自動重建），目錄與照片本身不受影響。繼續？",
       "cache_done": "已清除 {count} 筆快取記錄，釋放 {size} MB"
+    },
+    "components": {
+      "title": "元件與模型",
+      "subtitle": "以下內容都不隨安裝包附帶：全部從各自官方渠道下載，並經釘扎 SHA-256 驗證後啟用。可在此統一安裝、查看狀態或刪除。",
+      "clip_title": "圖片搜尋多語言模型",
+      "clip_hint": "預設模型只支援英文照片描述；多語言模型（CLIP，來自上游 Lap 官方發布渠道，約 155 MB）支援中文等多語言搜尋。",
+      "moved_hint": "下載與刪除已集中到「元件與模型」頁統一管理。",
+      "open": "開啟"
     }
   },
   "face_model_pack": {

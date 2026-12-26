@@ -125,6 +125,7 @@ export const SETTINGS_TAB = {
   SHORTCUTS: 7,
   ABOUT: 8,
   METADATA: 9,
+  COMPONENTS: 10, // every non-bundled download (face weights, CUDA pack, multilingual CLIP) in one place
 } as const;
 
 export type SettingsTab = (typeof SETTINGS_TAB)[keyof typeof SETTINGS_TAB];

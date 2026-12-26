@@ -2009,7 +2009,12 @@
         "confirm_title": "Download face model pack",
         "confirm_message": "The weights come from the official InsightFace GitHub releases. Their license is non-commercial research only; by downloading you accept those terms. The download is verified against a pinned SHA-256 checksum before use.",
         "confirm_ok": "Agree and download"
-      }
+      },
+      "model_algo_title": "Which model and algorithm is used",
+      "model_algo_fast": "Standard: SCRFD-500MF detector + MobileFaceNet embedding (512-d cosine similarity) — the same models upstream Lap ships.",
+      "model_algo_acc": "High accuracy: SCRFD-10GF detector + ArcFace ResNet50 embedding — used by the “High-accuracy indexing” entry; download the high-accuracy pack on the Components & models page first.",
+      "threshold_meaning": "The threshold is the clustering merge radius (cosine distance; the number after each option): lower = stricter — more people, fewer wrong merges; higher = looser.",
+      "threshold_indep": "The model decides “who is who”; the threshold decides “how similar counts as the same person”. They are independent: switching models never changes your threshold."
     },
     "about": {
       "title": "About",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Components & models",
+      "subtitle": "Nothing below ships with the installer: every item downloads from its official distribution channel and is verified by pinned SHA-256 checksums. Install, inspect or remove them here.",
+      "clip_title": "Multilingual image-search model",
+      "clip_hint": "The default image-search model only understands English descriptions. The multilingual model (CLIP, from the upstream Lap release channel, ~155 MB) adds Chinese and other languages.",
+      "moved_hint": "Downloads and removal have been consolidated on the Components & models page.",
+      "open": "Open"
     }
   },
   "face_model_pack": {

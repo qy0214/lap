@@ -2009,7 +2009,12 @@
         "confirm_title": "Scarica pacchetto modelli facciali",
         "confirm_message": "I pesi provengono dalle release GitHub ufficiali di InsightFace. La licenza è solo per ricerca non commerciale; scaricando accetti tali termini. Dopo il download viene verificato un SHA-256 bloccato prima dell'uso.",
         "confirm_ok": "Accetta e scarica"
-      }
+      },
+      "model_algo_title": "Modello e algoritmo utilizzati",
+      "model_algo_fast": "Standard: rilevatore SCRFD-500MF + embedding MobileFaceNet (similarità coseno 512-dim) — gli stessi modelli forniti da Lap upstream.",
+      "model_algo_acc": "Alta precisione: rilevatore SCRFD-10GF + embedding ArcFace ResNet50 — usato da «Indicizzazione ad alta precisione»; scarica prima il pacchetto su «Componenti e modelli».",
+      "threshold_meaning": "La soglia è il raggio di fusione del clustering (distanza coseno; il numero dopo ogni opzione): più bassa = più rigorosa — più persone, meno fusioni errate; più alta = più permissiva.",
+      "threshold_indep": "Il modello decide «chi è chi»; la soglia decide «quanta somiglianza conta come la stessa persona». Sono indipendenti: cambiare modello non modifica mai la tua soglia."
     },
     "about": {
       "title": "Informazioni",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Componenti e modelli",
+      "subtitle": "Nulla di ciò è incluso nell'installer: ogni elemento si scarica dal canale ufficiale di distribuzione e viene verificato con checksum SHA-256 fissati. Installa, controlla o rimuovi qui.",
+      "clip_title": "Modello multilingue per la ricerca immagini",
+      "clip_hint": "Il modello predefinito capisce solo descrizioni in inglese. Il modello multilingue (CLIP, dal canale di release ufficiale di Lap upstream, ~155 MB) aggiunge cinese e altre lingue.",
+      "moved_hint": "Download e rimozioni sono consolidati nella pagina «Componenti e modelli».",
+      "open": "Apri"
     }
   },
   "face_model_pack": {

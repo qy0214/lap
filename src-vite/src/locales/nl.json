@@ -2009,7 +2009,12 @@
         "confirm_title": "Gezichtsmodellpakket downloaden",
         "confirm_message": "De gewichten komen uit de officiële InsightFace GitHub-releases. Hun licentie geldt alleen voor niet-commercieel onderzoek; met het downloaden accepteert u die voorwaarden. Na downloaden wordt een vastgepinde SHA-256 gecontroleerd vóór gebruik.",
         "confirm_ok": "Akkoord en downloaden"
-      }
+      },
+      "model_algo_title": "Gebruikt model en algoritme",
+      "model_algo_fast": "Standaard: SCRFD-500MF-detector + MobileFaceNet-embedding (512-dim. cosinusgelijkenis) — dezelfde modellen die upstream Lap meelevert.",
+      "model_algo_acc": "Hoge nauwkeurigheid: SCRFD-10GF-detector + ArcFace-ResNet50-embedding — gebruikt door „Hoge-nauwkeurigheidsindexering“; download eerst het pakket op „Componenten & modellen“.",
+      "threshold_meaning": "De drempel is de samenvoegstraal bij clustering (cosinusafstand; het getal na elke optie): lager = strenger — meer personen, minder foutieve samenvoegingen; hoger = losser.",
+      "threshold_indep": "Het model bepaalt „wie wie is“; de drempel bepaalt „hoe gelijk hetzelfde persoon is“. Beide zijn onafhankelijk: een modelwissel verandert uw drempel nooit."
     },
     "about": {
       "title": "Over",
@@ -2073,6 +2078,14 @@
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
+    },
+    "components": {
+      "title": "Componenten & modellen",
+      "subtitle": "Geen enkel onderdeel zit bij het installatiepakket: alles wordt uit de officiële distributiekanaal gedownload en vóór gebruik gecontroleerd tegen vastgepinde SHA-256-sommen. Installeer, bekijk of verwijder hier centraal.",
+      "clip_title": "Meertalig model voor afbeeldingenzoeken",
+      "clip_hint": "Het standaardmodel begrijpt alleen Engelse beschrijvingen. Het meertalige model (CLIP, uit het officiële releasekanaal van upstream Lap, ~155 MB) voegt Chinees en andere talen toe.",
+      "moved_hint": "Downloads en verwijderingen zijn gebundeld op de pagina „Componenten & modellen“.",
+      "open": "Openen"
     }
   },
   "face_model_pack": {
