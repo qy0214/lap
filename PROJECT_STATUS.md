@@ -390,3 +390,4 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - 19 个 locale 同步 5 个新 key（`merge_into`/`grid_select_mode`/`grid_exit_select`/`grid_add_selection`/`merge_target_search`）。
 
 **门禁**：Rust 单测 **635 passed / 0 failed / 14 ignored**、clippy 0、unwrap 152≤152、cast 33/36/50；前端 typecheck×3 = 0、`test:all` 573、`test:component` 17 文件/**93 用例**（新增 4 条交互测试）、`test:locales` 2、`build` 通过。版本号按用户要求**保持 0.0.11**，修复后的包重新打齐（同版本重打包）。
+- **全量审计补充（c64ef20c）**：右键「合并到…」的幸存者列表原本只含网格已加载的分页行（每页 100 条），真实图库上正确目标常不在其中——已改为 `getPersons` 全量拉取（失败/为空时回退到已加载行），组件测试同步。已知边界：**拆分（split）的人工决策不粘**（拆出的未归组脸会重新进入机器聚类，确认后即受保护）；**撤销合并后**目标人物由合并自动打上的确认标记不会自动撤销（需 migration 40 在历史行快照 `target_reviewed_at`，见待办 P1）。
