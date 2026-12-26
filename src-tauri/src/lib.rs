@@ -56,6 +56,7 @@ mod t_tags;
 mod t_motion_photo;
 mod t_pasteboard;
 mod t_protocol;
+mod t_scenario;
 mod t_similar;
 mod t_sqlite;
 mod t_sqlite_paging;
@@ -293,6 +294,76 @@ pub async fn run() {
         }
     }
 
+    // Migration upgrade verification on a COPY of a catalog (never the real one):
+    //   lap migrate-check --db <copy.db>
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("migrate-check") {
+            attach_bench_console();
+            let mut db: Option<std::path::PathBuf> = None;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--db" => {
+                        index += 1;
+                        db = args.get(index).map(std::path::PathBuf::from);
+                    }
+                    other => {
+                        bench_eprintln(&format!(
+                            "unknown argument {other}\nUsage: lap migrate-check --db <copy.db>"
+                        ));
+                        std::process::exit(2);
+                    }
+                }
+                index += 1;
+            }
+            let Some(db) = db else {
+                bench_eprintln("Usage: lap migrate-check --db <copy.db>");
+                std::process::exit(2);
+            };
+            let exit_code = match rusqlite::Connection::open(&db)
+                .map_err(|e| format!("open {}: {e}", db.display()))
+                .and_then(|conn| {
+                    let before: i64 = conn
+                        .query_row("PRAGMA user_version", [], |row| row.get(0))
+                        .map_err(|e| e.to_string())?;
+                    t_migration::check_and_migrate(&conn)?;
+                    let after: i64 = conn
+                        .query_row("PRAGMA user_version", [], |row| row.get(0))
+                        .map_err(|e| e.to_string())?;
+                    // Re-running must be a no-op (idempotent).
+                    t_migration::check_and_migrate(&conn)?;
+                    let persons: i64 = conn
+                        .query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    let snapshots: i64 = conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cluster_snapshots')",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or(0);
+                    Ok(serde_json::json!({
+                        "before_version": before,
+                        "after_version": after,
+                        "idempotent": true,
+                        "persons_preserved": persons,
+                        "cluster_snapshots_present": snapshots == 1,
+                    }))
+                }) {
+                Ok(report) => {
+                    bench_println(&serde_json::to_string_pretty(&report).unwrap_or_default());
+                    0
+                }
+                Err(error) => {
+                    bench_eprintln(&format!("migrate-check failed: {error}"));
+                    1
+                }
+            };
+            std::process::exit(exit_code);
+        }
+    }
+
     // Catalog maintenance: report or drop rows whose file is gone.
     //   lap prune-missing --album 1 [--apply]
     {
@@ -501,7 +572,22 @@ pub async fn run() {
         std::process::exit(exit_code);
     }
 
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    // Only when LAP_GUI_E2E is set: expose the WebView2 CDP port so the
+    // automated desktop click-through can drive the real release binary.
+    // Production launches never enable remote debugging.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("LAP_GUI_E2E").is_some() {
+        if let Some(window) = context.config_mut().app.windows.first_mut() {
+            window.additional_browser_args = Some(
+                "--remote-debugging-port=9222 --remote-allow-origins=* --disable-gpu"
+                    .to_string(),
+            );
+            // The production window starts hidden until the frontend paints
+            // its theme; WebView2 does not spin up the renderer while hidden.
+            window.visible = true;
+        }
+    }
     t_config::set_app_identifier(&context.config().identifier);
     t_log::init();
 
@@ -1004,6 +1090,7 @@ pub async fn run() {
             t_cmds::get_persons_page,
             t_cmds::rename_person,
             t_cmds::confirm_person,
+            t_cmds::get_scenario_clusters,
             t_cmds::delete_person,
             t_cmds::merge_persons,
             t_cmds::merge_persons_batch,

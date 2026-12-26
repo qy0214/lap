@@ -72,6 +72,79 @@ fn parse_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
 /// Quality proxy stored in the face bbox JSON at indexing time. Older faces
 /// without the field fall back to box size × confidence, so existing libraries
 /// upgrade without a re-index.
+/// Pose / occlusion / minimum-size signals derived from the 5-point landmarks
+/// stored in the bbox JSON. All values are proxies (no pose classifier); they
+/// only down-weight dubious faces and never invent an identity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FaceQualitySignals {
+    pub yaw_proxy: f32,
+    pub pitch_proxy: f32,
+    pub occlusion_factor: f32,
+    pub pose_factor: f32,
+    pub min_face_ok: bool,
+}
+
+pub(crate) fn face_quality_signals(bbox: &str) -> FaceQualitySignals {
+    let mut signals = FaceQualitySignals {
+        yaw_proxy: 0.0,
+        pitch_proxy: 0.0,
+        occlusion_factor: 1.0,
+        pose_factor: 1.0,
+        min_face_ok: true,
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(bbox) else {
+        return signals;
+    };
+    let width = crate::t_face::eval_set::export::clamp_f32(
+        value.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    );
+    let height = crate::t_face::eval_set::export::clamp_f32(
+        value.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    );
+    signals.min_face_ok = width.min(height) >= t_common::MIN_FACE_PX;
+    let Some(points) = value.get("landmarks").and_then(|v| v.as_array()) else {
+        return signals;
+    };
+    if points.len() != 5 {
+        return signals;
+    }
+    let coords: Option<Vec<(f32, f32)>> = points
+        .iter()
+        .map(|p| {
+            Some((
+                crate::t_face::eval_set::export::clamp_f32(p.get("x").and_then(|v| v.as_f64())?),
+                crate::t_face::eval_set::export::clamp_f32(p.get("y").and_then(|v| v.as_f64())?),
+            ))
+        })
+        .collect();
+    let Some(p) = coords else {
+        return signals;
+    };
+    // 5-point order: left eye, right eye, nose, left mouth, right mouth.
+    let eye_dist = (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1).max(1.0);
+    let mouth_dist = (p[4].0 - p[3].0).hypot(p[4].1 - p[3].1);
+    let nose_to_eyes = ((p[0].0 + p[1].0) * 0.5 - p[2].0).hypot((p[0].1 + p[1].1) * 0.5 - p[2].1);
+    let eye_mid = ((p[0].0 + p[1].0) * 0.5, (p[0].1 + p[1].1) * 0.5);
+    let mouth_mid = ((p[3].0 + p[4].0) * 0.5, (p[3].1 + p[4].1) * 0.5);
+    // Yaw proxy: left-eye-to-nose vs nose-to-right-eye asymmetry.
+    let left_span = (p[2].0 - p[0].0).abs();
+    let right_span = (p[1].0 - p[2].0).abs();
+    signals.yaw_proxy = (left_span - right_span).abs() / eye_dist;
+    // Pitch proxy: nose offset from the eye/mouth midline.
+    let face_height = (mouth_mid.1 - eye_mid.1).abs().max(1.0);
+    let nose_expected_y = eye_mid.1 + face_height * 0.45;
+    signals.pitch_proxy = (p[2].1 - nose_expected_y).abs() / face_height;
+    // Occlusion proxy: collapsed mouth/eye span or implausible nose position.
+    let eye_ratio = (eye_dist / width.max(1.0) - 0.32).abs();
+    let mouth_ratio = (mouth_dist / eye_dist - 0.75).abs();
+    let nose_ratio = (nose_to_eyes / eye_dist - 0.55).abs();
+    signals.occlusion_factor = (1.0 - (eye_ratio * 0.8 + mouth_ratio * 0.7 + nose_ratio * 0.5))
+        .clamp(0.25, 1.0);
+    signals.pose_factor = (1.0 - signals.yaw_proxy * 0.45 - signals.pitch_proxy * 0.35)
+        .clamp(0.35, 1.0);
+    signals
+}
+
 pub(crate) fn parse_face_quality(bbox: &str) -> f32 {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(bbox) else {
         return 0.5;
@@ -79,6 +152,7 @@ pub(crate) fn parse_face_quality(bbox: &str) -> f32 {
     if let Some(quality) = value.get("quality").and_then(|v| v.as_f64()) {
         return (quality as f32).clamp(0.0, 1.0);
     }
+    let signals = face_quality_signals(bbox);
     let width = value.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let height = value.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let confidence = value.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
@@ -88,7 +162,9 @@ pub(crate) fn parse_face_quality(bbox: &str) -> f32 {
     } else {
         0.5
     };
-    (size_factor * confidence_factor).clamp(0.0, 1.0)
+    let min_face_gate = if signals.min_face_ok { 1.0 } else { 0.5 };
+    (size_factor * confidence_factor * signals.pose_factor * signals.occlusion_factor * min_face_gate)
+        .clamp(0.0, 1.0)
 }
 
 /// Folder hierarchy prior. Libraries are often organised into deeply nested
@@ -111,7 +187,7 @@ fn normalized_path_key(path: &str) -> String {
 /// Relative folder path below the album root, used only as an opaque grouping
 /// key. Returns None for files sitting directly in the album root. No name
 /// parsing, keyword filtering or semantic assumptions are applied.
-fn folder_prior_key(folder_path: &str, album_root: &str) -> Option<String> {
+pub(crate) fn folder_prior_key(folder_path: &str, album_root: &str) -> Option<String> {
     let folder_key = normalized_path_key(folder_path);
     if folder_key.is_empty() {
         return None;
@@ -867,6 +943,7 @@ pub fn evaluate_embedding_dataset(
         folder_keys: vec![None; n],
         folder_parents: Vec::new(),
         folder_depths: Vec::new(),
+        file_times: None,
         // The harness measures the clustering algorithm at the threshold it
         // is given. The per-library calibration is a separate mechanism with
         // its own tests, so it stays out of the comparison numbers.
@@ -1318,6 +1395,9 @@ pub struct ClusterCoreInputs {
     pub folder_keys: Vec<Option<usize>>,
     pub folder_parents: Vec<Option<usize>>,
     pub folder_depths: Vec<u32>,
+    /// Optional capture timestamps (seconds) aligned with `file_ids`, used as
+    /// a mild temporal-neighbourhood prior (P2-3). `None` in offline harnesses.
+    pub file_times: Option<Vec<Option<i64>>>,
     /// Whether the per-library threshold calibration may move the threshold.
     /// The user can turn it off; the default is on.
     pub auto_calibrate: bool,
@@ -1584,6 +1664,102 @@ fn cpu_candidate_lists(
     }
 }
 
+/// Mild temporal-neighbourhood prior for faces taken within two minutes.
+/// Missing timestamps or different files with identical timestamps (batch
+/// imports with no EXIF time) yield a neutral 1.0 so the prior cannot create
+/// spurious edges.
+fn temporal_near_boost(times: &[Option<i64>], file_ids: &[i64], i: usize, j: usize) -> f32 {
+    const TEMPORAL_NEAR_BOOST: f32 = 1.10;
+    const TEMPORAL_NEAR_WINDOW_SECS: i64 = 120;
+    if file_ids[i] == file_ids[j] {
+        return 1.0;
+    }
+    match (times[i], times[j]) {
+        (Some(a), Some(b))
+            if a > 0 && b > 0 && a != b && (a - b).abs() <= TEMPORAL_NEAR_WINDOW_SECS =>
+        {
+            TEMPORAL_NEAR_BOOST
+        }
+        _ => 1.0,
+    }
+}
+
+/// Density-connected micro-cluster labels (HDBSCAN-style mutual reachability).
+///
+/// Each eligible face gets a core distance from its k-nearest neighbour
+/// distances; two faces can only be linked when their mutual reachability
+/// distance `max(core_i, core_j, dist_ij)` stays within the threshold. Sparse
+/// bridge faces therefore raise the linkage cost and cannot silently chain
+/// two dense identities together. The result seeds Chinese Whispers as an
+/// initial label per node (no switch or compatibility layer).
+fn density_microcluster_labels(
+    n: usize,
+    eligible: &[bool],
+    candidate_lists: &[Vec<(usize, f32)>],
+    embeddings: &[Option<Vec<f32>>],
+    threshold: f32,
+) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let ra = find(parent, a);
+        let rb = find(parent, b);
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    }
+    // Core distance: distance to the farthest of the nearest neighbours that
+    // pass the threshold, defaulting to the threshold when there are none.
+    let mut core: Vec<f32> = vec![threshold; n];
+    let mut distances: Vec<(usize, f32)> = Vec::new();
+    for i in 0..n {
+        if !eligible[i] {
+            continue;
+        }
+        distances.clear();
+        for &(j, _) in &candidate_lists[i] {
+            if !eligible[j] {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (embeddings[i].as_deref(), embeddings[j].as_deref()) {
+                distances.push((j, cosine_distance(a, b)));
+            }
+        }
+        if distances.len() >= 2 {
+            // The second-nearest neighbour gives the local density scale
+            // without letting a single far bridge inflate a dense group's
+            // core distance.
+            distances.sort_by(|a, b| a.1.total_cmp(&b.1));
+            core[i] = distances[1].1;
+        }
+    }
+    for i in 0..n {
+        if !eligible[i] {
+            continue;
+        }
+        for &(j, _) in &candidate_lists[i] {
+            if j <= i || !eligible[j] {
+                continue;
+            }
+            let (Some(a), Some(b)) = (embeddings[i].as_deref(), embeddings[j].as_deref()) else {
+                continue;
+            };
+            let distance = cosine_distance(a, b);
+            let mutual = core[i].max(core[j]).max(distance);
+            if mutual <= threshold {
+                union(&mut parent, i, j);
+            }
+        }
+    }
+    (0..n).map(|i| find(&mut parent, i)).collect()
+}
+
 /// Pure clustering pipeline: quality-filtered HNSW k-NN graph -> Chinese
 /// Whispers -> quality-weighted centroid merge -> MIN_SAMPLES filter.
 /// Returns clusters as face-index lists; the caller owns naming and
@@ -1614,6 +1790,7 @@ where
         folder_keys: face_folder_keys,
         folder_parents,
         folder_depths,
+        file_times,
         auto_calibrate,
     } = inputs;
     let n = parsed_embeddings.len();
@@ -1782,6 +1959,19 @@ where
         drop(sorted_lists);
     }
 
+    // 4c. P2-3 temporal-neighbourhood prior: a mild boost on existing edges
+    // for faces captured within two minutes of each other (bursts / penholds).
+    // It never creates an edge or overrides the model's similarity threshold.
+    if let Some(times) = file_times {
+        if times.len() == n {
+            for (i, list) in candidate_lists.iter_mut().enumerate() {
+                for (j, weight) in list.iter_mut() {
+                    *weight *= temporal_near_boost(&times, &file_ids, i, *j);
+                }
+            }
+        }
+    }
+
     // 5. Build final graph from pruned candidate lists (edges already Top-K)
     let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
     for (i, candidates) in candidate_lists.iter().enumerate() {
@@ -1789,10 +1979,20 @@ where
             graph[i].push(Edge { to, weight });
         }
     }
-    drop(candidate_lists);
+
+    // 5b. HDBSCAN-style density micro-clusters (P1-2). Seed Chinese Whispers
+    // with density-connected components instead of singletons: the mutual
+    // reachability distance max(core_i, core_j, dist_ij) penalises sparse
+    // bridge points, so low-density chains cannot fuse two dense identities.
+    let mut labels = density_microcluster_labels(
+        n,
+        &eligible,
+        &candidate_lists,
+        &parsed_embeddings,
+        threshold,
+    );
 
     // 6. Stage 1: Chinese Whispers
-    let mut labels: Vec<usize> = (0..n).collect();
     let mut order: Vec<usize> = (0..n).collect();
     let max_iterations = 20;
 
@@ -2007,6 +2207,22 @@ where
         .iter()
         .map(|(face_id, ..)| face_to_custom_person.get(face_id).copied())
         .collect();
+    // P2-3: capture timestamps for the temporal-neighbourhood prior. A missing
+    // or disabled column simply leaves all times absent (neutral prior).
+    let mut times_by_file: HashMap<i64, i64> = HashMap::new();
+    if let Ok(conn) = crate::t_sqlite::open_conn()
+        && let Ok(mut stmt) =
+            conn.prepare("SELECT id, taken_date FROM afiles WHERE taken_date IS NOT NULL AND taken_date > 0")
+        && let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+    {
+        for row in rows.flatten() {
+            times_by_file.insert(row.0, row.1);
+        }
+    }
+    let face_times: Vec<Option<i64>> = file_ids
+        .iter()
+        .map(|file_id| times_by_file.get(file_id).copied())
+        .collect();
 
     // Similarity backend: when the app runs its models on an accelerator, the
     // clustering does the same for the dense similarity work. Any failure
@@ -2055,6 +2271,7 @@ where
             folder_keys: face_folder_keys,
             folder_parents,
             folder_depths,
+            file_times: Some(face_times),
             auto_calibrate,
         },
         threshold,
@@ -2192,6 +2409,99 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn runtime_accelerator_failure_falls_back_to_the_exact_cpu_path() {
+        struct FailingEngine;
+        impl crate::t_cluster_sim::SimEngine for FailingEngine {
+            fn kind(&self) -> crate::t_cluster_sim::SimKind {
+                crate::t_cluster_sim::SimKind::Cuda
+            }
+            fn topk(
+                &mut self,
+                _queries: &[f32],
+                _dim: usize,
+                _base: &[f32],
+                _n_base: usize,
+                _k: usize,
+            ) -> Result<crate::t_cluster_sim::TopKResult, String> {
+                Err("injected runtime OOM".to_string())
+            }
+            fn max_exact_faces(&self) -> usize {
+                100_000
+            }
+        }
+        let mut engine = FailingEngine;
+        let mut plain_outcome = ClusterOutcome::default();
+        let mut fallback_outcome = ClusterOutcome::default();
+        let plain = cluster_embeddings_core(
+            crate::t_cluster::calibration_tests::bimodal_inputs(false),
+            0.55,
+            &mut plain_outcome,
+            &mut rand::rngs::StdRng::seed_from_u64(0x1A9F_E8A1),
+            |_| {},
+            || false,
+            None,
+        )
+        .unwrap();
+        let fallback = cluster_embeddings_core(
+            crate::t_cluster::calibration_tests::bimodal_inputs(false),
+            0.55,
+            &mut fallback_outcome,
+            &mut rand::rngs::StdRng::seed_from_u64(0x1A9F_E8A1),
+            |_| {},
+            || false,
+            Some(&mut engine),
+        )
+        .unwrap();
+        assert_eq!(plain, fallback, "a broken accelerator must not change the result");
+    }
+
+    #[test]
+    fn temporal_prior_boosts_bursts_and_stays_neutral_without_timestamps() {
+        let times = vec![Some(1000), Some(1050), Some(5000), None];
+        let files = vec![1, 2, 3, 4];
+        assert!(temporal_near_boost(&times, &files, 0, 1) > 1.0);
+        assert_eq!(temporal_near_boost(&times, &files, 0, 2), 1.0);
+        assert_eq!(temporal_near_boost(&times, &files, 0, 3), 1.0);
+        assert_eq!(temporal_near_boost(&times, &files, 0, 0), 1.0);
+    }
+
+    #[test]
+    fn density_microclusters_refuse_a_sparse_bridge_between_dense_groups() {
+        // Two tight groups (cosine distance ~0) connected by a lone bridge
+        // face half-way between them (distance ~0.5 from both).
+        let e = |x: f32, y: f32| Some(vec![x, y]);
+        let embeddings = vec![
+            e(1.0, 0.0),
+            e(1.0, 0.01),
+            e(1.0, -0.01),
+            e(0.0, 1.0),
+            e(0.01, 1.0),
+            e(-0.01, 1.0),
+            e(0.707, 0.707), // sparse bridge
+        ];
+        let n = embeddings.len();
+        let eligible = vec![true; n];
+        let mut candidates = vec![Vec::new(); n];
+        for i in 0..n {
+            for j in 0..n {
+                if i == j {
+                    continue;
+                }
+                let sim = 1.0 - cosine_distance(embeddings[i].as_deref().unwrap(), embeddings[j].as_deref().unwrap());
+                candidates[i].push((j, sim * sim));
+            }
+        }
+        // At a 0.20 distance scale the two dense groups are tight while the
+        // bridge sits ~0.29 away from them in cosine distance.
+        let labels = density_microcluster_labels(n, &eligible, &candidates, &embeddings, 0.20);
+        // The bridge's core distance is large (~0.5), so mutual reachability
+        // blocks it and the two dense groups stay separate.
+        assert_ne!(labels[0], labels[3], "dense groups must not chain through the sparse bridge");
+        assert_eq!(labels[0], labels[1]);
+        assert_eq!(labels[3], labels[4]);
+    }
+
     fn normalized(values: [f32; 2]) -> Vec<f32> {
         let norm = (values[0] * values[0] + values[1] * values[1]).sqrt();
         vec![values[0] / norm, values[1] / norm]
@@ -2209,6 +2519,20 @@ mod tests {
             r#"{"x":0,"y":0,"width":56,"height":56,"confidence":0.9}"#,
         );
         assert!(fallback > 0.0 && fallback < 0.6);
+    }
+
+    #[test]
+    fn pose_and_occlusion_signals_down_weight_profile_and_small_faces() {
+        let frontal = r#"{"x":0,"y":0,"width":100,"height":120,"confidence":0.9,"landmarks":[{"x":30,"y":40},{"x":70,"y":40},{"x":50,"y":70},{"x":35,"y":95},{"x":65,"y":95}]}"#;
+        let profile = r#"{"x":0,"y":0,"width":100,"height":120,"confidence":0.9,"landmarks":[{"x":20,"y":40},{"x":45,"y":40},{"x":80,"y":70},{"x":35,"y":95},{"x":45,"y":95}]}"#;
+        let tiny = r#"{"x":0,"y":0,"width":8,"height":8,"confidence":0.9,"landmarks":[{"x":2,"y":3},{"x":6,"y":3},{"x":4,"y":5},{"x":2,"y":7},{"x":6,"y":7}]}"#;
+        let f = face_quality_signals(frontal);
+        let p = face_quality_signals(profile);
+        assert!(f.min_face_ok);
+        assert!(!face_quality_signals(tiny).min_face_ok);
+        assert!(p.yaw_proxy > f.yaw_proxy, "asymmetric eyes/nose detect yaw");
+        assert!(parse_face_quality(profile) < parse_face_quality(frontal));
+        assert!(parse_face_quality(tiny) < 0.10, "tiny faces stay below the cluster floor");
     }
 
     #[test]
@@ -2466,7 +2790,7 @@ mod calibration_tests {
     /// A library whose best-neighbour distribution is bimodal: one tight
     /// group with genuine neighbours and a set of isolated faces whose
     /// nearest neighbour is an impostor.
-    fn bimodal_inputs(auto_calibrate: bool) -> super::ClusterCoreInputs {
+    pub(super) fn bimodal_inputs(auto_calibrate: bool) -> super::ClusterCoreInputs {
         let mut embeddings = Vec::new();
         let mut qualities = Vec::new();
         let mut file_ids = Vec::new();
@@ -2493,6 +2817,7 @@ mod calibration_tests {
             folder_keys: vec![None; count],
             folder_parents: Vec::new(),
             folder_depths: Vec::new(),
+            file_times: None,
             auto_calibrate,
         }
     }
@@ -2503,7 +2828,7 @@ mod calibration_tests {
         let mut outcome = ClusterOutcome::default();
         let mut rng = super::StdRng::seed_from_u64(0x1A9F_E8A1);
         cluster_embeddings_core(
-            bimodal_inputs(false),
+            crate::t_cluster::calibration_tests::bimodal_inputs(false),
             0.60,
             &mut outcome,
             &mut rng,

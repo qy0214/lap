@@ -166,6 +166,7 @@ pub const MIN_BLUR_SCORE: f32 = 200.0; // Standard Laplacian variance threshold.
 pub const K_NEIGHBORS: usize = 80; // Prune edges to Top-K (K-NN)
 pub const MIN_SAMPLES: usize = 2; // Single-face clusters stay unassigned instead of becoming a person
 pub const MIN_CLUSTER_QUALITY: f32 = 0.10; // Faces below this quality are kept but ignored when building the graph
+pub const MIN_FACE_PX: f32 = 12.0; // Hard minimum face box side (processed coords) to be eligible for clustering
 
 // Face crop refinement: when a detected face is small in the 512px thumbnail /
 // 640px detection pass, re-run detection on a higher-resolution decode so the

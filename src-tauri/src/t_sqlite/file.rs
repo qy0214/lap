@@ -4663,7 +4663,7 @@ impl AFile {
         params: &ImageSearchParams,
     ) -> Result<Option<Vec<f32>>, String> {
         if !params.search_text.is_empty() {
-            let mut engine = state.0.lock().unwrap();
+            let mut engine = state.0.lock().unwrap_or_else(|e| e.into_inner());
             Ok(Some(engine.encode_text(&params.search_text)?))
         } else if let Some(file_id) = params.file_id.filter(|&id| id > 0) {
             match Self::get_embedding_by_id(file_id) {
@@ -4722,9 +4722,12 @@ impl AFile {
 
         // Optimized: Use thumbnail if available (much faster than loading original)
         // Fallback to original file if thumbnail is missing or fails to process
-        let embedding = match thumb {
-            Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
-                let thumb_bytes = thumb.thumb_data.as_ref().unwrap().clone();
+        let thumb_bytes = match thumb {
+            Ok(Some(thumb)) => thumb.thumb_data,
+            _ => None,
+        };
+        let embedding = match thumb_bytes {
+            Some(thumb_bytes) => {
                 match panic::catch_unwind(AssertUnwindSafe(|| {
                     crate::t_ai_batch::encode_image_from_bytes(app, thumb_bytes)
                 })) {

@@ -460,16 +460,33 @@ pub(crate) fn test_runtime_root() -> PathBuf {
         .clone()
 }
 
+/// Optional isolated profile root for GUI end-to-end verification. When set,
+/// both the app data and the cache stay under this directory so an automated
+/// run never touches the user's real `%LOCALAPPDATA%\com.julyx10.lap`.
+fn profile_dir_override() -> Option<PathBuf> {
+    std::env::var_os("LAP_PROFILE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolve the app data directory for an optional isolated root.
+fn app_data_dir_for_root(override_root: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(root) = override_root {
+        return Ok(root.join("data"));
+    }
+    let app_dir_name = get_app_data_folder_name();
+    dirs::data_local_dir()
+        .ok_or_else(|| "Failed to get the local AppData directory".to_string())
+        .map(|p| p.join(app_dir_name))
+}
+
 /// Get the AppData directory for app
 pub fn get_app_data_dir() -> Result<PathBuf, String> {
     #[cfg(test)]
     if APP_IDENTIFIER.get().is_none() {
         return Ok(test_runtime_root().join("profile"));
     }
-    let app_dir_name = get_app_data_folder_name();
-    dirs::data_local_dir()
-        .ok_or_else(|| "Failed to get the local AppData directory".to_string())
-        .map(|p| p.join(app_dir_name))
+    app_data_dir_for_root(profile_dir_override())
 }
 
 fn get_app_data_folder_name() -> String {
@@ -493,6 +510,9 @@ pub fn get_app_cache_dir() -> Result<PathBuf, String> {
     #[cfg(test)]
     if APP_IDENTIFIER.get().is_none() {
         return Ok(test_runtime_root().join("cache"));
+    }
+    if let Some(root) = profile_dir_override() {
+        return Ok(root.join("cache"));
     }
     let app_dir_name = get_app_data_folder_name();
     dirs::cache_dir()
@@ -1239,5 +1259,13 @@ mod config_update_tests {
         );
         assert!(result.is_err());
         assert!(!saved.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn isolated_profile_root_keeps_data_under_its_own_directory() {
+        let root = std::env::temp_dir().join("lap-isolated-profile-test");
+        let data = app_data_dir_for_root(Some(root.clone())).unwrap();
+        assert_eq!(data, root.join("data"));
+        assert!(get_app_data_folder_name().contains("com.julyx10.lap"));
     }
 }

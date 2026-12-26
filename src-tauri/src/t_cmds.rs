@@ -6695,6 +6695,14 @@ pub fn confirm_person(person_id: i64) -> Result<usize, String> {
     Person::confirm(person_id).map_err(|e| format!("Error while confirming the person: {e}"))
 }
 
+/// C: scenario clusters (time-continuous runs in the same folder context).
+#[tauri::command]
+pub fn get_scenario_clusters(
+    gap_secs: Option<i64>,
+) -> Result<Vec<crate::t_scenario::ScenarioCluster>, String> {
+    crate::t_scenario::get_scenario_clusters(gap_secs)
+}
+
 /// delete a person
 #[tauri::command]
 pub fn delete_person(person_id: i64) -> Result<usize, String> {

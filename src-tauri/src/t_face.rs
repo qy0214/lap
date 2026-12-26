@@ -210,6 +210,34 @@ fn sample_bilinear(rgb: &image::RgbImage, x: f32, y: f32) -> [f32; 3] {
     out
 }
 
+/// Zoom a 112x112 aligned crop by `factor` and re-centre it: a mild 1.15x
+/// pass gives small faces extra detail without changing the model input size.
+fn rescale_crop_centered(rgb: &image::RgbImage, factor: f32) -> image::RgbImage {
+    let size = 112u32;
+    let target = t_utils::px_u32((size as f32 * factor).round()).max(size);
+    let resized = image::imageops::resize(rgb, target, target, image::imageops::FilterType::Triangle);
+    let offset = (target - size) / 2;
+    image::imageops::crop_imm(&resized, offset, offset, size, size).to_image()
+}
+
+/// Adaptive multi-scale TTA trigger: only small or clearly yawed faces pay
+/// for the third forward pass.
+fn is_small_or_yawed_face(bbox: &FaceBox) -> bool {
+    if bbox.width.min(bbox.height) < 64.0 {
+        return true;
+    }
+    let Some(points) = bbox.landmarks.as_ref() else {
+        return false;
+    };
+    if points.len() != 5 {
+        return false;
+    }
+    let eye_dist = (points[1].0 - points[0].0).hypot(points[1].1 - points[0].1).max(1.0);
+    let left = (points[2].0 - points[0].0).abs();
+    let right = (points[1].0 - points[2].0).abs();
+    (left - right).abs() / eye_dist > 0.35
+}
+
 /// Warp a face onto the ArcFace 112x112 template using its 5 keypoints
 /// (insightface `norm_crop` equivalent). Returns `None` when landmarks are
 /// missing or the estimated transform is implausible, so the caller can fall
@@ -1642,11 +1670,14 @@ impl FaceEngine {
         Ok(emb_vec.iter().map(|x| x / norm).collect())
     }
 
-    /// Get face embedding implementation: aligned crop + horizontal-flip TTA.
+    /// Get face embedding implementation: aligned crop + horizontal-flip TTA,
+    /// plus an adaptive zoomed scale pass for small / yawed faces (P2-2).
     ///
     /// Averaging the original and mirrored embeddings suppresses pose bias
     /// (yawed faces drift less) at the cost of one extra forward pass over the
-    /// tiny 112x112 MobileFaceNet model.
+    /// tiny 112x112 MobileFaceNet model. Small faces get one extra slightly
+    /// zoomed pass so more detail survives the 112x112 template; normal faces
+    /// keep the two-pass cost.
     fn get_face_embedding(
         &mut self,
         img: &DynamicImage,
@@ -1668,10 +1699,17 @@ impl FaceEngine {
         if original.len() != flipped.len() {
             return Ok(original);
         }
-        let averaged: Vec<f32> = original
-            .iter()
-            .zip(flipped.iter())
-            .map(|(a, b)| (a + b) * 0.5)
+        let mut views = vec![original.clone(), flipped];
+        if is_small_or_yawed_face(bbox) {
+            let zoomed = rescale_crop_centered(&rgb_face, 1.15);
+            if let Ok(extra) = self.embed_aligned_face(&zoomed, false) {
+                if extra.len() == original.len() {
+                    views.push(extra);
+                }
+            }
+        }
+        let averaged: Vec<f32> = (0..original.len())
+            .map(|i| views.iter().map(|view| view[i]).sum::<f32>() / views.len() as f32)
             .collect();
         let norm: f32 = averaged.iter().map(|x| x * x).sum::<f32>().sqrt();
         if !norm.is_finite() || norm <= f32::EPSILON {
@@ -2967,7 +3005,40 @@ fn detection_plane_bgr() -> bool {
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{FaceImageSource, FaceTask, TaskQueue, WorkerGuard};
+    use super::{FaceBox, FaceImageSource, FaceTask, TaskQueue, WorkerGuard, is_small_or_yawed_face, rescale_crop_centered};
+
+    #[test]
+    fn adaptive_multiscale_tta_keeps_template_size_and_triggers_only_for_small_or_yawed() {
+        let mut img = image::RgbImage::new(112, 112);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([128, 64, 32]);
+        }
+        let zoomed = rescale_crop_centered(&img, 1.15);
+        assert_eq!(zoomed.dimensions(), (112, 112));
+        assert_eq!(zoomed.get_pixel(56, 56), &image::Rgb([128, 64, 32]));
+
+        let mut bbox = FaceBox {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            confidence: 0.9,
+            landmarks: None,
+        };
+        assert!(!is_small_or_yawed_face(&bbox));
+        bbox.width = 40.0;
+        assert!(is_small_or_yawed_face(&bbox));
+        bbox.width = 100.0;
+        bbox.landmarks = Some(vec![
+            (30.0, 40.0),
+            (70.0, 40.0),
+            (78.0, 70.0),
+            (35.0, 95.0),
+            (65.0, 95.0),
+        ]);
+        assert!(is_small_or_yawed_face(&bbox));
+    }
+
     use std::sync::Arc;
     fn task(file_id: i64) -> FaceTask {
         FaceTask {
