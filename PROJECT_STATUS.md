@@ -1,7 +1,7 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-26（**A 闭环、P0-1 工具链落地、B/C 与聚类增强落地、GUI 浏览器端到端与迁移升级实测完成**，见 §9.6–§9.8；**人工标注评测集仍未建立，因此无任何准确率数字**；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
+> 最近更新：2026-12-26（**A 闭环、P0-1 工具链落地、B/C 与聚类增强落地、GUI 浏览器端到端与迁移升级实测完成**，见 §9.6–§9.8；**评测定位改判（2026-12-26 用户决定）**：人工标注评测集降级为开发者**可选**回归对照，不再是任何功能的阻塞项；用户侧以每库自动派生的人工干预率为准；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
 > **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，第七轮执行结果见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
@@ -350,7 +350,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **顺手修掉一个既有竞态**：`t_thumb_store::open_shard` 加 `OPEN_LOCK` 串行化新分片首开，修复 Windows 下多线程同时创建同一 SQLite 分片偶发的 `attempt to write a readonly database`（原全量单测里 `concurrent_writes_all_succeed` 会红；连跑 3 次通过）。
 - **计划与实现的口径取舍**：计划文档 Task 5 的示例代码把 `source` 判定与误/漏合并命名写得和冒烟脚本/设计语义相反；实现以**安全原则与冒烟断言**为准：任何未确认簇/未归组脸都使 `source=partial`，快照簇被拆开记为 `over_merge`。`ClusterSnapshot::assignment` 同时兼容 `[[face_id, cluster], ...]` 与 `[{"face_id":..,"cluster":..}]` 两种 JSON 形态。
 - **最终门禁**：Rust 单测 **626 passed / 0 failed / 14 ignored**（`RUST_TEST_THREADS=1`）、clippy 0 告警、unwrap 154≤166、cast 棘轮下调并锁到 **33/36/50**（`CAST_BASELINE.txt`）、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 86 用例**、`test:locales` 2、`build` 通过、release 构建通过（`Lap.exe` 78,908,416 字节）、`P0-1 smoke passed`、`Lap.exe ep-status` 仍 `decided:false`（隔离未破）。
-- **仍未做**：真实人工标注评测集（≥2,000 张脸、≥100 人，双标注 kappa）与桌面 GUI 端到端点击验证；在此之前不产出任何准确率数字，也不迭代/推送/发布 0.0.11。
+- **评测定位改判（2026-12-26 用户决定，见 §9.10）**：人工标注评测集是开发者**可选**的回归对照工具，不是产品功能；不做则只是不对外宣称准确率，任何功能不受阻塞。桌面 GUI 点击验证走浏览器路线（§9.8）。
 
 **最终评审与收尾（2026-12-26）**：全分支评审（`c6d5ceda..45de83a3`）判定「Needs fixes」，挑出 9 项并全部修完（`7c828539` 撤销入口两边都可达、`0f6a44d1` 左栏合并/撤销失败弹 toast、`c5883211` 撤销在事务内读历史、`7e5cc980` 网格层隐藏文件控件 + 标题改「People」、`8112dc19` 网格层不被侧栏动作带跑 + 弹框按 id 重置 + §4.2 兜底、`5828109c` 合并后先切到保留者再刷新列表），复核结论「全部 findings addressed，无新的 Critical/Important」。最终门禁：Rust 单测 **611 passed / 0 failed / 14 ignored**、clippy 0 警告、unwrap 154≤166、cast **33/36/53**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 84 用例**、`test:locales` 通过、`build` 通过、release 构建通过。
 
@@ -366,7 +366,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **迁移升级实测**：新增 `lap migrate-check --db <copy.db>` CLI（拒绝不存在的路径以防误建空库；二次执行必须幂等）。`.verify/run_migration_upgrade.ps1` 构造 `user_version=34` 的旧库副本：34→39 升级通过、人数保留、`cluster_snapshots` 存在、重跑为 no-op、回滚后与备份逐字节一致。
 - **工程卫生**：`t_sqlite.rs` 再拆出 `t_sqlite/thumb.rs`（1,265 行，纯移动）；生产代码 panic 构造 166→**152**（`UNWRAP_BASELINE.txt` 下调锁定，`t_sqlite/file.rs` 的嵌入编码 panic 捕获路径改为安全降级）；cast 棘轮保持 33/36/50。
 - **最终门禁（本轮收尾树）**：Rust 单测 **633 passed / 0 failed / 14 ignored**（`RUST_TEST_THREADS=1`）、clippy 0 告警、unwrap **152≤152**、cast **33/36/50**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **17 文件 / 90 用例**、`test:locales` 2、`build` 通过、release 构建通过（`Lap.exe` 78,944,256 字节）、`P0-1 smoke passed`（合成夹具全链路：export→partial 拒绝出准确率→人工标注后 human 出 metrics/intervention→kappa 1.0）、`ep-status` 仍 `decided:false`（隔离未破）。
-- **仍未做**（不得当作已完成）：① 真实人工标注评测集（≥2,000 张脸 / ≥100 人、双标注 kappa）——所以仍无任何准确率结论；② 原生 exe 的 WebView2 端到端（本机沙箱渲染器起不来，浏览器路线已覆盖交互逻辑但不含 WebView2 桥）；③ 真实大图库的 P1-1 采样实测（脚本已备：`.verify/run_p1_1_scale.ps1`，需要真实图库副本）；④ 推送/发布 0.0.11（长期约束不变）。
+- **仍未做**（不得当作已完成）：① 人工标注评测集**已降级为可选工具**（用户 2026-12-26 决定：不做；不对外宣称准确率即可，用户侧看干预率）；② 原生 exe 的 WebView2 端到端（本机沙箱渲染器起不来，浏览器路线已覆盖交互逻辑但不含 WebView2 桥）；③ 真实大图库的 P1-1 采样实测（脚本已备：`.verify/run_p1_1_scale.ps1`，需要真实图库副本）；④ 推送/发布 0.0.11（长期约束不变）。
 
 - **0.0.11 三件产物已本地产出（2026-12-26 14:05，均未上传/未发布）**：`dist/LAP-Performance-Experiment-0.0.11-win-x64-portable.zip`（250,328,884 B，绿色包目录 `dist/LAP Performance Experiment 0.0.11 (portable)/`）、`src-tauri/target/release/bundle/nsis/LAP Performance Experiment_0.0.11_x64-setup.exe`（220,026,295 B）、`bundle/msi/LAP Performance Experiment_0.0.11_x64_en-US.msi`（250,478,592 B）。打包命令：`cargo tauri build`（需 `pcargo.ps1` 的 MSVC/CMake/Ninja/NASM 环境 + `.tools/pnpm.cmd` shim，`beforeBuildCommand` 才能跑起来）+ `scripts/make_portable_windows.ps1`。坑：本会话沙箱的批量删除防护会拦截 vite 的 emptyOutDir（>50 文件），每次重打包前先 `rm -rf src-vite/dist`；残留的孤儿 Lap.exe 会以 os error 5 锁住链接输出，先 taskkill。便携包 exe 为 tauri build 重链版（与门禁二进制同源）；本机真实配置的 EP 决策为 cuda/device 0（用户实例自决，与我们隔离测试无关）。
 
@@ -391,3 +391,14 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **门禁**：Rust 单测 **635 passed / 0 failed / 14 ignored**、clippy 0、unwrap 152≤152、cast 33/36/50；前端 typecheck×3 = 0、`test:all` 573、`test:component` 17 文件/**93 用例**（新增 4 条交互测试）、`test:locales` 2、`build` 通过。版本号按用户要求**保持 0.0.11**，修复后的包重新打齐（同版本重打包）。
 - **全量审计补充（c64ef20c）**：右键「合并到…」的幸存者列表原本只含网格已加载的分页行（每页 100 条），真实图库上正确目标常不在其中——已改为 `getPersons` 全量拉取（失败/为空时回退到已加载行），组件测试同步。已知边界：**拆分（split）的人工决策不粘**（拆出的未归组脸会重新进入机器聚类，确认后即受保护）；**撤销合并后**目标人物由合并自动打上的确认标记不会自动撤销（需 migration 40 在历史行快照 `target_reviewed_at`，见待办 P1）。
+
+### 9.10 评测定位改判：人工标注降级为可选工具（2026-12-26，用户决定）
+
+**用户决策**：不做"开发者人工标注评测集"。理由成立：分发给其他用户后，各用户的图库完全不同，开发者标注的意义只剩"开发者自用的版本间回归对照"，而这件事已有别的兜底。
+
+**改判后的评测体系**（三层，全部已落地或在建）：
+1. **工程回归（无人参与）**：合成基准（固定种子合成脸 + 双峰/桥接/同照片等构造场景，`t_cluster` algorithm_bench）+ 本地第二测试图库 A/B 实测（`.verify/run_face_dump_west_sample.ps1` 采样 + `eval-set score` 对照）。版本间算法行为由它们守住。
+2. **用户侧（每库自动派生）**：用户在产品里的确认/合并/改名就是他们自己库的评测集——`eval-set export` 在任何库上可跑，**人工干预率（每千张脸的人工纠正次数）**是"该库聚类好不好用"的直接指标；`eval-set score`/`agree` 保留为工具箱，想看随时看，不看不影响任何功能。
+3. **对外口径**：不宣称准确率（不拿代理标签冒充 ground truth）；对外可讲的是"干预率可量化、人工决策粘性可保护"。
+
+**对计划的修改**：原"评测集未建立前不出准确率结论"改为"不对外宣称准确率"；原 P0-1 的"人工标注"不再是任何阻塞项；推送/发布节奏与评测解耦，改由功能验收 + 门禁决定（用户确认后再推）。
