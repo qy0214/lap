@@ -413,6 +413,11 @@ impl AFile {
             sql_params.push(Box::new(params.person_id));
         }
 
+        if params.scene_id > 0 {
+            conditions.push("a.scene_id = ?".to_string());
+            sql_params.push(Box::new(params.scene_id));
+        }
+
         conditions.push(Self::search_exclusion_condition("b"));
 
         let joins_clause = if !joins.is_empty() {

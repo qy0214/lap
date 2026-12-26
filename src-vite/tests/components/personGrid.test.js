@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
 
-const { invoke, getPersonsPage, getPersons, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge, confirmPerson } =
+const { invoke, getPersonsPage, getPersons, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge, confirmPerson,
+  reclusterScenes, cancelSceneIndex, renameScenario, confirmScenario, listenSceneProgress, listenSceneFinished } =
   vi.hoisted(() => ({
     invoke: vi.fn(async () => null),
     getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
+  reclusterScenes: vi.fn(async () => [0, 0]),
+  cancelSceneIndex: vi.fn(async () => null),
+  renameScenario: vi.fn(async () => null),
+  confirmScenario: vi.fn(async () => null),
+  listenSceneProgress: vi.fn(async () => () => {}),
+  listenSceneFinished: vi.fn(async () => () => {}),
     getPersons: vi.fn(async () => []),
     hasPersonMergeUndo: vi.fn(async () => false),
     mergePersonsBatch: vi.fn(async () => null),
@@ -32,6 +39,12 @@ vi.mock('@/common/api', () => ({
   mergePersonsBatch,
   confirmPerson,
   getScenarioClusters: vi.fn(async () => []),
+  reclusterScenes,
+  cancelSceneIndex,
+  renameScenario,
+  confirmScenario,
+  listenSceneProgress,
+  listenSceneFinished,
 }));
 
 import { config } from '@/common/config';

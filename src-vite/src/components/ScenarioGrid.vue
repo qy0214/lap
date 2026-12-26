@@ -6,16 +6,32 @@
         :key="cluster.id"
         :data-testid="'scenario-cell-' + cluster.id"
         type="button"
-        class="text-left rounded overflow-hidden bg-base-100/70 ring-1 ring-base-content/10 hover:ring-primary"
+        class="relative text-left rounded overflow-hidden bg-base-100/70 ring-1 ring-base-content/10 hover:ring-primary"
         @click="emit('open-scenario', cluster)"
+        @contextmenu.prevent="emit('scene-menu', cluster, $event)"
       >
-        <div v-if="cluster.cover_file_id" class="flex items-center justify-center h-24 bg-base-300/40 text-xs text-base-content/40">
-          <span>#{{ cluster.cover_file_id }}</span>
+        <div v-if="cluster.thumbnail" class="h-24 bg-base-300/40">
+          <img
+            :src="'data:image/jpeg;base64,' + cluster.thumbnail"
+            class="w-full h-full object-cover"
+            alt=""
+          />
+        </div>
+        <div v-else class="flex items-center justify-center h-24 bg-base-300/40 text-xs text-base-content/40">
+          {{ $t('menu.person.scenario_no_cover') }}
         </div>
         <div class="px-2 py-1.5 min-w-0">
-          <div class="text-xs truncate">{{ cluster.label }}</div>
-          <div class="text-[10px] text-base-content/50">
-            {{ (cluster.photo_count || 0).toLocaleString() }} · {{ cluster.folder_key || '' }}
+          <div class="text-xs truncate">
+            {{ cluster.name || $t('menu.person.scenario_unnamed') }}
+          </div>
+          <div class="text-[10px] text-base-content/50 flex items-center gap-1">
+            <span>{{ (cluster.photo_count || 0).toLocaleString() }}</span>
+            <span
+              v-if="cluster.reviewed"
+              data-testid="scene-reviewed-badge"
+              class="text-success"
+              :title="$t('menu.person.cluster_confirmed')"
+            >✓</span>
           </div>
         </div>
       </button>
@@ -31,5 +47,5 @@ defineProps({
   clusters: { type: Array as () => any[], default: () => [] },
   loading: { type: Boolean, default: false },
 });
-const emit = defineEmits(['open-scenario']);
+const emit = defineEmits(['open-scenario', 'scene-menu']);
 </script>

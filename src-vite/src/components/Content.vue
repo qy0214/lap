@@ -8760,6 +8760,7 @@ async function getFileList(
     tagId = 0,
     tagFilter = null as { ids: number[]; any: boolean } | null,
     personId = 0,
+    sceneId = 0,
     gpsMinLat = null as number | null,
     gpsMaxLat = null as number | null,
     gpsMinLon = null as number | null,
@@ -8805,6 +8806,7 @@ async function getFileList(
     tagId,
     tagFilter,
     personId,
+    sceneId,
     gpsMinLat,
     gpsMaxLat,
     gpsMinLon,
@@ -10009,19 +10011,19 @@ function handleOpenPersonFromGrid(payload: { personId: number; personName: strin
   personBrowse.openPerson(personId, payload.personName);
 }
 
-// Click a scenario: a temporary view of that folder scoped to the scenario's
-// capture-time range. Reuses the standard browse pipeline, so sorting,
-// grouping, and the toolbar Back button all work unchanged.
+// Click a scene: a temporary view of that scene cluster's photos. Reuses the
+// standard browse pipeline, so sorting, grouping, and the toolbar Back button
+// all work unchanged.
 function handleOpenScenarioFromGrid(cluster: any) {
-  const folderPath = String(cluster?.folder_path || '');
-  if (!folderPath) return;
+  const sceneId = Number(cluster?.id || 0);
+  if (!sceneId) return;
   invalidateThumbnailRequests();
   if (tempViewMode.value === 'none') {
     backupState.value = createViewBackup();
   }
   tempViewMode.value = 'scenario';
   showQuickView.value = false;
-  contentTitle.value = cluster.label || '';
+  contentTitle.value = cluster.name || '';
   const requestId = ++currentContentRequestId;
   showLoadingContent(requestId);
   scrollPosition.value = 0;
@@ -10029,9 +10031,7 @@ function handleOpenScenarioFromGrid(cluster: any) {
   gridViewRef.value?.scrollToPosition(0);
   getFileList(
     {
-      searchFolder: folderPath,
-      startDate: Number(cluster.start_ts) || 0,
-      endDate: Number(cluster.end_ts) || 0,
+      sceneId,
       calendarSort: DATE_SORT.TAKEN_DESC,
       folderSort: config.settings.folderSort,
     },

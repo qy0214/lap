@@ -2429,15 +2429,38 @@ export async function confirmPerson(personId) {
   }
 }
 
-// C: scenario clusters (time-continuous runs of photos in the same folder)
-// gapSecs: capture-time window in seconds; null/undefined uses the backend default.
-export async function getScenarioClusters(gapSecs) {
+// Scene clusters: photo-level semantic groups over CLIP embeddings.
+export async function getScenarioClusters() {
   try {
-    return await invoke('get_scenario_clusters', { gapSecs: gapSecs ?? null });
+    return await invoke('get_scenario_clusters');
   } catch (error) {
     console.error('Failed to get scenario clusters:', error);
     return [];
   }
+}
+
+export async function reclusterScenes() {
+  return await invoke('recluster_scenes');
+}
+
+export async function cancelSceneIndex() {
+  return await invoke('cancel_scene_index');
+}
+
+export async function renameScenario(sceneId, name) {
+  return await invoke('rename_scenario', { sceneId, name });
+}
+
+export async function confirmScenario(sceneId) {
+  return await invoke('confirm_scenario', { sceneId });
+}
+
+export async function listenSceneProgress(callback) {
+  return await listen('scene_progress', callback);
+}
+
+export async function listenSceneFinished(callback) {
+  return await listen('scene_finished', callback);
 }
 
 // delete a person (faces will have person_id set to null)

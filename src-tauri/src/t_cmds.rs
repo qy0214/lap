@@ -6710,12 +6710,40 @@ pub fn confirm_person(person_id: i64) -> Result<usize, String> {
     Person::confirm(person_id).map_err(|e| format!("Error while confirming the person: {e}"))
 }
 
-/// C: scenario clusters (time-continuous runs in the same folder context).
+/// C: scene clusters — photo-level semantic groups over CLIP embeddings.
 #[tauri::command]
-pub fn get_scenario_clusters(
-    gap_secs: Option<i64>,
-) -> Result<Vec<crate::t_scenario::ScenarioCluster>, String> {
-    crate::t_scenario::get_scenario_clusters(gap_secs)
+pub fn get_scenario_clusters() -> Result<Vec<crate::t_scenario::SceneCluster>, String> {
+    crate::t_scenario::get_scene_clusters()
+}
+
+/// Re-run scene clustering: backfill photo embeddings, cluster, auto-name.
+/// The heavy work runs on the blocking pool; progress flows via
+/// `scene_progress` events.
+#[tauri::command]
+pub async fn recluster_scenes(app_handle: tauri::AppHandle) -> Result<(usize, usize), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::t_scenario::recluster_scenes(&app_handle, None, None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Cancel a running scene clustering / embedding backfill.
+#[tauri::command]
+pub fn cancel_scene_index() {
+    crate::t_scenario::cancel_scene_index();
+}
+
+/// Rename a scene (user-authored names survive re-clustering).
+#[tauri::command]
+pub fn rename_scenario(scene_id: i64, name: String) -> Result<(), String> {
+    crate::t_scenario::rename_scene(scene_id, name)
+}
+
+/// Mark a scene reviewed (reviewed scenes survive re-clustering verbatim).
+#[tauri::command]
+pub fn confirm_scenario(scene_id: i64) -> Result<(), String> {
+    crate::t_scenario::confirm_scene(scene_id)
 }
 
 /// delete a person

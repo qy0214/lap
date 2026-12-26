@@ -53,19 +53,26 @@
       >
         {{ viewMode === 'sphere' ? $t('menu.person.view_grid') : $t('menu.person.view_sphere') }}
       </button>
-      <select
+      <button
         v-if="scenarioMode"
-        data-testid="scenario-gap"
-        class="select select-xs mr-1"
-        :title="$t('menu.person.scenario_gap')"
-        v-model.number="scenarioGapSecs"
-        @change="reloadScenarios()"
+        data-testid="scenario-rebuild"
+        type="button"
+        class="btn btn-xs btn-ghost mr-1"
+        :disabled="sceneBusy"
+        @click="rebuildScenes()"
       >
-        <option :value="15 * 60">15 min</option>
-        <option :value="30 * 60">30 min</option>
-        <option :value="60 * 60">1 h</option>
-        <option :value="3 * 60 * 60">3 h</option>
-      </select>
+        <span v-if="sceneBusy" class="loading loading-spinner loading-xs"></span>
+        {{ sceneBusy ? sceneProgressText : $t('menu.person.scene_rebuild') }}
+      </button>
+      <button
+        v-if="scenarioMode && sceneBusy"
+        data-testid="scene-cancel"
+        type="button"
+        class="btn btn-xs btn-ghost"
+        @click="cancelSceneIndex()"
+      >
+        {{ $t('msgbox.cancel') }}
+      </button>
       <button
         data-testid="scenario-toggle"
         type="button"
@@ -82,7 +89,38 @@
       :clusters="scenarioClusters"
       :loading="scenarioLoading"
       @open-scenario="(cluster: any) => emit('open-scenario', cluster)"
+      @scene-menu="(scene: any, event?: MouseEvent) => openSceneMenu(scene, event)"
     />
+
+    <!-- scene context menu: rename / confirm -->
+    <div v-if="sceneMenu" class="fixed inset-0 z-50" @click.self="sceneMenu = null">
+      <div
+        class="absolute bg-base-100 rounded-box shadow-xl border border-base-content/10 p-1.5 flex flex-col gap-0.5 min-w-40"
+        :style="{ left: sceneMenu.x + 'px', top: sceneMenu.y + 'px' }"
+      >
+        <template v-if="!renamingScene">
+          <button class="btn btn-xs btn-ghost justify-start" @click="startSceneRename">
+            {{ $t('menu.person.scene_rename') }}
+          </button>
+          <button class="btn btn-xs btn-ghost justify-start" @click="confirmCurrentScene">
+            {{ $t('menu.person.cluster_confirmed') }}
+          </button>
+        </template>
+        <template v-else>
+          <input
+            v-model="sceneNameDraft"
+            data-testid="scene-rename-input"
+            class="input input-xs input-bordered w-44"
+            :placeholder="$t('menu.person.scene_name_label')"
+            @keyup.enter="saveSceneName"
+          />
+          <div class="flex gap-1 justify-end mt-1">
+            <button class="btn btn-xs btn-ghost" @click="renamingScene = false">{{ $t('msgbox.cancel') }}</button>
+            <button class="btn btn-xs btn-primary" data-testid="scene-rename-save" @click="saveSceneName">{{ $t('msgbox.confirm') }}</button>
+          </div>
+        </template>
+      </div>
+    </div>
 
     <!-- B renderer: 3D sphere; consumes the same clusters + selection + events -->
     <PersonSphere
@@ -246,8 +284,15 @@ import {
   mergePersonsBatch,
   undoLastPersonMerge,
   getScenarioClusters,
+  reclusterScenes,
+  cancelSceneIndex,
+  renameScenario,
+  confirmScenario,
+  listenSceneProgress,
+  listenSceneFinished,
 } from '@/common/api';
 import { useToast } from '@/common/toast';
+import { i18n } from '@/common/i18n';
 
 type Cluster = {
   id: number;
@@ -270,6 +315,10 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
+// The script-side translator uses the global i18n singleton: this component
+// renders deep inside a tree that already installed the plugin.
+const translate = (key: string, args?: Record<string, string | number>) =>
+  args ? i18n.global.t(key, args) : i18n.global.t(key);
 const { search, revision, invalidateClusters } = usePersonBrowse();
 
 const clusters = ref<Cluster[]>([]);
@@ -281,8 +330,14 @@ const viewMode = ref<'grid' | 'sphere'>('grid');
 const scenarioMode = ref(false);
 const scenarioClusters = ref<any[]>([]);
 const scenarioLoading = ref(false);
-// Photos taken within this window of each other belong to one scenario.
-const scenarioGapSecs = ref(30 * 60);
+// Scene rebuild progress (embedding backfill / clustering / naming).
+const sceneBusy = ref(false);
+const sceneProgressText = ref('');
+const sceneMenu = ref<{ x: number; y: number; scene: any } | null>(null);
+const renamingScene = ref(false);
+const sceneNameDraft = ref('');
+let unlistenSceneProgress: (() => void) | null = null;
+let unlistenSceneFinished: (() => void) | null = null;
 
 async function toggleScenarios() {
   scenarioMode.value = !scenarioMode.value;
@@ -293,9 +348,79 @@ async function toggleScenarios() {
 async function reloadScenarios() {
   scenarioLoading.value = true;
   try {
-    scenarioClusters.value = await getScenarioClusters(scenarioGapSecs.value);
+    scenarioClusters.value = (await getScenarioClusters()) || [];
   } finally {
     scenarioLoading.value = false;
+  }
+}
+
+const SCENE_PHASE_KEYS: Record<string, string> = {
+  embedding: 'menu.person.scene_phase_embedding',
+  clustering: 'menu.person.scene_phase_clustering',
+  naming: 'menu.person.scene_phase_naming',
+};
+
+function scenePhaseText(phase: string, current: number, total: number) {
+  const key = SCENE_PHASE_KEYS[phase] || 'menu.person.scene_phase_clustering';
+  return `${translate(key)} ${current}/${total}`;
+}
+
+async function rebuildScenes() {
+  if (sceneBusy.value) return;
+  sceneBusy.value = true;
+  try {
+    const result = await reclusterScenes();
+    const scenes = Number(result?.[0] ?? 0);
+    const photos = Number(result?.[1] ?? 0);
+    toast.success(translate('menu.person.scene_done', { scenes, photos }));
+    await reloadScenarios();
+  } catch (error) {
+    toast.error(`${translate('menu.person.scene_failed')}: ${error}`);
+  } finally {
+    sceneBusy.value = false;
+    sceneProgressText.value = '';
+  }
+}
+
+function openSceneMenu(scene: any, event?: MouseEvent) {
+  const pos = event
+    ? { x: event.clientX, y: event.clientY }
+    : { x: window.innerWidth / 2 - 100, y: window.innerHeight / 2 - 60 };
+  sceneMenu.value = { ...pos, scene };
+  renamingScene.value = false;
+}
+
+function startSceneRename() {
+  if (!sceneMenu.value) return;
+  sceneNameDraft.value = String(sceneMenu.value.scene?.name || '');
+  renamingScene.value = true;
+}
+
+async function saveSceneName() {
+  if (!sceneMenu.value) return;
+  const sceneId = Number(sceneMenu.value.scene?.id || 0);
+  const name = sceneNameDraft.value.trim();
+  if (!sceneId || !name) return;
+  try {
+    await renameScenario(sceneId, name);
+    sceneMenu.value = null;
+    await reloadScenarios();
+  } catch (error) {
+    toast.error(String(error));
+  }
+}
+
+async function confirmCurrentScene() {
+  if (!sceneMenu.value) return;
+  const sceneId = Number(sceneMenu.value.scene?.id || 0);
+  if (!sceneId) return;
+  try {
+    await confirmScenario(sceneId);
+    toast.success(translate('menu.person.cluster_confirmed'));
+    sceneMenu.value = null;
+    await reloadScenarios();
+  } catch (error) {
+    toast.error(String(error));
   }
 }
 const canUndo = ref(false);
@@ -551,9 +676,22 @@ watch(
   },
 );
 
-onMounted(() => {
+onMounted(async () => {
   void loadClusters(true);
   void refreshUndoState();
+  unlistenSceneProgress = await listenSceneProgress((event: any) => {
+    const payload = event?.payload || {};
+    sceneBusy.value = true;
+    sceneProgressText.value = scenePhaseText(
+      String(payload.phase || ''),
+      Number(payload.current || 0),
+      Number(payload.total || 0),
+    );
+  });
+  unlistenSceneFinished = await listenSceneFinished(() => {
+    sceneBusy.value = false;
+    sceneProgressText.value = '';
+  });
 });
 
 onUnmounted(() => {
@@ -561,6 +699,14 @@ onUnmounted(() => {
   if (searchReloadTimer) {
     clearTimeout(searchReloadTimer);
     searchReloadTimer = null;
+  }
+  if (unlistenSceneProgress) {
+    unlistenSceneProgress();
+    unlistenSceneProgress = null;
+  }
+  if (unlistenSceneFinished) {
+    unlistenSceneFinished();
+    unlistenSceneFinished = null;
   }
 });
 </script>

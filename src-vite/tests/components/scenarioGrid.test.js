@@ -3,8 +3,8 @@ import { flushPromises, mount, shallowMount } from '@vue/test-utils';
 
 const { getScenarioClusters } = vi.hoisted(() => ({
   getScenarioClusters: vi.fn(async () => [
-    { id: 1, label: '2026-01-01 10:00', photo_count: 4, cover_file_id: 3, folder_key: 'a' },
-    { id: 2, label: '2026-01-02 12:00 – 12:20', photo_count: 9, cover_file_id: 8, folder_key: 'b' },
+    { id: 1, name: '海滩', name_source: 1, reviewed: false, photo_count: 4, cover_file_id: 3, thumbnail: null },
+    { id: 2, name: '美食', name_source: 0, reviewed: true, photo_count: 9, cover_file_id: 8, thumbnail: null },
   ]),
 }));
 
@@ -23,6 +23,12 @@ vi.mock('@/common/api', () => ({
   undoLastPersonMerge: vi.fn(async () => 0),
   mergePersonsBatch: vi.fn(async () => null),
   getScenarioClusters,
+  reclusterScenes: vi.fn(async () => [2, 9]),
+  cancelSceneIndex: vi.fn(async () => null),
+  renameScenario: vi.fn(async () => null),
+  confirmScenario: vi.fn(async () => null),
+  listenSceneProgress: vi.fn(async () => () => {}),
+  listenSceneFinished: vi.fn(async () => () => {}),
 }));
 
 import PersonGrid from '@/components/PersonGrid.vue';
@@ -36,14 +42,16 @@ afterEach(() => {
 
 describe('C: scenario clustering view', () => {
   it('renders scenario cards and emits the clicked scenario', async () => {
-    const scenario = { id: 1, label: '2026-01-01 10:00', photo_count: 4, cover_file_id: 3, folder_key: 'a' };
+    const scenario = { id: 1, name: '海滩', name_source: 1, reviewed: false, photo_count: 4, cover_file_id: 3, thumbnail: null };
     mounted = mount(ScenarioGrid, {
       props: { clusters: [scenario] },
       global: { mocks: { $t: (key) => key } },
     });
-    expect(mounted.find('[data-testid="scenario-cell-1"]').text()).toContain('10:00');
+    expect(mounted.find('[data-testid="scenario-cell-1"]').text()).toContain('海滩');
     await mounted.find('[data-testid="scenario-cell-1"]').trigger('click');
     expect(mounted.emitted('open-scenario')).toEqual([[scenario]]);
+    await mounted.find('[data-testid="scenario-cell-1"]').trigger('contextmenu');
+    expect(mounted.emitted('scene-menu')[0][0]).toEqual(scenario);
   });
 
   it('switches from the A grid to the C scenario view and back', async () => {

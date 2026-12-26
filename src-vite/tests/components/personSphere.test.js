@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, shallowMount } from '@vue/test-utils';
 
-const { getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge } =
+const { getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge,
+  reclusterScenes, cancelSceneIndex, renameScenario, confirmScenario, listenSceneProgress, listenSceneFinished } =
   vi.hoisted(() => ({
     getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
+  reclusterScenes: vi.fn(async () => [0, 0]),
+  cancelSceneIndex: vi.fn(async () => null),
+  renameScenario: vi.fn(async () => null),
+  confirmScenario: vi.fn(async () => null),
+  listenSceneProgress: vi.fn(async () => () => {}),
+  listenSceneFinished: vi.fn(async () => () => {}),
     hasPersonMergeUndo: vi.fn(async () => false),
     mergePersonsBatch: vi.fn(async () => null),
     undoLastPersonMerge: vi.fn(async () => 0),
@@ -23,7 +30,13 @@ vi.mock('@/common/api', () => ({
   hasPersonMergeUndo,
   undoLastPersonMerge,
   mergePersonsBatch,
-  getScenarioClusters: vi.fn(async () => [{ id: 1, label: '2026-01-01 10:00', photo_count: 4, cover_file_id: 3, folder_key: 'a' }]),
+  getScenarioClusters: vi.fn(async () => [{ id: 1, name: '海滩', name_source: 1, reviewed: false, photo_count: 4, cover_file_id: 3, thumbnail: null }]),
+  reclusterScenes,
+  cancelSceneIndex,
+  renameScenario,
+  confirmScenario,
+  listenSceneProgress,
+  listenSceneFinished,
 }));
 
 import PersonGrid from '@/components/PersonGrid.vue';

@@ -9,6 +9,12 @@ const { invoke, resolveEmpty, resolveNull, getPersonsPage } = vi.hoisted(() => (
   resolveEmpty: async () => [],
   resolveNull: async () => null,
   getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
+  reclusterScenes: vi.fn(async () => [0, 0]),
+  cancelSceneIndex: vi.fn(async () => null),
+  renameScenario: vi.fn(async () => null),
+  confirmScenario: vi.fn(async () => null),
+  listenSceneProgress: vi.fn(async () => () => {}),
+  listenSceneFinished: vi.fn(async () => () => {}),
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
@@ -107,6 +113,13 @@ vi.mock('@/common/api', () => ({
   addTagToFile: resolveNull,
   saveXmpMetadata: resolveNull,
   getPersonsPage,
+  getScenarioClusters: async () => [],
+  reclusterScenes: async () => [0, 0],
+  cancelSceneIndex: async () => null,
+  renameScenario: async () => null,
+  confirmScenario: async () => null,
+  listenSceneProgress: async () => () => {},
+  listenSceneFinished: async () => () => {},
   hasPersonMergeUndo: async () => false,
   mergePersonsBatch: async () => null,
   undoLastPersonMerge: async () => 0,

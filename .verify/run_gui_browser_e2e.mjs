@@ -101,7 +101,7 @@ try {
             persons = persons.map((p) => p.id === args.personId ? { ...p, reviewed_at: 1 } : p);
             return 1;
           case 'get_scenario_clusters':
-            return [{ id: 1, label: '2026-01-01 10:00', photo_count: 6, cover_file_id: 1, folder_key: 'shoot' }];
+            return [{ id: 1, name: 'Scene A', name_source: 1, reviewed: false, photo_count: 6, cover_file_id: 1, thumbnail: null }];
           case 'get_face_stats':
           case 'get_unassigned_face_count':
             return 0;

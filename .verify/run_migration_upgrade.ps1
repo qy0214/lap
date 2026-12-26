@@ -34,7 +34,7 @@ $JsonStart = $Raw.IndexOf('{')
 $JsonEnd = $Raw.LastIndexOf('}')
 if ($JsonStart -lt 0 -or $JsonEnd -le $JsonStart) { throw "no JSON in migrate-check output: $Raw" }
 $Report = ($Raw.Substring($JsonStart, $JsonEnd - $JsonStart + 1) | ConvertFrom-Json)
-if ($Report.before_version -ne 40 -or $Report.after_version -ne 40) { throw "re-run must be a no-op, got $($Report.before_version)->$($Report.after_version)" }
+if ($Report.before_version -ne 41 -or $Report.after_version -ne 41) { throw "re-run must be a no-op, got $($Report.before_version)->$($Report.after_version)" }
 if ($Report.persons_preserved -ne 2) { throw "persons lost: $($Report.persons_preserved)" }
 if (-not $Report.cluster_snapshots_present) { throw 'cluster_snapshots missing' }
 if (-not $Report.idempotent) { throw 'migration is not idempotent' }
