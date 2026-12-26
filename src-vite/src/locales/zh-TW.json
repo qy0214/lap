@@ -365,7 +365,8 @@
     "cluster_thumbnail": "正在產生縮圖...",
     "cancel": "取消",
     "incomplete": "人臉索引未完成（{count} 張相片未處理）",
-    "resume": "繼續建立索引"
+    "resume": "繼續建立索引",
+    "cluster_failed": "人臉聚類失敗"
   },
   "favorite": {
     "files": "我的最愛"

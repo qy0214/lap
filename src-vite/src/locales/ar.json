@@ -365,7 +365,8 @@
     "cancel": "إلغاء",
     "incomplete": "فهرسة الوجوه غير مكتملة (الصور غير المعالجة: {count})",
     "resume": "استئناف الفهرسة",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "فشل تجميع الوجوه"
   },
   "favorite": {
     "files": "المفضلة"

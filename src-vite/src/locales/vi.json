@@ -365,7 +365,8 @@
     "cancel": "Hủy",
     "incomplete": "Chưa lập chỉ mục khuôn mặt xong ({count} ảnh chưa xử lý)",
     "resume": "Tiếp tục lập chỉ mục",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Phân cụm khuôn mặt thất bại"
   },
   "favorite": {
     "files": "Yêu thích"

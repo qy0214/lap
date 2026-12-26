@@ -365,7 +365,8 @@
     "cancel": "İptal",
     "incomplete": "Yüz dizine ekleme tamamlanmadı ({count} fotoğraf işlenmedi)",
     "resume": "Dizine eklemeye devam et",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Yüz kümelemesi başarısız oldu"
   },
   "favorite": {
     "files": "Favoriler"

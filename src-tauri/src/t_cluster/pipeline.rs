@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub fn cluster_faces<F, C>(
     threshold: f32,
     auto_calibrate: bool,
+    embedding_tag: &str,
     mut progress_fn: F,
     is_cancelled_fn: C,
 ) -> Result<usize, String>
@@ -55,7 +56,11 @@ where
 
     // 2. Get ALL faces for clustering —
     // (face_id, file_id, embedding_bytes, bbox, folder_path, album_root)
-    let mut slim_faces = Face::get_all_for_clustering()?;
+    // Cluster exactly the faces embedded by THIS run's profile: embeddings from
+    // different models (mbf 512-d vs r50 1024-d) are not mutually comparable, so
+    // mixing tags would be wrong — and hard-coding one tag silently returns an
+    // empty set for every other profile.
+    let mut slim_faces = Face::get_all_for_clustering_tagged(embedding_tag)?;
     let n = slim_faces.len();
     if n == 0 {
         // Nothing to cluster: the threshold the user asked for is still the

@@ -365,7 +365,8 @@
     "cancel": "Cancelar",
     "incomplete": "Incompleto ({count} fotos restantes)",
     "resume": "Retomar",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Falha no agrupamento de rostos"
   },
   "favorite": {
     "files": "Favoritos"

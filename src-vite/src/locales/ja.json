@@ -365,7 +365,8 @@
     "cancel": "キャンセル",
     "incomplete": "インデックスが不完全です（{count} 枚未処理）",
     "resume": "インデックスを再開",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "顔クラスタリングに失敗しました"
   },
   "favorite": {
     "files": "お気に入り"

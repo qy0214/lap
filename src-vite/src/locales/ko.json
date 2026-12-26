@@ -365,7 +365,8 @@
     "cancel": "취소",
     "incomplete": "인덱싱 미완료 ({count}장 미처리)",
     "resume": "인덱싱 재개",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "얼굴 클러스터링 실패"
   },
   "favorite": {
     "files": "즐겨찾기"

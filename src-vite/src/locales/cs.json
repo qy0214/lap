@@ -365,7 +365,8 @@
     "cancel": "Zrušit",
     "incomplete": "Indexování tváří není dokončeno (nezpracováno: {count} fotografií)",
     "resume": "Pokračovat v indexování",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Seskupování obličejů selhalo"
   },
   "favorite": {
     "files": "Oblíbené"

@@ -365,7 +365,8 @@
     "cancel": "Скасувати",
     "incomplete": "Індексування облич не завершено (не оброблено фотографій: {count})",
     "resume": "Відновити індексування",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Помилка кластеризації облич"
   },
   "favorite": {
     "files": "Улюблені"

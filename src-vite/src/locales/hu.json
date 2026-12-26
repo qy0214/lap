@@ -365,7 +365,8 @@
     "cancel": "Mégse",
     "incomplete": "Az arcindexelés hiányos ({count} feldolgozatlan fotó)",
     "resume": "Indexelés folytatása",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Arcfürterezés sikertelen"
   },
   "favorite": {
     "files": "Kedvencek"

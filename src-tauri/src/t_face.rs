@@ -2950,6 +2950,7 @@ pub fn run_face_indexing(
                 "[face-index] incremental clustering placed {incremental_assigned}/{total_faces} faces; full recluster skipped"
             );
         }
+        let mut cluster_error: Option<String> = None;
         let total_persons = if skip_full_clustering {
             t_sqlite::Person::get_all(0).map(|list| list.len()).unwrap_or(0)
         } else {
@@ -2957,6 +2958,7 @@ pub fn run_face_indexing(
                 t_cluster::cluster_faces(
                     epsilon,
                     auto_calibrate,
+                    embedding_tag,
                     |progress| {
                         let _ = app_handle.emit(
                             "cluster_progress",
@@ -2973,9 +2975,16 @@ pub fn run_face_indexing(
                     },
                 )
             }) {
-                Ok(count) => count,
+                Ok(count) => {
+                    cluster_error = None;
+                    count
+                }
                 Err(e) => {
-                    eprintln!("Clustering failed: {e}");
+                    // A windowed app's stderr is invisible: log it properly and
+                    // surface it in the finished event, otherwise a failed
+                    // clustering silently ends as "completed, 0 people".
+                    crate::t_log::error("face-index", &format!("Clustering failed: {e}"));
+                    cluster_error = Some(e);
                     0
                 }
             }
@@ -2989,7 +2998,8 @@ pub fn run_face_indexing(
             serde_json::json!({
                 "total_faces": total_faces,
                 "total_persons": total_persons,
-                "cancelled": cancelled_during_cluster
+                "cancelled": cancelled_during_cluster,
+                "error": cluster_error,
             }),
         );
         reset_status();

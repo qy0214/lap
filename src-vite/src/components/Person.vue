@@ -768,6 +768,10 @@ onMounted(async () => {
     isIndexing.value = false;
     indexProgress.value = { current: 0, total: 0, faces_found: 0, phase: 'indexing' };
     clusterProgress.value = { phase: '', current: 0, total: 0 };
+    // The backend logs clustering failures but still finishes: surface them.
+    if (event?.payload?.error) {
+      toast.error(`${translate('face_index.cluster_failed')}: ${event.payload.error}`);
+    }
     // Reload persons after indexing completes - the clusters were rebuilt.
     invalidateClusters();
     checkFaceStats();

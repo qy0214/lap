@@ -365,7 +365,8 @@
     "cluster_thumbnail": "Generating thumbnails...",
     "cancel": "Cancel",
     "incomplete": "Face indexing incomplete ({count} photos unprocessed)",
-    "resume": "Resume indexing"
+    "resume": "Resume indexing",
+    "cluster_failed": "Face clustering failed"
   },
   "favorite": {
     "files": "Favorites"

@@ -365,7 +365,8 @@
     "cancel": "Annulla",
     "incomplete": "Indicizzazione dei volti incompleta ({count} foto non elaborate)",
     "resume": "Riprendi indicizzazione",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Clustering dei volti non riuscito"
   },
   "favorite": {
     "files": "Preferiti"

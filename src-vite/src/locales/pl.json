@@ -365,7 +365,8 @@
     "cancel": "Anuluj",
     "incomplete": "Indeksowanie twarzy niekompletne ({count} zdjęć nieprzetworzonych)",
     "resume": "Wznów indeksowanie",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Klastrowanie twarzy nie powiodło się"
   },
   "favorite": {
     "files": "Ulubione"

@@ -2918,7 +2918,7 @@ mod algorithm_bench {
         insert_face(3, 3, 1, None);
         insert_face(4, 4, 1, None);
 
-        let assigned = crate::t_cluster::cluster_faces(0.5, false, |_| {}, || false).unwrap();
+        let assigned = crate::t_cluster::cluster_faces(0.5, false, crate::t_common::EMBEDDING_TAG_FAST, |_| {}, || false).unwrap();
         // 2 seed faces re-attached verbatim + 2 unreviewed faces machine-assigned.
         assert_eq!(assigned, 4);
 
@@ -3026,6 +3026,39 @@ mod algorithm_bench {
                     metrics.pairwise_f1
                 );
             }
+        }
+    }
+}
+
+// Gated diagnostic: run the REAL clustering pipeline against a COPY of a
+// user's library to surface errors that the indexing worker swallows
+// (`eprintln!` + total_persons = 0). Activated only when
+// LAP_CLUSTER_DEBUG_PROFILE points at a prepared profile dir containing
+// data/libraries/default.db; skipped everywhere else (CI, normal runs).
+#[cfg(test)]
+mod cluster_debug_repro {
+    #[test]
+    fn debug_cluster_on_user_db_copy() {
+        let Ok(profile) = std::env::var("LAP_CLUSTER_DEBUG_PROFILE") else {
+            return;
+        };
+        if profile.is_empty() {
+            return;
+        }
+        // Test builds short-circuit get_app_data_dir() to a temp root when the
+        // identifier is unset, so pin the identifier first, then point the
+        // profile override at the prepared copy.
+        crate::t_config::set_app_identifier("com.julyx10.lap");
+        // Safety: single-threaded gated diagnostic; env is read lazily by t_config.
+        unsafe { std::env::set_var("LAP_PROFILE_DIR", &profile); }
+        let started = std::time::Instant::now();
+        let result = crate::t_cmds::with_current_library("default", || {
+            crate::t_cluster::cluster_faces(0.60, true, "r50", |_| {}, || false)
+        });
+        let elapsed = started.elapsed();
+        match result {
+            Ok(persons) => println!("[cluster-debug] OK: {persons} persons in {elapsed:?}"),
+            Err(e) => println!("[cluster-debug] FAILED after {elapsed:?}: {e}"),
         }
     }
 }

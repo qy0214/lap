@@ -365,7 +365,8 @@
     "cancel": "Abbrechen",
     "incomplete": "Indexierung unvollständig ({count} Fotos offen)",
     "resume": "Fortsetzen",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Gesichts-Clustering fehlgeschlagen"
   },
   "favorite": {
     "files": "Favoriten"

@@ -365,7 +365,8 @@
     "cluster_thumbnail": "生成缩略图...",
     "cancel": "取消",
     "incomplete": "人脸索引未完成 ({count} 张照片未处理)",
-    "resume": "继续索引"
+    "resume": "继续索引",
+    "cluster_failed": "人脸聚类失败"
   },
   "favorite": {
     "files": "收藏"

@@ -365,7 +365,8 @@
     "cancel": "Отмена",
     "incomplete": "Не завершено (осталось фото: {count})",
     "resume": "Продолжить",
-    "throughput": "{rate} photos/s"
+    "throughput": "{rate} photos/s",
+    "cluster_failed": "Ошибка кластеризации лиц"
   },
   "favorite": {
     "files": "Избранное"

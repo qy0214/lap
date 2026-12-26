@@ -1370,17 +1370,10 @@ impl Face {
         Ok(faces)
     }
 
-    /// Get slim face data for clustering:
-    /// (face_id, file_id, embedding_bytes, bbox_json, folder_path, album_root)
-    /// Folder paths let clustering use person-named folders as a prior without
-    /// ever touching files on disk.
-    #[allow(clippy::type_complexity)]
-    pub fn get_all_for_clustering(
-    ) -> Result<Vec<(i64, i64, Option<Vec<u8>>, String, String, String)>, String> {
-        Self::get_all_for_clustering_tagged(t_common::EMBEDDING_TAG_FAST)
-    }
-
-    /// Same query restricted to one embedding-model tag.
+    /// Get slim face data for clustering, restricted to one embedding-model
+    /// tag: (face_id, file_id, embedding_bytes, bbox_json, folder_path,
+    /// album_root). Folder paths let clustering use person-named folders as a
+    /// prior without ever touching files on disk.
     #[allow(clippy::type_complexity)]
     pub fn get_all_for_clustering_tagged(
         model_tag: &str,
