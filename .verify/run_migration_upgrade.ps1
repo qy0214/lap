@@ -28,8 +28,13 @@ $BeforeHash = (Get-FileHash $Backup).Hash
 
 & $Binary migrate-check --db $Db | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'migrate-check failed' }
-$Report = & $Binary migrate-check --db $Db | ConvertFrom-Json
-if ($Report.after_version -ne 39) { throw "expected version 39, got $($Report.after_version)" }
+# bench_println may duplicate output via CONOUT$; keep only the JSON payload.
+$Raw = (& $Binary migrate-check --db $Db | Out-String)
+$JsonStart = $Raw.IndexOf('{')
+$JsonEnd = $Raw.LastIndexOf('}')
+if ($JsonStart -lt 0 -or $JsonEnd -le $JsonStart) { throw "no JSON in migrate-check output: $Raw" }
+$Report = ($Raw.Substring($JsonStart, $JsonEnd - $JsonStart + 1) | ConvertFrom-Json)
+if ($Report.before_version -ne 39 -or $Report.after_version -ne 39) { throw "re-run must be a no-op, got $($Report.before_version)->$($Report.after_version)" }
 if ($Report.persons_preserved -ne 2) { throw "persons lost: $($Report.persons_preserved)" }
 if (-not $Report.cluster_snapshots_present) { throw 'cluster_snapshots missing' }
 if (-not $Report.idempotent) { throw 'migration is not idempotent' }

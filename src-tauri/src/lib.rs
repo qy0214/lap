@@ -321,6 +321,15 @@ pub async fn run() {
                 bench_eprintln("Usage: lap migrate-check --db <copy.db>");
                 std::process::exit(2);
             };
+            // Safety: this command is meant to run on a COPY of a catalog.
+            // Opening a missing path would silently create a fresh database.
+            if !db.is_file() {
+                bench_eprintln(&format!(
+                    "migrate-check refuses to touch {}: not an existing file (make a copy first)",
+                    db.display()
+                ));
+                std::process::exit(2);
+            }
             let exit_code = match rusqlite::Connection::open(&db)
                 .map_err(|e| format!("open {}: {e}", db.display()))
                 .and_then(|conn| {

@@ -1,7 +1,7 @@
 # 项目进度与工作记忆（LAP Performance Experiment 分支）
 
 > 这份文件是给"下一个接手的人/会话"看的：做到哪儿了、怎么验、还差什么、哪些坑踩过。
-> 最近更新：2026-12-26（**A（人物簇网格 + 多选批量合并）已闭环**，见 §9.6；**P0-1 全部 8 个 Task 的工程能力已落地**，见 §9.7，人工标注评测集仍未建立；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
+> 最近更新：2026-12-26（**A 闭环、P0-1 工具链落地、B/C 与聚类增强落地、GUI 浏览器端到端与迁移升级实测完成**，见 §9.6–§9.8；**人工标注评测集仍未建立，因此无任何准确率数字**；版本号 0.0.11，**未推送、未发布 0.0.11 包**；HEAD 以 `git log -1` 为准）
 > **数字口径只保留一份**：测试/告警/漏洞/前端覆盖率等基线见 `AUDIT_REPORT.md` §1（基线快照），剩余项与优先级见 §4/§8，第七轮执行结果见 §11。本文件只写"为什么这么做"和"踩过的坑"，不再重复抄一份会过期的统计。
 
 ## 1. 分支定位
@@ -354,3 +354,16 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **最终评审与收尾（2026-12-26）**：全分支评审（`c6d5ceda..45de83a3`）判定「Needs fixes」，挑出 9 项并全部修完（`7c828539` 撤销入口两边都可达、`0f6a44d1` 左栏合并/撤销失败弹 toast、`c5883211` 撤销在事务内读历史、`7e5cc980` 网格层隐藏文件控件 + 标题改「People」、`8112dc19` 网格层不被侧栏动作带跑 + 弹框按 id 重置 + §4.2 兜底、`5828109c` 合并后先切到保留者再刷新列表），复核结论「全部 findings addressed，无新的 Critical/Important」。最终门禁：Rust 单测 **611 passed / 0 failed / 14 ignored**、clippy 0 警告、unwrap 154≤166、cast **33/36/53**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **15 文件 / 84 用例**、`test:locales` 通过、`build` 通过、release 构建通过。
 
+
+### 9.8 B/C 与聚类增强、GUI 端到端与迁移实测（2026-12-26）
+
+- **P1-2 密度微簇（HDBSCAN 式）**：`density_microcluster_labels`（互达距 `max(core_i, core_j, dist_ij)`，核心距离取第 3 近邻），Chinese Whispers 以其结果为初始标签——稀疏桥接脸无法再静默串起两个稠密身份；无开关、无兼容层。
+- **P2-3 时间邻近先验**：`file_times`（对齐 `file_ids` 的拍摄秒）进入候选边权重，同文件夹内不同文件且时间差 ≤120s 时 ×1.10；缺时间戳/批导入同秒一律中性 1.0，先验不可能制造假边。
+- **P2-2 姿态/遮挡质量与小脸硬门槛**：`face_quality_signals` 从 5 点关键点派生 yaw/pitch 代理与遮挡因子（纯降权，不判身份），bbox 短边 <`MIN_FACE_PX`(12) 的脸参与建图打 0.5 折。嵌入侧为对齐裁剪 + 水平翻转平均的 TTA。
+- **B 3D 球形视图**：`PersonSphere.vue`（Fibonacci 球面确定性布点、拖拽旋转/滚轮缩放、Shift+点击多选，复用网格的 clusters/selection/事件边界，零新依赖），网格头部按钮切换。
+- **C 情景聚类**：`t_scenario.rs`（同文件夹上下文内按拍摄时间连续段切情景，30 分钟默认间距、可传参钳制 60s–24h，标题只是本地时间段，**不解析文件夹名做标签**；复用可见性三条件 SQL，参数只经绑定或钳制）+ `get_scenario_clusters` 命令 + `ScenarioGrid.vue`；设计文档 `docs/superpowers/specs/2026-12-26-scenario-clustering-design.md`。19 个 locale 同步。
+- **隔离启动与 GUI 端到端**：`LAP_PROFILE_DIR` 把 data/cache 全部压到隔离目录（有单测）；`LAP_GUI_E2E` 才注入 WebView2 CDP 参数（生产路径永不开远程调试）。**本机沙箱里 WebView2 渲染进程无法启动**（多组环境变量组合实测均黑屏无渲染），因此端到端走**浏览器路线**：`.verify/run_gui_browser_e2e.mjs` 用 playwright-core 加载**真实构建产物** `src-vite/dist`，在 `__TAURI_INTERNALS__`/`__TAURI_EVENT_PLUGIN_INTERNALS__` 桩上驱动真实 DOM/Vue 状态，11 项断言全绿（簇网格渲染、下钻、返回、P0-1 确认按钮与标记、多选合并对话框（需先选目标簇）、批量撤销还原、B 球形切换、C 情景切换与返回、下钻往返）。注意：原生 exe 通道仍是缺口，见「仍未做」。
+- **迁移升级实测**：新增 `lap migrate-check --db <copy.db>` CLI（拒绝不存在的路径以防误建空库；二次执行必须幂等）。`.verify/run_migration_upgrade.ps1` 构造 `user_version=34` 的旧库副本：34→39 升级通过、人数保留、`cluster_snapshots` 存在、重跑为 no-op、回滚后与备份逐字节一致。
+- **工程卫生**：`t_sqlite.rs` 再拆出 `t_sqlite/thumb.rs`（1,265 行，纯移动）；生产代码 panic 构造 166→**152**（`UNWRAP_BASELINE.txt` 下调锁定，`t_sqlite/file.rs` 的嵌入编码 panic 捕获路径改为安全降级）；cast 棘轮保持 33/36/50。
+- **最终门禁（本轮收尾树）**：Rust 单测 **633 passed / 0 failed / 14 ignored**（`RUST_TEST_THREADS=1`）、clippy 0 告警、unwrap **152≤152**、cast **33/36/50**、前端 typecheck×3 = 0、`test:all` **573**、`test:component` **17 文件 / 90 用例**、`test:locales` 2、`build` 通过、release 构建通过（`Lap.exe` 78,944,256 字节）、`P0-1 smoke passed`（合成夹具全链路：export→partial 拒绝出准确率→人工标注后 human 出 metrics/intervention→kappa 1.0）、`ep-status` 仍 `decided:false`（隔离未破）。
+- **仍未做**（不得当作已完成）：① 真实人工标注评测集（≥2,000 张脸 / ≥100 人、双标注 kappa）——所以仍无任何准确率结论；② 原生 exe 的 WebView2 端到端（本机沙箱渲染器起不来，浏览器路线已覆盖交互逻辑但不含 WebView2 桥）；③ 真实大图库的 P1-1 采样实测（脚本已备：`.verify/run_p1_1_scale.ps1`，需要真实图库副本）；④ 推送/发布 0.0.11（长期约束不变）。
