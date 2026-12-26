@@ -404,3 +404,12 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 **对计划的修改**：原"评测集未建立前不出准确率结论"改为"不对外宣称准确率"；原 P0-1 的"人工标注"不再是任何阻塞项；推送/发布节奏与评测解耦，改由功能验收 + 门禁决定（用户确认后再推）。
 
 **图库使用硬规则（2026-12-26 用户重申）**：本机所有图库（含 west 第二测试图库与任何真实图库副本）**只作功能/冒烟测试材料**——在其上运行的任何评测脚本输出都只是**一次性的功能正确性观察**，**不得**记录为基准、参考值或基线（不进 `*_BASELINE`、`p0_baseline.json`、文档表格或对外口径）。工具可以存在并随时可跑，数字用完即弃。
+
+### 9.11 纯工程六项一次性落地（2026-12-26，提交 04fc0b9d..19965c0e）
+
+- **④ migration 40**：`person_merge_history.target_reviewed_at` 快照列（幂等分支同 38/39 模式）；merge 写入目标合并前的标记，undo 按快照**回收**自动标记、**恢复**旧标记；测试覆盖两种方向。
+- **⑤ t_cluster.rs 目录化**：`t_cluster.rs`（2970 行）+ `t_cluster/pipeline.rs`（391 行，`cluster_faces` DB 流水线纯移动）；`pub use pipeline::cluster_faces` 保持调用点不变。
+- **⑦ 情景点入 + gap 可调**：`ScenarioCluster` 增加 `folder_path`（真实路径）；点击情景 → Content 临时视图（`tempViewMode='scenario'`，复用 `getFileList` 的 `searchFolder + startDate/endDate`，未知时间自动退化为整文件夹浏览）；情景视图头部新增间隔选择（15 分钟/30 分钟/1 小时/3 小时，默认 30 分钟）。
+- **⑥⑧ e2e 门禁化**：`run_gui_browser_e2e.mjs` 并入 `run_frontend_gates.ps1`（构建后必跑）；新增 `run_native_e2e.ps1` + `native_e2e_probe.mjs`——真机上启动隔离 profile 的真 exe、等 CDP 端口、探测真实 DOM（沙箱里 WebView2 起不来时输出 SKIP 并退出码 2，供回退浏览器路线）。
+- **⑨ A/B 工具链（硬规则约束下交付）**：dataset 格式 v3（`LAPEMBD3`，新增 EXIF DateTimeOriginal 拍摄时间，v1/v2 向后兼容）；`face-dump` 用 kamadak-exif 提取拍摄时间；`evaluate_embedding_dataset` 增加可选 `file_times`；新增常驻 ignored 测试 `real_gallery_ab_temporal_prior`（多阈值 × 先验开/关的 B-Cubed/pairwise 对照表）+ `run_ab_prior_eval.ps1`。**未运行**：本地图库按用户硬规则只作功能测试材料，不产出基准/参考数字。
+- **门禁**：Rust **635 passed / 0 failed / 15 ignored**、clippy 0、unwrap 152≤152、cast 33/36/50、前端 typecheck×3 = 0、`test:all` 573、组件 17 文件/93 用例、`test:locales` 2、`build` + **gui-browser-e2e** 全绿。版本号保持 0.0.11。
