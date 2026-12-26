@@ -425,3 +425,4 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **D6 隐私增补**：`PRIVACY.md` 新增 "Face Data and Biometric Information" 段（本地处理、不入云端、GDPR/BIPA 提示、模型下载条款流程）；Network Access 增补模型包下载来源。
 - **D7 fork 标识**：README 顶部加 fork 声明 + 权重不随包说明。
 - 打包体积变化：`resources/models` 181M → 149M（只剩上游 CLIP 三件）。
+- **设置页模型包说明（同日追加，用户要求）**：设置 → 人脸识别新增「人脸识别模型包」区块——标准档（buffalo_s，与上游 Lap 自带模型逐字节相同）/ 高精度档（buffalo_l，可选下载）各自展示模型构成、体积、官方公开学术基准（insightface model zoo：LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4；相对标准档 +0.13 / +1.33 / +1.65 / +2.23 个百分点）与速度取舍；明示数字是公开基准而非本地图库实测、不构成按库准确率承诺。安装按钮走许可确认框 + `face_model_pack_install`（进度事件实时显示）。设置内安装与 Person.vue 索引前导引共用同一后端。
