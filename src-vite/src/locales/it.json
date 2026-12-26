@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Pacchetti modelli riconoscimento facciale",
-        "hint": "Il pacchetto dell'app non include i pesi faciali (licenza upstream: solo ricerca non commerciale). Al primo utilizzo vengono scaricati dalle release ufficiali di InsightFace dopo aver accettato la licenza. I benchmark mostrati sono i risultati accademici pubblici ufficiali del model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), confrontati con il pacchetto standard fornito da Lap upstream — non sono misurazioni della tua libreria né una promessa di accuratezza per libreria.",
+        "hint": "Il pacchetto dell'app non include i pesi faciali (licenza upstream: solo ricerca non commerciale). Al primo utilizzo vengono scaricati dalle release ufficiali di InsightFace dopo aver accettato la licenza. I benchmark mostrati sono i risultati accademici pubblici ufficiali del model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4), confrontati con il pacchetto standard fornito da Lap upstream — non sono misurazioni della tua libreria né una promessa di accuratezza per libreria.",
         "fast_name": "Pacchetto standard (buffalo_s) — stessi modelli forniti da Lap upstream",
         "fast_desc": "Rilevatore SCRFD-500MF + embedding MobileFaceNet. Priorità velocità, ~128 MB.",
         "fast_bench": "Benchmark: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

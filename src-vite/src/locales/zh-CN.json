@@ -1988,7 +1988,7 @@
       "backend_unknown": "尚未探测",
       "model_packs": {
         "title": "人脸识别模型包",
-        "hint": "应用包不随附人脸权重（上游许可：仅限非商业研究）。首次使用时从 InsightFace 官方发布渠道下载并须同意许可。下述基准数字来自 InsightFace 官方 model zoo 的公开学术基准（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4），是与上游 Lap 自带标准档的相对对比；不是对你本地图库的实测，也不构成按库准确率承诺。",
+        "hint": "应用包不随附人脸权重（上游许可：仅限非商业研究）。首次使用时从 InsightFace 官方发布渠道下载并须同意许可。下述基准数字来自 InsightFace 官方 model zoo 的公开学术基准（LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4），是与上游 Lap 自带标准档的相对对比；不是对你本地图库的实测，也不构成按库准确率承诺。",
         "fast_name": "标准档（buffalo_s）—— 与上游 Lap 自带的模型相同",
         "fast_desc": "SCRFD-500MF 检测 + MobileFaceNet 嵌入。速度优先，约 128 MB。",
         "fast_bench": "基准：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

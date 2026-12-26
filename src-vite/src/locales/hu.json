@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Arcfelismerő modellcsomagok",
-        "hint": "Az alkalmazáscsomag nem tartalmaz arcsúlyokat (upstream licenc: csak nem kereskedelmi kutatás). Első használatkor az InsightFace hivatalos kiadásaiból töltődnek le a licenc elfogadása után. A megjelenített benchmarkok az insightface model zoo hivatalos nyilvános tudományos eredményei (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), az upstream Lap által mellékelt standard csomaghoz hasonlítva — nem a saját könyvtára mérései és nem könyvtárspecifikus pontossági garancia.",
+        "hint": "Az alkalmazáscsomag nem tartalmaz arcsúlyokat (upstream licenc: csak nem kereskedelmi kutatás). Első használatkor az InsightFace hivatalos kiadásaiból töltődnek le a licenc elfogadása után. A megjelenített benchmarkok az insightface model zoo hivatalos nyilvános tudományos eredményei (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4), az upstream Lap által mellékelt standard csomaghoz hasonlítva — nem a saját könyvtára mérései és nem könyvtárspecifikus pontossági garancia.",
         "fast_name": "Standard csomag (buffalo_s) — ugyanazok a modellek, amelyeket az upstream Lap mellékel",
         "fast_desc": "SCRFD-500MF detektor + MobileFaceNet embedding. Sebesség első, kb. 128 MB.",
         "fast_bench": "Benchmarkok: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

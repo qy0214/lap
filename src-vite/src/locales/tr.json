@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Yüz tanıma model paketleri",
-        "hint": "Uygulama paketi yüz ağırlıklarını içermez (upstream lisansı: yalnızca ticari olmayan araştırma). İlk kullanımda lisans kabulünden sonra resmi InsightFace sürümlerinden indirilir. Gösterilen kıyaslamalar insightface model zoo'nun resmi kamuya açık akademik sonuçlarıdır (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4) ve upstream Lap'ın eklediği standart paketle karşılaştırılır; kendi kütüphanenizden ölçüm değildir ve kütüphane başına doğruluk taahhüdü değildir.",
+        "hint": "Uygulama paketi yüz ağırlıklarını içermez (upstream lisansı: yalnızca ticari olmayan araştırma). İlk kullanımda lisans kabulünden sonra resmi InsightFace sürümlerinden indirilir. Gösterilen kıyaslamalar insightface model zoo'nun resmi kamuya açık akademik sonuçlarıdır (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4) ve upstream Lap'ın eklediği standart paketle karşılaştırılır; kendi kütüphanenizden ölçüm değildir ve kütüphane başına doğruluk taahhüdü değildir.",
         "fast_name": "Standart paket (buffalo_s) — upstream Lap'ın eklediği modellerle aynı",
         "fast_desc": "SCRFD-500MF dedektörü + MobileFaceNet embedding. Hız öncelikli, ~128 MB.",
         "fast_bench": "Kıyaslamalar: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

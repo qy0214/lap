@@ -241,7 +241,8 @@ const updateStatusText = computed(() => {
 
 onMounted(async () => {
   try {
-    packageInfo.value = await getPackageInfo();
+    // Defensive: a null answer must not blank the whole About tab.
+    packageInfo.value = (await getPackageInfo()) || packageInfo.value;
     const time = await getBuildTime();
     buildTime.value = time || '';
   } catch (error) {

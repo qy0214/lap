@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Balíčky modelů rozpoznávání obličejů",
-        "hint": "Balíček aplikace neobsahuje obličejové váhy (licence originálu: pouze nekomerční výzkum). Při prvním použití se stáhnou z oficiálních vydání InsightFace po přijetí licence. Uvedené benchmarky jsou oficiální veřejné akademické výsledky model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4) v porovnání se standardním balíčkem, který přikládá původní Lap; nejde o měření vaší knihovny ani o záruku přesnosti pro konkrétní knihovnu.",
+        "hint": "Balíček aplikace neobsahuje obličejové váhy (licence originálu: pouze nekomerční výzkum). Při prvním použití se stáhnou z oficiálních vydání InsightFace po přijetí licence. Uvedené benchmarky jsou oficiální veřejné akademické výsledky model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4) v porovnání se standardním balíčkem, který přikládá původní Lap; nejde o měření vaší knihovny ani o záruku přesnosti pro konkrétní knihovnu.",
         "fast_name": "Standardní balíček (buffalo_s) — stejné modely, které přikládá původní Lap",
         "fast_desc": "Detektor SCRFD-500MF + embedding MobileFaceNet. Priorita rychlosti, cca 128 MB.",
         "fast_bench": "Benchmarky: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

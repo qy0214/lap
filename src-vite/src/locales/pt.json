@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Pacotes de modelos de reconhecimento facial",
-        "hint": "O pacote da aplicação não inclui os pesos faciais (licença original: apenas investigação não comercial). Na primeira utilização são descarregados das versões oficiais do InsightFace após aceitar a licença. Os benchmarks mostrados são os resultados académicos públicos oficiais do model zoo do InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), comparados com o pacote padrão que o Lap original inclui — não são medições da sua biblioteca nem uma promessa de precisão por biblioteca.",
+        "hint": "O pacote da aplicação não inclui os pesos faciais (licença original: apenas investigação não comercial). Na primeira utilização são descarregados das versões oficiais do InsightFace após aceitar a licença. Os benchmarks mostrados são os resultados académicos públicos oficiais do model zoo do InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4), comparados com o pacote padrão que o Lap original inclui — não são medições da sua biblioteca nem uma promessa de precisão por biblioteca.",
         "fast_name": "Pacote padrão (buffalo_s) — mesmos modelos que o Lap original inclui",
         "fast_desc": "Detetor SCRFD-500MF + embedding MobileFaceNet. Prioridade velocidade, ~128 MB.",
         "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

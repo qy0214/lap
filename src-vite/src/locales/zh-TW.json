@@ -1988,7 +1988,7 @@
       "backend_unknown": "尚未探測",
       "model_packs": {
         "title": "人臉辨識模型包",
-        "hint": "應用程式套件不隨附人臉權重（上游授權：僅限非商業研究）。首次使用時從 InsightFace 官方發布渠道下載並須同意授權。下述基準數字來自 InsightFace 官方 model zoo 的公開學術基準（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4），是與上游 Lap 自帶標準檔的相對對比；不是對你本機圖庫的實測，也不構成按庫準確率承諾。",
+        "hint": "應用程式套件不隨附人臉權重（上游授權：僅限非商業研究）。首次使用時從 InsightFace 官方發布渠道下載並須同意授權。下述基準數字來自 InsightFace 官方 model zoo 的公開學術基準（LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4），是與上游 Lap 自帶標準檔的相對對比；不是對你本機圖庫的實測，也不構成按庫準確率承諾。",
         "fast_name": "標準檔（buffalo_s）—— 與上游 Lap 自帶的模型相同",
         "fast_desc": "SCRFD-500MF 偵測 + MobileFaceNet 嵌入。速度優先，約 128 MB。",
         "fast_bench": "基準：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Gói mô hình nhận diện khuôn mặt",
-        "hint": "Gói ứng dụng không kèm trọng số khuôn mặt (giấy phép thượng nguồn: chỉ dành cho nghiên cứu phi thương mại). Khi dùng lần đầu, chúng được tải từ bản phát hành chính thức của InsightFace sau khi bạn chấp nhận giấy phép. Các số benchmark hiển thị là kết quả học thuật công khai chính thức từ model zoo của insightface (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), so với gói tiêu chuẩn mà Lap thượng nguồn kèm theo — không phải phép đo trên thư viện của bạn và không phải cam kết độ chính xác theo từng thư viện.",
+        "hint": "Gói ứng dụng không kèm trọng số khuôn mặt (giấy phép thượng nguồn: chỉ dành cho nghiên cứu phi thương mại). Khi dùng lần đầu, chúng được tải từ bản phát hành chính thức của InsightFace sau khi bạn chấp nhận giấy phép. Các số benchmark hiển thị là kết quả học thuật công khai chính thức từ model zoo của insightface (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4), so với gói tiêu chuẩn mà Lap thượng nguồn kèm theo — không phải phép đo trên thư viện của bạn và không phải cam kết độ chính xác theo từng thư viện.",
         "fast_name": "Gói tiêu chuẩn (buffalo_s) — cùng mô hình mà Lap thượng nguồn kèm theo",
         "fast_desc": "Bộ phát hiện SCRFD-500MF + embedding MobileFaceNet. Ưu tiên tốc độ, ~128 MB.",
         "fast_bench": "Benchmark: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

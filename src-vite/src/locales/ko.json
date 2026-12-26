@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "얼굴 인식 모델 팩",
-        "hint": "앱 패키지에는 얼굴 가중치가 포함되어 있지 않습니다(상위 라이선스: 비영리 연구 전용). 최초 사용 시 InsightFace 공식 릴리스에서 다운로드하며 라이선스 동의가 필요합니다. 아래 벤치마크 수치는 InsightFace 공식 model zoo의 공개 학술 벤치마크(LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4)이며, 상위 Lap이 함께 제공하는 표준 팩과의 비교입니다. 사용자 라이브러리의 실측이 아니며 라이브러리별 정확도 보장이 아닙니다.",
+        "hint": "앱 패키지에는 얼굴 가중치가 포함되어 있지 않습니다(상위 라이선스: 비영리 연구 전용). 최초 사용 시 InsightFace 공식 릴리스에서 다운로드하며 라이선스 동의가 필요합니다. 아래 벤치마크 수치는 InsightFace 공식 model zoo의 공개 학술 벤치마크(LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4)이며, 상위 Lap이 함께 제공하는 표준 팩과의 비교입니다. 사용자 라이브러리의 실측이 아니며 라이브러리별 정확도 보장이 아닙니다.",
         "fast_name": "표준 팩(buffalo_s) — 상위 Lap 포함 모델과 동일",
         "fast_desc": "SCRFD-500MF 검출 + MobileFaceNet 임베딩. 속도 우선, 약 128MB.",
         "fast_bench": "벤치마크: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "Gezichtsherkenningsmodelpakketten",
-        "hint": "Het app-pakket bevat geen gezichtsgewichten (upstream-licentie: alleen niet-commercieel onderzoek). Bij eerste gebruik worden ze gedownload uit de officiële InsightFace-releases na acceptatie van de licentie. De getoonde benchmarks zijn de officiële openbare academische resultaten van de insightface model zoo (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), vergeleken met het standaardpakket dat upstream Lap meelevert — geen metingen van uw eigen bibliotheek en geen bibliotheekspecifieke nauwkeurigheidsgarantie.",
+        "hint": "Het app-pakket bevat geen gezichtsgewichten (upstream-licentie: alleen niet-commercieel onderzoek). Bij eerste gebruik worden ze gedownload uit de officiële InsightFace-releases na acceptatie van de licentie. De getoonde benchmarks zijn de officiële openbare academische resultaten van de insightface model zoo (LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4), vergeleken met het standaardpakket dat upstream Lap meelevert — geen metingen van uw eigen bibliotheek en geen bibliotheekspecifieke nauwkeurigheidsgarantie.",
         "fast_name": "Standaardpakket (buffalo_s) — identiek aan de modellen die upstream Lap meelevert",
         "fast_desc": "SCRFD-500MF-detector + MobileFaceNet-embedding. Snelheid eerst, ~128 MB.",
         "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",

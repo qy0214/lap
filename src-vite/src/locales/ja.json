@@ -1988,7 +1988,7 @@
       "backend_unknown": "Not probed yet",
       "model_packs": {
         "title": "顔認識モデルパック",
-        "hint": "アプリのパッケージには顔の重みは同梱されていません（上流ライセンス：非商用研究のみ）。初回使用時に InsightFace 公式リリースからダウンロードし、ライセンスに同意する必要があります。記載のベンチマーク数値は InsightFace 公式 model zoo の公開学術ベンチマーク（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4）で、上流 Lap が同梱する標準パックとの比較です。お使いのライブラリの実測値ではなく、ライブラリごとの精度保証ではありません。",
+        "hint": "アプリのパッケージには顔の重みは同梱されていません（上流ライセンス：非商用研究のみ）。初回使用時に InsightFace 公式リリースからダウンロードし、ライセンスに同意する必要があります。記載のベンチマーク数値は InsightFace 公式 model zoo の公開学術ベンチマーク（LFW / CFP-FP / AgeDB-30 / IJB-C TAR{'@'}FAR=1e-4）で、上流 Lap が同梱する標準パックとの比較です。お使いのライブラリの実測値ではなく、ライブラリごとの精度保証ではありません。",
         "fast_name": "標準パック（buffalo_s）— 上流 Lap 同梱のモデルと同一",
         "fast_desc": "SCRFD-500MF 検出 + MobileFaceNet 埋め込み。速度優先、約 128 MB。",
         "fast_bench": "ベンチマーク：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
