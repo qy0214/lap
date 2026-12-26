@@ -793,15 +793,15 @@ impl Person {
 
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
-        let target_row: Option<(Option<String>, i64)> = tx
+        let target_row: Option<(Option<String>, i64, Option<i64>)> = tx
             .query_row(
-                "SELECT name, COALESCE(name_source, 0) FROM persons WHERE id = ?1",
+                "SELECT name, COALESCE(name_source, 0), reviewed_at FROM persons WHERE id = ?1",
                 params![target_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((target_name, target_name_source)) = target_row else {
+        let Some((target_name, target_name_source, target_reviewed_at)) = target_row else {
             return Err(format!("Person {target_id} not found"));
         };
 
@@ -898,14 +898,15 @@ impl Person {
             // The source's review marker travels with the history row: without
             // it the undo would recreate the source as "not reviewed".
             tx.execute(
-                "INSERT INTO person_merge_history (source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids, merged_at, batch_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO person_merge_history (source_id, source_name, source_name_source, source_reviewed_at, target_id, target_reviewed_at, face_ids, merged_at, batch_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     source.id,
                     source.name,
                     source.name_source,
                     source.reviewed_at,
                     target_id,
+                    target_reviewed_at,
                     face_ids_json,
                     now,
                     batch_id
@@ -967,7 +968,7 @@ impl Person {
             return Ok(0);
         };
 
-        type HistoryRow = (i64, i64, Option<String>, i64, Option<i64>, i64, String);
+        type HistoryRow = (i64, i64, Option<String>, i64, Option<i64>, i64, Option<i64>, String);
         let read_row = |row: &rusqlite::Row<'_>| -> Result<HistoryRow> {
             Ok((
                 row.get(0)?,
@@ -977,10 +978,11 @@ impl Person {
                 row.get(4)?,
                 row.get(5)?,
                 row.get(6)?,
+                row.get(7)?,
             ))
         };
         let history_sql =
-            "SELECT id, source_id, source_name, source_name_source, source_reviewed_at, target_id, face_ids
+            "SELECT id, source_id, source_name, source_name_source, source_reviewed_at, target_id, target_reviewed_at, face_ids
                             FROM person_merge_history";
         let rows: Vec<HistoryRow> = match batch_id {
             Some(ref batch) => {
@@ -1015,6 +1017,7 @@ impl Person {
             source_name_source,
             source_reviewed_at,
             target_id,
+            target_reviewed_at,
             face_ids_json,
         ) in rows
         {
@@ -1052,6 +1055,14 @@ impl Person {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            // The target's review marker returns to its pre-merge state: a
+            // marker the merge itself had auto-set is withdrawn, an older
+            // marker is restored verbatim.
+            tx.execute(
+                "UPDATE persons SET reviewed_at = ?1 WHERE id = ?2",
+                params![target_reviewed_at, target_id],
+            )
+            .map_err(|e| e.to_string())?;
             tx.execute(
                 "DELETE FROM person_merge_history WHERE id = ?1",
                 params![history_id],
@@ -1751,7 +1762,8 @@ mod tests {
                 face_ids TEXT NOT NULL,
                 merged_at INTEGER NOT NULL,
                 batch_id TEXT,
-                source_reviewed_at INTEGER
+                source_reviewed_at INTEGER,
+                target_reviewed_at INTEGER
              );
              CREATE TABLE cluster_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2124,6 +2136,37 @@ mod tests {
             Some(1),
             "a confirmed cluster keeps its confirmation after an undo"
         );
+        // The auto marker the merge itself had set on the survivor is
+        // withdrawn: after an undo the survivor is exactly as reviewed as it
+        // was before the merge.
+        let target_reviewed: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            target_reviewed, None,
+            "an auto-set marker must not survive its own undo"
+        );
+
+        // A marker the target already had before the merge is restored, not
+        // wiped.
+        conn.execute("UPDATE persons SET reviewed_at = 7 WHERE id = 1", [])
+            .unwrap();
+        insert_person(&conn, 3, "Carol", 0);
+        insert_face(&conn, 2, 3);
+        Person::merge_batch_with_conn(&conn, &[3], 1, None).unwrap();
+        Person::undo_last_merge_batch_with_conn(&conn).unwrap();
+        let target_reviewed: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(target_reviewed, Some(7));
     }
 
     fn insert_face_with_model(conn: &Connection, id: i64, person_id: i64) {
