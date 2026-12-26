@@ -9,6 +9,7 @@ use crate::t_cluster;
 use crate::t_ep;
 use crate::t_face;
 use crate::t_gpu_pack;
+use crate::t_model_pack;
 use crate::t_image;
 use crate::t_montage;
 use crate::t_ort;
@@ -6590,6 +6591,20 @@ pub fn get_compute_backend_status() -> ComputeBackendStatus {
     compute_backend_status()
 }
 
+/// Whether the anonymous one-shot usage event is enabled.
+#[tauri::command]
+pub fn get_analytics_enabled() -> bool {
+    crate::t_config::get_analytics_enabled()
+}
+
+/// Store the anonymous-usage opt-out preference (Settings toggle).
+#[tauri::command]
+pub async fn set_analytics_enabled(enabled: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::t_config::set_analytics_enabled(enabled))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 /// Store the compute backend preference. The cached decision is dropped, so
 /// the next probe answers the new question; the probe runs in the background
 /// and the page polls the status until a decision exists.
@@ -7386,6 +7401,45 @@ pub async fn gpu_pack_install(app: tauri::AppHandle) -> Result<t_gpu_pack::Insta
 #[tauri::command]
 pub async fn gpu_pack_remove() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(t_gpu_pack::remove)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// --- face model packs (insightface weights, on-demand official download) -----
+
+/// Install status of the two optional face model packs.
+#[tauri::command]
+pub fn face_model_pack_status() -> t_model_pack::ModelPackStatus {
+    t_model_pack::status()
+}
+
+/// Download + verify + extract a face model pack. Emits
+/// `face_model_pack_progress` events. `accepted_license` must be true: the
+/// caller shows the InsightFace non-commercial research terms first and the
+/// backend refuses to run without consent.
+#[tauri::command]
+pub async fn face_model_pack_install(
+    app: tauri::AppHandle,
+    pack: String,
+    accepted_license: bool,
+) -> Result<t_model_pack::ModelPackStatus, String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        t_model_pack::install(&pack, accepted_license, |done, total| {
+            let _ = app.emit(
+                "face_model_pack_progress",
+                serde_json::json!({ "pack": pack, "done": done, "total": total }),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Remove an installed face model pack (frees the disk space).
+#[tauri::command]
+pub async fn face_model_pack_remove(pack: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || t_model_pack::remove(&pack))
         .await
         .map_err(|e| e.to_string())?
 }

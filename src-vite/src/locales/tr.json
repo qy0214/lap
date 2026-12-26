@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Yüz tanıma model paketleri",
+        "hint": "Uygulama paketi yüz ağırlıklarını içermez (upstream lisansı: yalnızca ticari olmayan araştırma). İlk kullanımda lisans kabulünden sonra resmi InsightFace sürümlerinden indirilir. Gösterilen kıyaslamalar insightface model zoo'nun resmi kamuya açık akademik sonuçlarıdır (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4) ve upstream Lap'ın eklediği standart paketle karşılaştırılır; kendi kütüphanenizden ölçüm değildir ve kütüphane başına doğruluk taahhüdü değildir.",
+        "fast_name": "Standart paket (buffalo_s) — upstream Lap'ın eklediği modellerle aynı",
+        "fast_desc": "SCRFD-500MF dedektörü + MobileFaceNet embedding. Hız öncelikli, ~128 MB.",
+        "fast_bench": "Kıyaslamalar: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Yüksek doğruluk paketi (buffalo_l) — isteğe bağlı indirme",
+        "accurate_desc": "SCRFD-10GF dedektörü (küçük/profil yüzlerde daha yüksek recall) + ArcFace ResNet50 embedding. Doğruluk öncelikli, ~289 MB.",
+        "accurate_bench": "Kıyaslamalar: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (Standart'a göre: +0,13 / +1,33 / +1,65 / +2,23 puan)",
+        "speed_note": "Hız: aynı GPU'da standart paket embedding'de kabaca bir mertebeye kadar daha hızlıdır; yüksek doğruluk paketi indeksleme süresini doğrulukla takas eder.",
+        "fast_label": "Standart",
+        "accurate_label": "Yüksek doğruluk",
+        "installed": "Kurulu",
+        "not_installed": "Kurulu değil",
+        "download": "İndir",
+        "remove": "Sil",
+        "downloading": "InsightFace resmi sürümlerinden indiriliyor... ~{size} MB",
+        "progress": "İndiriliyor... {percent}%",
+        "done": "Yüz model paketi kuruldu.",
+        "failed": "Yüz model paketi işlemi başarısız oldu.",
+        "confirm_title": "Yüz model paketi indir",
+        "confirm_message": "Ağırlıklar InsightFace resmi GitHub sürümlerinden sağlanır. Lisansları yalnızca ticari olmayan araştırma içindir; indirerek bu koşulları kabul edersiniz. İndirmeden sonra kullanım öncesinde sabitlenmiş SHA-256 doğrulaması yapılır.",
+        "confirm_ok": "Onayla ve indir"
+      }
     },
     "about": {
       "title": "Hakkında",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Gizlilik",
+      "analytics": {
+        "title": "Anonim kullanım istatistikleri",
+        "hint": "Uygulama başlangıcında tek bir anonim olay gönderir (yalnızca sürüm ve platform, tanımlayıcı yok). Buradan her zaman kapatılabilir."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Yüz tanıma modellerini indir",
+    "description": "Uygulama paketi yüz tanıma modeli ağırlıklarını içermez. InsightFace resmi GitHub sürümlerinden indirilebilir (paket başına yaklaşık 130-290 MB).",
+    "license": "Model lisansı yalnızca ticari olmayan araştırma içindir. İndirmeden önce koşulları inceleyin.",
+    "license_link": "Lisansı görüntüle",
+    "download": "Onayla ve indir",
+    "cancel": "İptal",
+    "downloading": "İndiriliyor... {percent}%",
+    "downloading_unknown": "İndiriliyor..."
   }
 }

@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Pacotes de modelos de reconhecimento facial",
+        "hint": "O pacote da aplicação não inclui os pesos faciais (licença original: apenas investigação não comercial). Na primeira utilização são descarregados das versões oficiais do InsightFace após aceitar a licença. Os benchmarks mostrados são os resultados académicos públicos oficiais do model zoo do InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), comparados com o pacote padrão que o Lap original inclui — não são medições da sua biblioteca nem uma promessa de precisão por biblioteca.",
+        "fast_name": "Pacote padrão (buffalo_s) — mesmos modelos que o Lap original inclui",
+        "fast_desc": "Detetor SCRFD-500MF + embedding MobileFaceNet. Prioridade velocidade, ~128 MB.",
+        "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Pacote de alta precisão (buffalo_l) — download opcional",
+        "accurate_desc": "Detetor SCRFD-10GF (maior recall em rostos pequenos/de perfil) + embedding ArcFace ResNet50. Prioridade precisão, ~289 MB.",
+        "accurate_bench": "Benchmarks: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (vs. padrão: +0,13 / +1,33 / +1,65 / +2,23 pontos)",
+        "speed_note": "Velocidade: na mesma GPU, o pacote padrão gera embeddings cerca de uma ordem de grandeza mais depressa; o de alta precisão troca tempo de indexação por precisão.",
+        "fast_label": "Padrão",
+        "accurate_label": "Alta precisão",
+        "installed": "Instalado",
+        "not_installed": "Não instalado",
+        "download": "Descarregar",
+        "remove": "Eliminar",
+        "downloading": "A descarregar das versões oficiais do InsightFace... ~{size} MB",
+        "progress": "A descarregar... {percent}%",
+        "done": "Pacote de modelos faciais instalado.",
+        "failed": "A operação do pacote de modelos faciais falhou.",
+        "confirm_title": "Descarregar pacote de modelos faciais",
+        "confirm_message": "Os pesos provêm das versões oficiais do InsightFace no GitHub. A licença é apenas para investigação não comercial; ao descarregar aceita esses termos. Após o download é verificada uma checksum SHA-256 antes de usar.",
+        "confirm_ok": "Aceitar e descarregar"
+      }
     },
     "about": {
       "title": "Sobre",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Privacidade",
+      "analytics": {
+        "title": "Estatísticas de uso anónimas",
+        "hint": "Envia um único evento anónimo ao iniciar a aplicação (apenas versão e plataforma, sem identificadores). Pode desativá-lo aqui a qualquer momento."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Descarregar modelos de reconhecimento facial",
+    "description": "O pacote da aplicação não inclui os pesos dos modelos de reconhecimento facial. Podem ser descarregados das versões oficiais do InsightFace no GitHub (cerca de 130-290 MB por pacote).",
+    "license": "A licença do modelo é apenas para investigação não comercial. Reveja os termos antes de descarregar.",
+    "license_link": "Ver licença",
+    "download": "Aceitar e descarregar",
+    "cancel": "Cancelar",
+    "downloading": "A descarregar... {percent}%",
+    "downloading_unknown": "A descarregar..."
   }
 }

@@ -2621,6 +2621,37 @@ export async function listenGpuPackProgress(callback) {
   return await listen('gpu_pack_progress', callback);
 }
 
+// --- anonymous usage statistics (opt-out toggle) -----------------------------
+export async function getAnalyticsEnabled() {
+  try {
+    return await invoke('get_analytics_enabled');
+  } catch (error) {
+    console.error('Failed to read analytics preference:', error);
+    return true;
+  }
+}
+
+export async function setAnalyticsEnabled(enabled) {
+  return await invoke('set_analytics_enabled', { enabled });
+}
+
+// --- face model packs (insightface weights, on-demand official download) -----
+export async function faceModelPackStatus() {
+  return await invoke('face_model_pack_status');
+}
+
+export async function faceModelPackInstall(pack, acceptedLicense) {
+  return await invoke('face_model_pack_install', { pack, acceptedLicense });
+}
+
+export async function faceModelPackRemove(pack) {
+  return await invoke('face_model_pack_remove', { pack });
+}
+
+export async function listenFaceModelPackProgress(callback) {
+  return await listen('face_model_pack_progress', callback);
+}
+
 export async function hasXmpSidecar(filePath) {
   if (!filePath) return false;
   try {

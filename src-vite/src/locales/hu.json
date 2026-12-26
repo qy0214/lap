@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Arcfelismerő modellcsomagok",
+        "hint": "Az alkalmazáscsomag nem tartalmaz arcsúlyokat (upstream licenc: csak nem kereskedelmi kutatás). Első használatkor az InsightFace hivatalos kiadásaiból töltődnek le a licenc elfogadása után. A megjelenített benchmarkok az insightface model zoo hivatalos nyilvános tudományos eredményei (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), az upstream Lap által mellékelt standard csomaghoz hasonlítva — nem a saját könyvtára mérései és nem könyvtárspecifikus pontossági garancia.",
+        "fast_name": "Standard csomag (buffalo_s) — ugyanazok a modellek, amelyeket az upstream Lap mellékel",
+        "fast_desc": "SCRFD-500MF detektor + MobileFaceNet embedding. Sebesség első, kb. 128 MB.",
+        "fast_bench": "Benchmarkok: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Nagy pontosságú csomag (buffalo_l) — opcionális letöltés",
+        "accurate_desc": "SCRFD-10GF detektor (magasabb találati arány kis/profil arcokon) + ArcFace ResNet50 embedding. Pontosság első, kb. 289 MB.",
+        "accurate_bench": "Benchmarkok: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (standardhoz képest: +0,13 / +1,33 / +1,65 / +2,23 százalékpont)",
+        "speed_note": "Sebesség: ugyanazon a GPU-n a standard csomag kb. egy nagyságrenddel gyorsabb az embeddingben; a nagy pontosságú csomag indexelési időt cserél pontosságra.",
+        "fast_label": "Standard",
+        "accurate_label": "Nagy pontosság",
+        "installed": "Telepítve",
+        "not_installed": "Nincs telepítve",
+        "download": "Letöltés",
+        "remove": "Törlés",
+        "downloading": "Letöltés az InsightFace hivatalos kiadásaiból... kb. {size} MB",
+        "progress": "Letöltés... {percent}%",
+        "done": "Arcmodell-csomag telepítve.",
+        "failed": "Az arcmodell-csomag művelete sikertelen.",
+        "confirm_title": "Arcmodell-csomag letöltése",
+        "confirm_message": "A súlyok az InsightFace hivatalos GitHub-kiadásaiból származnak. Licencük csak nem kereskedelmi kutatásra szól; a letöltéssel elfogadja ezeket a feltételeket. Letöltés után használat előtt SHA-256 ellenőrzés történik.",
+        "confirm_ok": "Elfogadom és letöltöm"
+      }
     },
     "about": {
       "title": "Névjegy",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Adatvédelem",
+      "analytics": {
+        "title": "Névtelen használati statisztikák",
+        "hint": "Egyetlen névtelen alkalmazásindítási eseményt küld (csak verzió és platform, azonosítók nélkül). Bármikor kikapcsolható itt."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Arcfelismerő modellek letöltése",
+    "description": "Az alkalmazáscsomag nem tartalmazza az arcfelismerő modellek súlyait. Az InsightFace hivatalos GitHub-kiadásaiból tölthetők le (csomagonként kb. 130-290 MB).",
+    "license": "A modell licence kizárólag nem kereskedelmi kutatásra vonatkozik. Letöltés előtt tekintse meg a feltételeket.",
+    "license_link": "Licenc megtekintése",
+    "download": "Elfogadom és letöltöm",
+    "cancel": "Mégse",
+    "downloading": "Letöltés... {percent}%",
+    "downloading_unknown": "Letöltés..."
   }
 }

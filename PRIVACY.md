@@ -38,10 +38,11 @@ Lap may access the network in limited cases where the feature requires it. Based
 - Downloading application updates from GitHub releases when you choose to install an update
 - Opening external links such as the project website or GitHub repository in your browser
 - Fetching map tiles from OpenStreetMap tile servers when viewing a photo's GPS location on the map
+- Downloading optional AI model packs directly from their original publishers when you explicitly agree: the face recognition model weights come from the official InsightFace GitHub releases, and the CUDA/cuDNN GPU acceleration components come from NVIDIA's official redistribution servers. These downloads carry your explicit consent and are verified against SHA-256 checksums; no library data is transmitted.
 
 ## Anonymous Usage Statistics
 
-Lap includes Aptabase, a privacy-first analytics service, in its backend. It is enabled by default in release builds to help the maintainer understand basic adoption and stability.
+Lap includes Aptabase, a privacy-first analytics service, in its backend. It is enabled by default in release builds to help the maintainer understand basic adoption and stability, and you can turn it off at any time in **Settings → About → Privacy** (the "Anonymous usage statistics" toggle). When disabled, Lap sends nothing.
 
 Aptabase runs only on the Rust backend. The frontend does not record or send any user behavior events — no clicks, no navigation tracking, no feature usage analytics.
 
@@ -54,6 +55,14 @@ This event carries only the Lap version, device platform, and operating system. 
 This event is strictly anonymous. It contains no user identifiers, session IDs, or device fingerprints. Aptabase does not use cookies or tracking pixels, and events are not correlated across sessions.
 
 **Lap does not and will never send** your photos, videos, folder paths, filenames, search queries, tags, ratings, comments, EXIF data, embeddings, face clusters, thumbnails, previews, database contents, or any other library data.
+
+## Face Data and Biometric Information
+
+The optional face detection and clustering features process photos entirely on your device: face positions, a five-point alignment crop, and a numeric embedding vector (a list of 512 floating-point numbers) are computed locally and stored only in your local library database. Face embeddings are never transmitted anywhere.
+
+Please note that face embeddings may qualify as biometric data under laws in some jurisdictions (for example GDPR in the EU or BIPA in Illinois, USA). Because Lap processes everything locally and does not upload anything, you remain the sole controller of this data; you can delete it at any time by removing the face data from your library or uninstalling the app.
+
+The face recognition model weights are not bundled with Lap. When you first use face features, Lap offers to download them directly from the official InsightFace GitHub releases. That download happens only after you explicitly agree to the model license shown in the dialog; the weights are verified against pinned SHA-256 checksums before use.
 
 ## Data Storage
 

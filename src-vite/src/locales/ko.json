@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "얼굴 인식 모델 팩",
+        "hint": "앱 패키지에는 얼굴 가중치가 포함되어 있지 않습니다(상위 라이선스: 비영리 연구 전용). 최초 사용 시 InsightFace 공식 릴리스에서 다운로드하며 라이선스 동의가 필요합니다. 아래 벤치마크 수치는 InsightFace 공식 model zoo의 공개 학술 벤치마크(LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4)이며, 상위 Lap이 함께 제공하는 표준 팩과의 비교입니다. 사용자 라이브러리의 실측이 아니며 라이브러리별 정확도 보장이 아닙니다.",
+        "fast_name": "표준 팩(buffalo_s) — 상위 Lap 포함 모델과 동일",
+        "fast_desc": "SCRFD-500MF 검출 + MobileFaceNet 임베딩. 속도 우선, 약 128MB.",
+        "fast_bench": "벤치마크: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "고정밀 팩(buffalo_l) — 선택 다운로드",
+        "accurate_desc": "SCRFD-10GF 검출(작은 얼굴/측면 검출률이 높음) + ArcFace ResNet50 임베딩. 정확도 우선, 약 289MB.",
+        "accurate_bench": "벤치마크: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (표준 대비: +0.13 / +1.33 / +1.65 / +2.23%p)",
+        "speed_note": "속도: 동일 GPU에서 표준 팩의 임베딩 처리량이 약 한 자릿수 빠릅니다. 고정밀 팩은 인덱싱 시간을 정확도와 맞바꿉니다.",
+        "fast_label": "표준",
+        "accurate_label": "고정밀",
+        "installed": "설치됨",
+        "not_installed": "설치 안 됨",
+        "download": "다운로드",
+        "remove": "삭제",
+        "downloading": "InsightFace 공식 릴리스에서 다운로드 중... 약 {size}MB",
+        "progress": "다운로드 중... {percent}%",
+        "done": "얼굴 모델 팩이 설치되었습니다.",
+        "failed": "얼굴 모델 팩 작업이 실패했습니다.",
+        "confirm_title": "얼굴 모델 팩 다운로드",
+        "confirm_message": "가중치는 InsightFace 공식 GitHub 릴리스에서 제공되며 라이선스는 비영리 연구 전용입니다. 다운로드하면 약관에 동의하는 것입니다. 다운로드 후 사용 전에 SHA-256 검증을 수행합니다.",
+        "confirm_ok": "동의하고 다운로드"
+      }
     },
     "about": {
       "title": "정보",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "개인정보",
+      "analytics": {
+        "title": "익명 사용 통계",
+        "hint": "앱 시작 시 한 번만 익명 이벤트(버전과 플랫폼만, 식별자 없음)를 보냅니다. 언제든지 여기서 끌 수 있습니다."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "얼굴 인식 모델 다운로드",
+    "description": "앱 패키지에는 얼굴 인식 모델 가중치가 포함되어 있지 않습니다. InsightFace 공식 GitHub 릴리스에서 다운로드할 수 있습니다(팩당 약 130-290 MB).",
+    "license": "모델 라이선스는 비영리 연구 전용입니다. 다운로드 전에 약관을 확인해 주세요.",
+    "license_link": "라이선스 보기",
+    "download": "동의하고 다운로드",
+    "cancel": "취소",
+    "downloading": "다운로드 중... {percent}%",
+    "downloading_unknown": "다운로드 중..."
   }
 }

@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Paquetes de modelos de reconocimiento facial",
+        "hint": "El paquete de la aplicación no incluye los pesos faciales (licencia original: solo investigación no comercial). En el primer uso se descargan de las versiones oficiales de InsightFace tras aceptar la licencia. Los benchmarks mostrados son los resultados académicos públicos oficiales del model zoo de InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), comparados con el paquete estándar que incluye Lap original — no son mediciones de tu biblioteca ni una promesa de precisión por biblioteca.",
+        "fast_name": "Paquete estándar (buffalo_s) — mismos modelos que incluye Lap original",
+        "fast_desc": "Detector SCRFD-500MF + embedding MobileFaceNet. Prioridad velocidad, ~128 MB.",
+        "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Paquete de alta precisión (buffalo_l) — descarga opcional",
+        "accurate_desc": "Detector SCRFD-10GF (mayor recall en rostros pequeños/perfiles) + embedding ArcFace ResNet50. Prioridad precisión, ~289 MB.",
+        "accurate_bench": "Benchmarks: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (frente al estándar: +0,13 / +1,33 / +1,65 / +2,23 puntos)",
+        "speed_note": "Velocidad: en la misma GPU, el paquete estándar genera embeddings aproximadamente un orden de magnitud más rápido; el de alta precisión cambia tiempo de indexado por precisión.",
+        "fast_label": "Estándar",
+        "accurate_label": "Alta precisión",
+        "installed": "Instalado",
+        "not_installed": "No instalado",
+        "download": "Descargar",
+        "remove": "Eliminar",
+        "downloading": "Descargando de las versiones oficiales de InsightFace... ~{size} MB",
+        "progress": "Descargando... {percent}%",
+        "done": "Paquete de modelos faciales instalado.",
+        "failed": "Falló la operación del paquete de modelos faciales.",
+        "confirm_title": "Descargar paquete de modelos faciales",
+        "confirm_message": "Los pesos provienen de las releases oficiales de InsightFace en GitHub. Su licencia es solo para investigación no comercial; al descargar aceptas dichos términos. Tras la descarga se verifica un SHA-256 fijado antes de usarlos.",
+        "confirm_ok": "Aceptar y descargar"
+      }
     },
     "about": {
       "title": "Acerca de",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Privacidad",
+      "analytics": {
+        "title": "Estadísticas de uso anónimas",
+        "hint": "Envía un único evento anónimo al iniciar la aplicación (solo versión y plataforma, sin identificadores). Puede desactivarlo aquí en cualquier momento."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Descargar modelos de reconocimiento facial",
+    "description": "El paquete de la aplicación no incluye los pesos de los modelos de reconocimiento facial. Se pueden descargar de las versiones oficiales de InsightFace en GitHub (unos 130-290 MB por paquete).",
+    "license": "La licencia del modelo es solo para investigación no comercial. Revise los términos antes de descargar.",
+    "license_link": "Ver licencia",
+    "download": "Aceptar y descargar",
+    "cancel": "Cancelar",
+    "downloading": "Descargando... {percent}%",
+    "downloading_unknown": "Descargando..."
   }
 }

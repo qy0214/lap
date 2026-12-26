@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Pakiety modeli rozpoznawania twarzy",
+        "hint": "Pakiet aplikacji nie zawiera wag twarzy (licencja oryginału: tylko badania niekomercyjne). Przy pierwszym użyciu są pobierane z oficjalnych wydań InsightFace po zaakceptowaniu licencji. Pokazane benchmarki to oficjalne publiczne wyniki akademickie model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4) w porównaniu z pakietem standardowym dołączanym przez Lap (upstream); to nie są pomiary Twojej biblioteki ani gwarancja trafności dla konkretnej biblioteki.",
+        "fast_name": "Pakiet standardowy (buffalo_s) — te same modele, które dołącza Lap (upstream)",
+        "fast_desc": "Detektor SCRFD-500MF + embedding MobileFaceNet. Priorytet szybkości, ok. 128 MB.",
+        "fast_bench": "Benchmarki: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Pakiet wysokiej dokładności (buffalo_l) — pobieranie opcjonalne",
+        "accurate_desc": "Detektor SCRFD-10GF (wyższa czułość na małe/profilowe twarze) + embedding ArcFace ResNet50. Priorytet dokładności, ok. 289 MB.",
+        "accurate_bench": "Benchmarki: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (vs standard: +0,13 / +1,33 / +1,65 / +2,23 punktu procentowego)",
+        "speed_note": "Szybkość: na tym samym GPU pakiet standardowy liczy embeddingi rząd wielkości szybciej; pakiet wysokiej dokładności wymienia czas indeksowania na dokładność.",
+        "fast_label": "Standardowy",
+        "accurate_label": "Wysoka dokładność",
+        "installed": "Zainstalowano",
+        "not_installed": "Nie zainstalowano",
+        "download": "Pobierz",
+        "remove": "Usuń",
+        "downloading": "Pobieranie z oficjalnych wydań InsightFace... ok. {size} MB",
+        "progress": "Pobieranie... {percent}%",
+        "done": "Pakiet modeli twarzy zainstalowany.",
+        "failed": "Operacja na pakiecie modeli twarzy nie powiodła się.",
+        "confirm_title": "Pobierz pakiet modeli twarzy",
+        "confirm_message": "Wagi pochodzą z oficjalnych wydań InsightFace na GitHub. Licencja dotyczy wyłącznie badań niekomercyjnych; pobierając, akceptujesz te warunki. Po pobraniu przed użyciem wykonywana jest weryfikacja SHA-256.",
+        "confirm_ok": "Zgadzam się i pobieram"
+      }
     },
     "about": {
       "title": "Informacje",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Prywatność",
+      "analytics": {
+        "title": "Anonimowe statystyki użycia",
+        "hint": "Wysyła jedno anonimowe zdarzenie uruchomienia aplikacji (tylko wersja i platforma, bez identyfikatorów). Można wyłączyć w dowolnym momencie."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Pobierz modele rozpoznawania twarzy",
+    "description": "Pakiet aplikacji nie zawiera wag modeli rozpoznawania twarzy. Można je pobrać z oficjalnych wydań InsightFace na GitHub (ok. 130-290 MB na pakiet).",
+    "license": "Licencja modelu dotyczy wyłącznie badań niekomercyjnych. Przed pobraniem zapoznaj się z warunkami.",
+    "license_link": "Zobacz licencję",
+    "download": "Zgadzam się i pobieram",
+    "cancel": "Anuluj",
+    "downloading": "Pobieranie... {percent}%",
+    "downloading_unknown": "Pobieranie..."
   }
 }

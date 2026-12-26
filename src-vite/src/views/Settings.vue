@@ -591,6 +591,74 @@
                 </button>
               </div>
             </div>
+            <!-- face model packs: not bundled (non-commercial license); the
+                 benchmark numbers are official public academic results from
+                 the insightface model zoo, compared against the fast pack
+                 that upstream Lap ships. -->
+            <div v-if="config.settings.face.enabled" class="ui-section-row">
+              <div class="flex flex-col gap-2 ui-section-label min-w-0">
+                <div>{{ $t('settings.face_recognition.model_packs.title') }}</div>
+                <div class="ui-section-label-desp">{{ $t('settings.face_recognition.model_packs.hint') }}</div>
+                <div class="text-xs leading-5 opacity-80 border-s-2 border-base-content/20 ps-2">
+                  <div class="font-medium">{{ $t('settings.face_recognition.model_packs.fast_name') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_packs.fast_desc') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.fast_bench') }}</div>
+                  <div class="mt-1.5 font-medium">{{ $t('settings.face_recognition.model_packs.accurate_name') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_packs.accurate_desc') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.accurate_bench') }}</div>
+                  <div class="mt-1.5 opacity-70">{{ $t('settings.face_recognition.model_packs.speed_note') }}</div>
+                </div>
+              </div>
+              <div class="flex flex-col items-end gap-2 shrink-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.fast_label') }}</span>
+                  <span
+                    class="text-xs"
+                    :class="facePackStatus?.fast_installed ? 'text-success' : 'opacity-50'"
+                  >{{ facePackStatus?.fast_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
+                  <button
+                    v-if="!facePackStatus?.fast_installed"
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="askInstallFaceModelPack('fast')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.download') }}
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="removeFaceModelPack('fast')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.remove') }}
+                  </button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.accurate_label') }}</span>
+                  <span
+                    class="text-xs"
+                    :class="facePackStatus?.accurate_installed ? 'text-success' : 'opacity-50'"
+                  >{{ facePackStatus?.accurate_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
+                  <button
+                    v-if="!facePackStatus?.accurate_installed"
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="askInstallFaceModelPack('accurate')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.download') }}
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="removeFaceModelPack('accurate')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.remove') }}
+                  </button>
+                </div>
+                <div v-if="facePackProgress" class="text-xs opacity-70">{{ facePackProgress }}</div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -949,6 +1017,16 @@
       @done="onRestoreDone"
       @cancel="showRestoreDialog = false"
     />
+
+    <MessageBox
+      v-if="facePackConfirm"
+      :title="$t('settings.face_recognition.model_packs.confirm_title')"
+      :message="$t('settings.face_recognition.model_packs.confirm_message')"
+      :OkText="$t('settings.face_recognition.model_packs.confirm_ok')"
+      :cancelText="$t('msgbox.cancel')"
+      @ok="confirmInstallFaceModelPack"
+      @cancel="facePackConfirm = null"
+    />
   </div>
 </template>
 
@@ -987,6 +1065,10 @@ import {
   gpuPackInstall,
   gpuPackRemove,
   listenGpuPackProgress,
+  faceModelPackStatus,
+  faceModelPackInstall,
+  faceModelPackRemove,
+  listenFaceModelPackProgress,
   isUsingCustomDbStorage,
   getImageSearchModelStatus,
   setImageSearchModel,
@@ -1750,6 +1832,7 @@ const cudaPackInstalled = ref<any>(null);
 const cudaPackBusy = ref(false);
 const cudaPackProgress = ref('');
 let unlistenCudaPack: (() => void) | null = null;
+let unlistenFacePack: (() => void) | null = null;
 const cudaPackStatusText = computed(() => {
   if (cudaPackProgress.value) return cudaPackProgress.value;
   const pack = cudaPackInstalled.value;
@@ -1799,6 +1882,65 @@ async function removeCudaPack() {
     toast.error(t('settings.face_recognition.cuda_pack_failed'));
   } finally {
     cudaPackBusy.value = false;
+  }
+}
+
+// Face model packs (insightface weights): not bundled — the upstream license
+// for the weights is non-commercial research only, so distributed packages
+// fetch them from the official InsightFace GitHub releases after the user
+// accepts the license. The benchmark numbers rendered next to the toggles are
+// the official public academic results from the insightface model zoo,
+// compared against the fast pack that upstream Lap ships; they are NOT local
+// gallery measurements and not a per-library accuracy promise.
+const facePackStatus = ref<any>(null);
+const facePackBusy = ref(false);
+const facePackProgress = ref('');
+const facePackConfirm = ref<string | null>(null);
+
+async function refreshFaceModelPacks() {
+  try {
+    facePackStatus.value = await faceModelPackStatus();
+  } catch (error) {
+    console.error('face model pack status failed:', error);
+  }
+}
+
+function askInstallFaceModelPack(pack: string) {
+  if (facePackBusy.value) return;
+  facePackConfirm.value = pack;
+}
+
+async function confirmInstallFaceModelPack() {
+  const pack = facePackConfirm.value;
+  facePackConfirm.value = null;
+  if (!pack || facePackBusy.value) return;
+  facePackBusy.value = true;
+  const sizeMb = pack === 'accurate' ? 289 : 128;
+  facePackProgress.value = t('settings.face_recognition.model_packs.downloading', { size: sizeMb });
+  try {
+    await faceModelPackInstall(pack, true);
+    await refreshFaceModelPacks();
+    toast.success(t('settings.face_recognition.model_packs.done'));
+  } catch (error: any) {
+    console.error('face model pack install failed:', error);
+    toast.error(String(error?.message || t('settings.face_recognition.model_packs.failed')));
+  } finally {
+    facePackProgress.value = '';
+    facePackBusy.value = false;
+  }
+}
+
+async function removeFaceModelPack(pack: string) {
+  if (facePackBusy.value) return;
+  facePackBusy.value = true;
+  try {
+    await faceModelPackRemove(pack);
+    await refreshFaceModelPacks();
+  } catch (error) {
+    console.error('face model pack remove failed:', error);
+    toast.error(t('settings.face_recognition.model_packs.failed'));
+  } finally {
+    facePackBusy.value = false;
   }
 }
 
@@ -2143,6 +2285,14 @@ onMounted(async () => {
     const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
     cudaPackProgress.value = t('settings.face_recognition.cuda_pack_progress', { component: String(payload.component || ''), percent });
   });
+  void refreshFaceModelPacks();
+  unlistenFacePack = await listenFaceModelPackProgress((event: any) => {
+    const payload = event?.payload || {};
+    const done = Number(payload.done || 0);
+    const total = Number(payload.total || 0);
+    const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    facePackProgress.value = t('settings.face_recognition.model_packs.progress', { percent });
+  });
   applyWindowScale(Number(config.settings.scale || 1));
   dbStorageDir.value = (await getDbStorageDir()) || '';
   hasCustomDbStorage.value = await isUsingCustomDbStorage();
@@ -2187,6 +2337,10 @@ onUnmounted(() => {
   if (unlistenCloseRequested) {
     unlistenCloseRequested();
     unlistenCloseRequested = null;
+  }
+  if (unlistenFacePack) {
+    unlistenFacePack();
+    unlistenFacePack = null;
   }
   if (isDownloadingMultilingualModel.value) {
     void cancelMultilingualImageSearchModelDownload();

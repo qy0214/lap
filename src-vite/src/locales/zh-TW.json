@@ -1985,7 +1985,31 @@
       "backend_device": "裝置 {device}",
       "threshold_effective": "目前生效閾值：{value}",
       "threshold_calibrated": "目前生效閾值：{effective}（由 {requested} 自動校準）",
-      "backend_unknown": "尚未探測"
+      "backend_unknown": "尚未探測",
+      "model_packs": {
+        "title": "人臉辨識模型包",
+        "hint": "應用程式套件不隨附人臉權重（上游授權：僅限非商業研究）。首次使用時從 InsightFace 官方發布渠道下載並須同意授權。下述基準數字來自 InsightFace 官方 model zoo 的公開學術基準（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4），是與上游 Lap 自帶標準檔的相對對比；不是對你本機圖庫的實測，也不構成按庫準確率承諾。",
+        "fast_name": "標準檔（buffalo_s）—— 與上游 Lap 自帶的模型相同",
+        "fast_desc": "SCRFD-500MF 偵測 + MobileFaceNet 嵌入。速度優先，約 128 MB。",
+        "fast_bench": "基準：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "高精度檔（buffalo_l）—— 可選下載",
+        "accurate_desc": "SCRFD-10GF 偵測（對小臉/側臉召回更高）+ ArcFace ResNet50 嵌入。精度優先，約 289 MB。",
+        "accurate_bench": "基準：LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25（相對標準檔：+0.13 / +1.33 / +1.65 / +2.23 個百分點）",
+        "speed_note": "速度：同一 GPU 下標準檔嵌入吞吐約快一個數量級；高精度檔用索引時間換精度。",
+        "fast_label": "標準",
+        "accurate_label": "高精度",
+        "installed": "已安裝",
+        "not_installed": "未安裝",
+        "download": "下載",
+        "remove": "刪除",
+        "downloading": "正在從 InsightFace 官方發布渠道下載... 約 {size} MB",
+        "progress": "下載中... {percent}%",
+        "done": "人臉模型包安裝完成。",
+        "failed": "人臉模型包操作失敗。",
+        "confirm_title": "下載人臉模型包",
+        "confirm_message": "權重來自 InsightFace 官方 GitHub 發布渠道，授權為僅限非商業研究；下載即表示接受該條款。下載完成後會先做 SHA-256 驗證再啟用。",
+        "confirm_ok": "同意並下載"
+      }
     },
     "about": {
       "title": "關於",
@@ -2031,6 +2055,11 @@
         "failed_check": "無法檢查更新",
         "failed_install": "無法安裝更新",
         "open_releases": "打開發佈頁"
+      },
+      "section_privacy": "隱私",
+      "analytics": {
+        "title": "匿名使用統計",
+        "hint": "僅發送一次匿名的應用程式啟動事件（版本與平台，無任何識別碼），可隨時在此關閉。"
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "將刪除已快取的縮圖（可自動重建），目錄與照片本身不受影響。繼續？",
       "cache_done": "已清除 {count} 筆快取記錄，釋放 {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "下載人臉辨識模型",
+    "description": "應用程式套件不包含人臉辨識模型權重。需要從 InsightFace 官方 GitHub 發布渠道下載（每包約 130-290 MB）。",
+    "license": "模型授權為非商業研究用途，下載前請先查看條款。",
+    "license_link": "查看授權",
+    "download": "同意並下載",
+    "cancel": "取消",
+    "downloading": "下載中... {percent}%",
+    "downloading_unknown": "下載中..."
   }
 }

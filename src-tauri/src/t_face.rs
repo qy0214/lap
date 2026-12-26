@@ -2164,10 +2164,24 @@ pub fn run_face_indexing(
         // when the optional accelerator pack is active; otherwise fall back to
         // the DirectML probe and finally the CPU pool. Every provider is probed
         // in a child process first (a broken driver must not take the app down).
-        let model_dir = app_handle
+        let mut model_dir = app_handle
             .path()
             .resolve("models", tauri::path::BaseDirectory::Resource)
             .ok();
+        // Distributed packages do not bundle the insightface weights (license:
+        // non-commercial research only, see `t_model_pack`). When the resource
+        // dir has no detector, fall back to the on-demand model pack dir.
+        if model_dir
+            .as_ref()
+            .map(|dir| !dir.join(t_common::DETECTION_MODEL).exists())
+            .unwrap_or(true)
+        {
+            if let Ok(pack_dir) = crate::t_model_pack::install_dir() {
+                if pack_dir.join(t_common::DETECTION_MODEL).exists() {
+                    model_dir = Some(pack_dir);
+                }
+            }
+        }
         let mut chosen_ep = EpKind::Cpu;
         let mut gpu_device: Option<i32> = None;
         let mut probe_cpu_ms: Option<f64> = None;

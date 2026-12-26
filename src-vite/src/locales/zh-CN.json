@@ -1985,7 +1985,31 @@
       "backend_device": "设备 {device}",
       "threshold_effective": "当前生效阈值：{value}",
       "threshold_calibrated": "当前生效阈值：{effective}（由 {requested} 自动校准）",
-      "backend_unknown": "尚未探测"
+      "backend_unknown": "尚未探测",
+      "model_packs": {
+        "title": "人脸识别模型包",
+        "hint": "应用包不随附人脸权重（上游许可：仅限非商业研究）。首次使用时从 InsightFace 官方发布渠道下载并须同意许可。下述基准数字来自 InsightFace 官方 model zoo 的公开学术基准（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4），是与上游 Lap 自带标准档的相对对比；不是对你本地图库的实测，也不构成按库准确率承诺。",
+        "fast_name": "标准档（buffalo_s）—— 与上游 Lap 自带的模型相同",
+        "fast_desc": "SCRFD-500MF 检测 + MobileFaceNet 嵌入。速度优先，约 128 MB。",
+        "fast_bench": "基准：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "高精度档（buffalo_l）—— 可选下载",
+        "accurate_desc": "SCRFD-10GF 检测（对小脸/侧脸召回更高）+ ArcFace ResNet50 嵌入。精度优先，约 289 MB。",
+        "accurate_bench": "基准：LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25（相对标准档：+0.13 / +1.33 / +1.65 / +2.23 个百分点）",
+        "speed_note": "速度：同一 GPU 下标准档嵌入吞吐约快一个数量级；高精度档用索引时间换精度。",
+        "fast_label": "标准",
+        "accurate_label": "高精度",
+        "installed": "已安装",
+        "not_installed": "未安装",
+        "download": "下载",
+        "remove": "删除",
+        "downloading": "正在从 InsightFace 官方发布渠道下载... 约 {size} MB",
+        "progress": "下载中... {percent}%",
+        "done": "人脸模型包安装完成。",
+        "failed": "人脸模型包操作失败。",
+        "confirm_title": "下载人脸模型包",
+        "confirm_message": "权重来自 InsightFace 官方 GitHub 发布渠道，许可为仅限非商业研究；下载即表示接受该条款。下载完成后会先做 SHA-256 校验再启用。",
+        "confirm_ok": "同意并下载"
+      }
     },
     "about": {
       "title": "关于",
@@ -2031,6 +2055,11 @@
         "failed_check": "检查更新失败",
         "failed_install": "安装更新失败",
         "open_releases": "打开发布页"
+      },
+      "section_privacy": "隐私",
+      "analytics": {
+        "title": "匿名使用统计",
+        "hint": "仅发送一次匿名的应用启动事件（版本与平台，无任何标识符），可随时在此关闭。"
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "将删除已缓存的缩略图（可自动重建），目录与照片本身不受影响。继续？",
       "cache_done": "已清除 {count} 条缓存记录，释放 {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "下载人脸识别模型",
+    "description": "应用包不包含人脸识别模型权重。需要从 InsightFace 官方 GitHub 发布渠道下载（每包约 130-290 MB）。",
+    "license": "模型许可为非商业研究用途，下载前请先查看条款。",
+    "license_link": "查看许可",
+    "download": "同意并下载",
+    "cancel": "取消",
+    "downloading": "下载中... {percent}%",
+    "downloading_unknown": "下载中..."
   }
 }

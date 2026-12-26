@@ -133,13 +133,33 @@
         </select>
       </div>
     </div>
+    <!-- privacy: anonymous usage statistics (single one-shot event, user opt-out) -->
+    <div class="w-full ui-section">
+      <div class="ui-section-header">
+        <span>{{ $t('settings.about.section_privacy') }}</span>
+      </div>
+      <div class="ui-section-row gap-4">
+        <div class="flex flex-col gap-0.5 text-sm leading-5">
+          <div>{{ $t('settings.about.analytics.title') }}</div>
+          <div class="text-xs opacity-70">{{ $t('settings.about.analytics.hint') }}</div>
+        </div>
+        <input
+          id="analytics-toggle"
+          type="checkbox"
+          class="toggle toggle-primary toggle-sm shrink-0"
+          :checked="analyticsEnabled"
+          :disabled="analyticsBusy"
+          @change="handleAnalyticsToggle"
+        />
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { getPackageInfo, getBuildTime } from '@/common/api';
+import { getPackageInfo, getBuildTime, getAnalyticsEnabled, setAnalyticsEnabled } from '@/common/api';
 import { useAppUpdater, MANUAL_RELEASES_URL } from '@/common/updater';
 import { openExternalUrl } from '@/common/api';
 import { config } from '@/common/config';
@@ -227,5 +247,30 @@ onMounted(async () => {
   } catch (error) {
     console.error('Failed to load about info:', error);
   }
+  try {
+    analyticsEnabled.value = await getAnalyticsEnabled();
+  } catch (error) {
+    console.error('Failed to load analytics preference:', error);
+  }
 });
+
+// Anonymous usage statistics opt-out. The backend only ever sends one
+// nameless `app_started` event; this just gates whether it is sent at all.
+const analyticsEnabled = ref(true);
+const analyticsBusy = ref(false);
+
+async function handleAnalyticsToggle(event) {
+  const next = !!event?.target?.checked;
+  analyticsBusy.value = true;
+  try {
+    const applied = await setAnalyticsEnabled(next);
+    analyticsEnabled.value = applied;
+    if (event?.target) event.target.checked = applied;
+  } catch (error) {
+    console.error('Failed to store analytics preference:', error);
+    if (event?.target) event.target.checked = analyticsEnabled.value;
+  } finally {
+    analyticsBusy.value = false;
+  }
+}
 </script>

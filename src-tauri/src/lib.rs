@@ -35,6 +35,7 @@ mod t_drag;
 mod t_embedded_jpeg;
 mod t_ep;
 mod t_gpu_pack;
+mod t_model_pack;
 mod t_thumb_store;
 mod t_ort;
 mod t_face;
@@ -886,9 +887,14 @@ pub async fn run() {
             t_cmds::get_face_accel_info,
             t_cmds::get_compute_backend_status,
             t_cmds::set_compute_backend,
+            t_cmds::get_analytics_enabled,
+            t_cmds::set_analytics_enabled,
             t_cmds::reprobe_compute_backend,
             t_cmds::get_face_cluster_threshold,
             t_cmds::gpu_pack_status,
+            t_cmds::face_model_pack_status,
+            t_cmds::face_model_pack_install,
+            t_cmds::face_model_pack_remove,
             t_cmds::gpu_pack_plan,
             t_cmds::gpu_pack_install,
             t_cmds::gpu_pack_remove,
@@ -1151,7 +1157,10 @@ pub async fn run() {
             app.run(move |app_handle, event| match event {
                 tauri::RunEvent::Ready => {
                     t_log::info("app", "Application ready");
-                    if aptabase_enabled {
+                    // Respect the user's opt-out: the compile-time key only
+                    // gates whether the plugin is linked, the runtime setting
+                    // gates whether the one anonymous event is sent.
+                    if aptabase_enabled && t_config::get_analytics_enabled() {
                         let _ = app_handle.track_event("app_started", None);
                     }
                 }

@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "顔認識モデルパック",
+        "hint": "アプリのパッケージには顔の重みは同梱されていません（上流ライセンス：非商用研究のみ）。初回使用時に InsightFace 公式リリースからダウンロードし、ライセンスに同意する必要があります。記載のベンチマーク数値は InsightFace 公式 model zoo の公開学術ベンチマーク（LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4）で、上流 Lap が同梱する標準パックとの比較です。お使いのライブラリの実測値ではなく、ライブラリごとの精度保証ではありません。",
+        "fast_name": "標準パック（buffalo_s）— 上流 Lap 同梱のモデルと同一",
+        "fast_desc": "SCRFD-500MF 検出 + MobileFaceNet 埋め込み。速度優先、約 128 MB。",
+        "fast_bench": "ベンチマーク：LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "高精度パック（buffalo_l）— 任意ダウンロード",
+        "accurate_desc": "SCRFD-10GF 検出（小さな顔・横顔の検出率が高い）+ ArcFace ResNet50 埋め込み。精度優先、約 289 MB。",
+        "accurate_bench": "ベンチマーク：LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25（標準比：+0.13 / +1.33 / +1.65 / +2.23 ポイント）",
+        "speed_note": "速度：同一 GPU では標準パックの埋め込みスループットが約一桁速い。高精度パックは索引時間を精度と引き換えにします。",
+        "fast_label": "標準",
+        "accurate_label": "高精度",
+        "installed": "インストール済み",
+        "not_installed": "未インストール",
+        "download": "ダウンロード",
+        "remove": "削除",
+        "downloading": "InsightFace 公式リリースからダウンロード中... 約 {size} MB",
+        "progress": "ダウンロード中... {percent}%",
+        "done": "顔モデルパックをインストールしました。",
+        "failed": "顔モデルパックの操作に失敗しました。",
+        "confirm_title": "顔モデルパックのダウンロード",
+        "confirm_message": "重みは InsightFace 公式 GitHub リリースから提供され、ライセンスは非商用研究のみです。ダウンロードにより規約に同意したものとみなされます。ダウンロード後、使用前に SHA-256 検証を行います。",
+        "confirm_ok": "同意してダウンロード"
+      }
     },
     "about": {
       "title": "情報",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "プライバシー",
+      "analytics": {
+        "title": "匿名の利用統計",
+        "hint": "アプリ起動時に1回だけ匿名のイベント（バージョンとプラットフォームのみ、識別子なし）を送信します。いつでもここでオフにできます。"
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "顔認識モデルのダウンロード",
+    "description": "アプリのパッケージには顔認識モデルの重みは含まれていません。InsightFace の公式 GitHub リリースからダウンロードできます（1 パック約 130-290 MB）。",
+    "license": "モデルのライセンスは非商用研究目的に限定されます。ダウンロード前に規約をご確認ください。",
+    "license_link": "ライセンスを見る",
+    "download": "同意してダウンロード",
+    "cancel": "キャンセル",
+    "downloading": "ダウンロード中... {percent}%",
+    "downloading_unknown": "ダウンロード中..."
   }
 }

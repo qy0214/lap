@@ -412,10 +412,19 @@ pub struct AppConfig {
     /// decision.
     #[serde(default = "default_compute_backend")]
     pub compute_backend: String,
+    /// Anonymous, one-shot usage statistics (Aptabase `app_started` only).
+    /// The event carries no identifiers; the user can switch it off in
+    /// Settings. Default: on (matches PRIVACY.md).
+    #[serde(default = "default_analytics_enabled")]
+    pub analytics_enabled: bool,
 }
 
 fn default_compute_backend() -> String {
     "auto".to_string()
+}
+
+fn default_analytics_enabled() -> bool {
+    true
 }
 
 fn default_last_selected_item_index() -> i64 {
@@ -433,6 +442,7 @@ impl Default for AppConfig {
             thumbnail_cache_dir: None,
             current_library_id: "default".to_string(),
             compute_backend: default_compute_backend(),
+            analytics_enabled: default_analytics_enabled(),
             libraries: vec![Library {
                 id: "default".to_string(),
                 name: "Default Library".to_string(),
@@ -657,6 +667,22 @@ pub fn get_compute_backend() -> String {
         .unwrap_or_else(|_| default_compute_backend())
 }
 
+/// Whether the anonymous one-shot usage event may be sent.
+pub fn get_analytics_enabled() -> bool {
+    load_app_config()
+        .map(|config| config.analytics_enabled)
+        .unwrap_or_else(|_| default_analytics_enabled())
+}
+
+/// Store the analytics opt-out preference.
+pub fn set_analytics_enabled(enabled: bool) -> Result<bool, String> {
+    update_app_config(|config| {
+        config.analytics_enabled = enabled;
+        Ok(())
+    })?;
+    Ok(enabled)
+}
+
 /// Store the compute backend preference and return the normalized value.
 pub fn set_compute_backend(value: &str) -> Result<String, String> {
     let normalized = normalize_compute_backend(value);
@@ -829,6 +855,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
         current_library_id,
         libraries,
         compute_backend: default_compute_backend(),
+        analytics_enabled: default_analytics_enabled(),
     })
 }
 

@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Balíčky modelů rozpoznávání obličejů",
+        "hint": "Balíček aplikace neobsahuje obličejové váhy (licence originálu: pouze nekomerční výzkum). Při prvním použití se stáhnou z oficiálních vydání InsightFace po přijetí licence. Uvedené benchmarky jsou oficiální veřejné akademické výsledky model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4) v porovnání se standardním balíčkem, který přikládá původní Lap; nejde o měření vaší knihovny ani o záruku přesnosti pro konkrétní knihovnu.",
+        "fast_name": "Standardní balíček (buffalo_s) — stejné modely, které přikládá původní Lap",
+        "fast_desc": "Detektor SCRFD-500MF + embedding MobileFaceNet. Priorita rychlosti, cca 128 MB.",
+        "fast_bench": "Benchmarky: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Balíček vysoké přesnosti (buffalo_l) — volitelné stažení",
+        "accurate_desc": "Detektor SCRFD-10GF (vyšší návratnost u malých/profilových obličejů) + embedding ArcFace ResNet50. Priorita přesnosti, cca 289 MB.",
+        "accurate_bench": "Benchmarky: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (proti standardu: +0,13 / +1,33 / +1,65 / +2,23 procentního bodu)",
+        "speed_note": "Rychlost: na stejném GPU počítá standardní balíček embeddingy řád rychleji; balíček vysoké přesnosti vyměňuje čas indexování za přesnost.",
+        "fast_label": "Standardní",
+        "accurate_label": "Vysoká přesnost",
+        "installed": "Nainstalováno",
+        "not_installed": "Nenainstalováno",
+        "download": "Stáhnout",
+        "remove": "Odstranit",
+        "downloading": "Stahování z oficiálních vydání InsightFace... cca {size} MB",
+        "progress": "Stahování... {percent}%",
+        "done": "Balíček modelů obličejů nainstalován.",
+        "failed": "Operace s balíčkem modelů obličejů selhala.",
+        "confirm_title": "Stáhnout balíček modelů obličejů",
+        "confirm_message": "Váhy pocházejí z oficiálních vydání InsightFace na GitHub. Licence je pouze pro nekomerční výzkum; stažením tyto podmínky přijímáte. Po stažení se před použitím provádí ověření SHA-256.",
+        "confirm_ok": "Souhlasím a stáhnout"
+      }
     },
     "about": {
       "title": "O aplikaci",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Soukromí",
+      "analytics": {
+        "title": "Anonymní statistiky používání",
+        "hint": "Odesílá jednu anonymní událost spuštění aplikace (pouze verze a platforma, bez identifikátorů). Lze zde kdykoli vypnout."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Stáhnout modely rozpoznávání obličejů",
+    "description": "Balíček aplikace neobsahuje váhy modelů rozpoznávání obličejů. Lze je stáhnout z oficiálních vydání InsightFace na GitHub (cca 130-290 MB na balíček).",
+    "license": "Licence modelu je pouze pro nekomerční výzkum. Před stažením si prosím prostudujte podmínky.",
+    "license_link": "Zobrazit licenci",
+    "download": "Souhlasím a stáhnout",
+    "cancel": "Zrušit",
+    "downloading": "Stahování... {percent}%",
+    "downloading_unknown": "Stahování..."
   }
 }

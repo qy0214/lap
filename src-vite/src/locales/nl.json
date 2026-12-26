@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Gezichtsherkenningsmodelpakketten",
+        "hint": "Het app-pakket bevat geen gezichtsgewichten (upstream-licentie: alleen niet-commercieel onderzoek). Bij eerste gebruik worden ze gedownload uit de officiële InsightFace-releases na acceptatie van de licentie. De getoonde benchmarks zijn de officiële openbare academische resultaten van de insightface model zoo (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), vergeleken met het standaardpakket dat upstream Lap meelevert — geen metingen van uw eigen bibliotheek en geen bibliotheekspecifieke nauwkeurigheidsgarantie.",
+        "fast_name": "Standaardpakket (buffalo_s) — identiek aan de modellen die upstream Lap meelevert",
+        "fast_desc": "SCRFD-500MF-detector + MobileFaceNet-embedding. Snelheid eerst, ~128 MB.",
+        "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Hoge-nauwkeurigheidspakket (buffalo_l) — optionele download",
+        "accurate_desc": "SCRFD-10GF-detector (hogere recall op kleine/profielgezichten) + ArcFace ResNet50-embedding. Nauwkeurigheid eerst, ~289 MB.",
+        "accurate_bench": "Benchmarks: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (t.o.v. Standaard: +0,13 / +1,33 / +1,65 / +2,23 procentpunten)",
+        "speed_note": "Snelheid: op dezelfde GPU is het standaardpakket ongeveer een grootteorde sneller met embeddings; het hoge-nauwkeurigheidspakket ruilt indexeertijd in voor nauwkeurigheid.",
+        "fast_label": "Standaard",
+        "accurate_label": "Hoge nauwkeurigheid",
+        "installed": "Geïnstalleerd",
+        "not_installed": "Niet geïnstalleerd",
+        "download": "Downloaden",
+        "remove": "Verwijderen",
+        "downloading": "Downloaden uit officiële InsightFace-releases... ~{size} MB",
+        "progress": "Downloaden... {percent}%",
+        "done": "Gezichtsmodellpakket geïnstalleerd.",
+        "failed": "Bewerking van gezichtsmodellpakket mislukt.",
+        "confirm_title": "Gezichtsmodellpakket downloaden",
+        "confirm_message": "De gewichten komen uit de officiële InsightFace GitHub-releases. Hun licentie geldt alleen voor niet-commercieel onderzoek; met het downloaden accepteert u die voorwaarden. Na downloaden wordt een vastgepinde SHA-256 gecontroleerd vóór gebruik.",
+        "confirm_ok": "Akkoord en downloaden"
+      }
     },
     "about": {
       "title": "Over",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Privacy",
+      "analytics": {
+        "title": "Anonieme gebruiksstatistieken",
+        "hint": "Verstuurt één anonieme app-startgebeurtenis (alleen versie en platform, geen identificatiegegevens). Kan hier op elk moment worden uitgezet."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Gezichtsherkenningsmodellen downloaden",
+    "description": "Het app-pakket bevat de gewichten van de gezichtsherkenningsmodellen niet. Ze kunnen worden gedownload van de officiële InsightFace GitHub-releases (circa 130-290 MB per pakket).",
+    "license": "De modellicentie is uitsluitend voor niet-commercieel onderzoek. Bekijk de voorwaarden voordat u downloadt.",
+    "license_link": "Licentie bekijken",
+    "download": "Akkoord en downloaden",
+    "cancel": "Annuleren",
+    "downloading": "Downloaden... {percent}%",
+    "downloading_unknown": "Downloaden..."
   }
 }

@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Face recognition model packs",
+        "hint": "The app package ships without face weights (upstream license: non-commercial research only). They are downloaded from the official InsightFace releases after you accept the license. Benchmark numbers below are official public academic results from the insightface model zoo (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), compared against the fast pack that upstream Lap ships — they are not measurements of your own library and not a per-library accuracy promise.",
+        "fast_name": "Standard pack (buffalo_s) — same weights upstream Lap ships",
+        "fast_desc": "SCRFD-500MF detector + MobileFaceNet embedding. Speed-first, ~128 MB.",
+        "fast_bench": "Benchmarks: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "High-accuracy pack (buffalo_l) — optional download",
+        "accurate_desc": "SCRFD-10GF detector (higher recall on small/profile faces) + ArcFace ResNet50 embedding. Accuracy-first, ~289 MB.",
+        "accurate_bench": "Benchmarks: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25  (vs Standard: +0.13 / +1.33 / +1.65 / +2.23 percentage points)",
+        "speed_note": "Speed: the standard pack embeds roughly an order of magnitude faster on the same GPU; the high-accuracy pack trades indexing time for accuracy.",
+        "fast_label": "Standard",
+        "accurate_label": "High accuracy",
+        "installed": "Installed",
+        "not_installed": "Not installed",
+        "download": "Download",
+        "remove": "Delete",
+        "downloading": "Downloading from InsightFace official releases... ~{size} MB",
+        "progress": "Downloading... {percent}%",
+        "done": "Face model pack installed.",
+        "failed": "Face model pack operation failed.",
+        "confirm_title": "Download face model pack",
+        "confirm_message": "The weights come from the official InsightFace GitHub releases. Their license is non-commercial research only; by downloading you accept those terms. The download is verified against a pinned SHA-256 checksum before use.",
+        "confirm_ok": "Agree and download"
+      }
     },
     "about": {
       "title": "About",
@@ -2031,6 +2055,11 @@
         "failed_check": "Failed to check for updates",
         "failed_install": "Failed to install update",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Privacy",
+      "analytics": {
+        "title": "Anonymous usage statistics",
+        "hint": "Sends a single anonymous app-start event (version and platform only, no identifiers). You can turn it off here at any time."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Download face recognition models",
+    "description": "The app package does not include the face recognition model weights. They can be downloaded from the official InsightFace GitHub releases (about 130-290 MB per pack).",
+    "license": "The model license is non-commercial research only. Please review the terms before downloading.",
+    "license_link": "View license",
+    "download": "Agree and download",
+    "cancel": "Cancel",
+    "downloading": "Downloading... {percent}%",
+    "downloading_unknown": "Downloading..."
   }
 }

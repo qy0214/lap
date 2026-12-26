@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Pacchetti modelli riconoscimento facciale",
+        "hint": "Il pacchetto dell'app non include i pesi faciali (licenza upstream: solo ricerca non commerciale). Al primo utilizzo vengono scaricati dalle release ufficiali di InsightFace dopo aver accettato la licenza. I benchmark mostrati sono i risultati accademici pubblici ufficiali del model zoo InsightFace (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), confrontati con il pacchetto standard fornito da Lap upstream — non sono misurazioni della tua libreria né una promessa di accuratezza per libreria.",
+        "fast_name": "Pacchetto standard (buffalo_s) — stessi modelli forniti da Lap upstream",
+        "fast_desc": "Rilevatore SCRFD-500MF + embedding MobileFaceNet. Priorità velocità, ~128 MB.",
+        "fast_bench": "Benchmark: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Pacchetto alta precisione (buffalo_l) — download opzionale",
+        "accurate_desc": "Rilevatore SCRFD-10GF (richiamo più alto su volti piccoli/di profilo) + embedding ArcFace ResNet50. Priorità accuratezza, ~289 MB.",
+        "accurate_bench": "Benchmark: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (vs Standard: +0,13 / +1,33 / +1,65 / +2,23 punti percentuali)",
+        "speed_note": "Velocità: sulla stessa GPU il pacchetto standard è circa un ordine di grandezza più veloce nell'embedding; quello ad alta precisione scambia tempo di indicizzazione con accuratezza.",
+        "fast_label": "Standard",
+        "accurate_label": "Alta precisione",
+        "installed": "Installato",
+        "not_installed": "Non installato",
+        "download": "Scarica",
+        "remove": "Elimina",
+        "downloading": "Download dalle release ufficiali di InsightFace... ~{size} MB",
+        "progress": "Scaricamento... {percent}%",
+        "done": "Pacchetto modelli facciali installato.",
+        "failed": "Operazione sul pacchetto modelli facciali non riuscita.",
+        "confirm_title": "Scarica pacchetto modelli facciali",
+        "confirm_message": "I pesi provengono dalle release GitHub ufficiali di InsightFace. La licenza è solo per ricerca non commerciale; scaricando accetti tali termini. Dopo il download viene verificato un SHA-256 bloccato prima dell'uso.",
+        "confirm_ok": "Accetta e scarica"
+      }
     },
     "about": {
       "title": "Informazioni",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Privacy",
+      "analytics": {
+        "title": "Statistiche di utilizzo anonime",
+        "hint": "Invia un singolo evento anonimo all'avvio dell'app (solo versione e piattaforma, nessun identificatore). Puoi disattivarlo qui in qualsiasi momento."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Scarica i modelli di riconoscimento facciale",
+    "description": "Il pacchetto dell'app non include i pesi dei modelli di riconoscimento facciale. Possono essere scaricati dalle release ufficiali GitHub di InsightFace (circa 130-290 MB per pacchetto).",
+    "license": "La licenza del modello è solo per ricerca non commerciale. Consulta i termini prima di scaricare.",
+    "license_link": "Vedi licenza",
+    "download": "Accetta e scarica",
+    "cancel": "Annulla",
+    "downloading": "Scaricamento... {percent}%",
+    "downloading_unknown": "Scaricamento..."
   }
 }

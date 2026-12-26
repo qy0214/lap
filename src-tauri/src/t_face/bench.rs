@@ -98,6 +98,9 @@ pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, 
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
             .join("models"),
+        // On-demand face model packs (insightface weights are not bundled in
+        // distributed packages; see `t_model_pack`). Last resort.
+        crate::t_model_pack::install_dir().unwrap_or_default(),
     ];
     for candidate in candidates {
         if candidate.join(crate::t_common::DETECTION_MODEL).exists() {

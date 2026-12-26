@@ -413,3 +413,15 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **⑥⑧ e2e 门禁化**：`run_gui_browser_e2e.mjs` 并入 `run_frontend_gates.ps1`（构建后必跑）；新增 `run_native_e2e.ps1` + `native_e2e_probe.mjs`——真机上启动隔离 profile 的真 exe、等 CDP 端口、探测真实 DOM（沙箱里 WebView2 起不来时输出 SKIP 并退出码 2，供回退浏览器路线）。
 - **⑨ A/B 工具链（硬规则约束下交付）**：dataset 格式 v3（`LAPEMBD3`，新增 EXIF DateTimeOriginal 拍摄时间，v1/v2 向后兼容）；`face-dump` 用 kamadak-exif 提取拍摄时间；`evaluate_embedding_dataset` 增加可选 `file_times`；新增常驻 ignored 测试 `real_gallery_ab_temporal_prior`（多阈值 × 先验开/关的 B-Cubed/pairwise 对照表）+ `run_ab_prior_eval.ps1`。**未运行**：本地图库按用户硬规则只作功能测试材料，不产出基准/参考数字。
 - **门禁**：Rust **635 passed / 0 failed / 15 ignored**、clippy 0、unwrap 152≤152、cast 33/36/50、前端 typecheck×3 = 0、`test:all` 573、组件 17 文件/93 用例、`test:locales` 2、`build` + **gui-browser-e2e** 全绿。版本号保持 0.0.11。
+
+### 9.12 公开分发合规落地（2026-12-26，用户决定推送分享给所有人）
+
+> 依据：合规审查 `docs/compliance-audit-2026-12-26.md` + 分发方案 `docs/superpowers/specs/2026-12-26-public-distribution-compliance-plan.md`。发布前硬门槛清单：`docs/RELEASE_COMPLIANCE.md`。
+
+- **D1 权重剥离 + 按需下载**：`src-tauri/resources/models/` 移除 det_10g/det_500m/w600k_mbf（InsightFace 权重，non-commercial research only，不随公开 GPL 包再分发）；新增 `t_model_pack.rs`——从 **InsightFace 官方 GitHub Releases**（v0.7 buffalo_s/buffalo_l.zip）下载，**许可确认框先行**（`accepted_license=false` 直接拒绝），zip SHA-256 钉扎校验，`zip` 解包提取所需 onnx，`<app data>/models/facepack` 落盘；`resolve_model_dir` 与 `t_face` 流水线（:2167）在资源目录缺权重时回退到 facepack。命令 `face_model_pack_status/install/remove` + 事件 `face_model_pack_progress`；前端 `Person.vue` 的 `clickIndexFaces` 先查档位所需包（fast/accurate），缺失则弹许可确认对话框（`face_model_pack.*` 19 locale）并携带进度条，安装完成后自动续跑索引。
+- **D2 updater 端点改指 fork**：`tauri.conf.json` endpoint `julyx10/lap` → `qy0214/lap`。⚠️ `pubkey` 仍是上游 minisign 公钥：**首次发布前必须生成 fork 自己的密钥对**（`pnpm tauri signer generate`）替换，私钥进 CI secret；此前 updater fail-safe 拒签，不会装到错误更新。
+- **D5 Aptabase 退出开关**：`AppConfig.analytics_enabled`（默认开）+ `get/set_analytics_enabled` 命令；`lib.rs` 的 `app_started` 事件同时受编译期 key 与运行时开关双重门控；设置 → 关于 → 隐私新增开关（`section_privacy` + `analytics.*` 19 locale）。
+- **D4 声明收尾**：LibRaw 显式选择 LGPL-2.1 并写明静态链接重链接说明；libde265/libheif 增加同样的重链接说明（THIRD_PARTY_NOTICES）。
+- **D6 隐私增补**：`PRIVACY.md` 新增 "Face Data and Biometric Information" 段（本地处理、不入云端、GDPR/BIPA 提示、模型下载条款流程）；Network Access 增补模型包下载来源。
+- **D7 fork 标识**：README 顶部加 fork 声明 + 权重不随包说明。
+- 打包体积变化：`resources/models` 181M → 149M（只剩上游 CLIP 三件）。

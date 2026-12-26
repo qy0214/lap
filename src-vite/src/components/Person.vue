@@ -271,6 +271,45 @@
     </div>
   </ModalDialog>
 
+  <!-- Face model pack download (license consent before any byte is fetched) -->
+  <ModalDialog
+    v-if="modelPackPending"
+    class="w-100"
+    :title="$t('face_model_pack.title')"
+    @cancel="closeModelPackDialog"
+  >
+    <div class="flex flex-col gap-2 min-h-0">
+      <div class="text-xs text-base-content/60">{{ $t('face_model_pack.description') }}</div>
+      <div class="text-xs text-base-content/60">
+        {{ $t('face_model_pack.license') }}
+        <a
+          href="#"
+          class="link link-primary"
+          @click.prevent="openExternalUrl(modelPackStatus?.license_url || 'https://github.com/deepinsight/insightface#license')"
+        >{{ $t('face_model_pack.license_link') }}</a>
+      </div>
+      <progress
+        v-if="modelPackInstalling"
+        class="progress progress-primary w-full h-1.5"
+        :value="modelPackPercent ?? undefined"
+        max="100"
+      ></progress>
+      <div v-if="modelPackInstalling" class="text-xs opacity-70">
+        {{ modelPackPercent !== null ? $t('face_model_pack.downloading', { percent: modelPackPercent }) : $t('face_model_pack.downloading_unknown') }}
+      </div>
+      <div v-if="modelPackError" class="text-xs text-error break-all">{{ modelPackError }}</div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button class="t-button-default" :disabled="modelPackInstalling" @click="closeModelPackDialog">
+          {{ $t('face_model_pack.cancel') }}
+        </button>
+        <button class="t-button-primary" :disabled="modelPackInstalling" @click="confirmModelPackDownload">
+          <span v-if="modelPackInstalling" class="loading loading-spinner loading-xs"></span>
+          <span v-else>{{ $t('face_model_pack.download') }}</span>
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
+
   <!-- Delete person confirmation -->
   <MessageBox
     v-if="showDeletePersonMsgbox"
@@ -302,7 +341,7 @@ import PanelHeader from '@/components/PanelHeader.vue';
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, confirmPerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo } from '@/common/api';
+import { getPersonsPage, renamePerson, confirmPerson, deletePerson, mergePersons, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats, getUnassignedFacesPage, getUnassignedFaceCount, assignFacesToPerson, undoLastPersonMerge, hasPersonMergeUndo, faceModelPackStatus, faceModelPackInstall, listenFaceModelPackProgress, openExternalUrl } from '@/common/api';
 import { getThumbUrl } from '@/common/utils';
 import { useToast } from '@/common/toast';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
@@ -920,10 +959,18 @@ async function clickDeletePerson() {
 
 // Called from title bar context menu
 async function clickIndexFaces(modelProfile?: string) {
-  if (isIndexing.value) {
+  if (isIndexing.value || modelPackInstalling.value) {
     return;
   }
-  
+
+  // The distributed package ships without the insightface weights (license:
+  // non-commercial research only). Offer the on-demand official download and
+  // wait for consent before any indexing call.
+  const packReady = await ensureFaceModelPack(modelProfile);
+  if (!packReady) {
+    return;
+  }
+
   isIndexing.value = true;
   try {
     // Get cluster threshold from array using index
@@ -950,6 +997,79 @@ async function clickIndexFaces(modelProfile?: string) {
 async function clickCancelIndex() {
   await cancelFaceIndex();
 }
+
+// --- face model packs (on-demand official insightface download) --------------
+
+// Pending consent request: which pack the user was about to need, and with
+// which model profile the indexing run should resume after installation.
+const modelPackPending = ref<{ pack: string; profile?: string } | null>(null);
+const modelPackStatus = ref<any>(null);
+const modelPackInstalling = ref(false);
+const modelPackProgress = ref<{ done: number; total: number } | null>(null);
+const modelPackError = ref('');
+
+const modelPackPercent = computed<number | null>(() => {
+  const progress = modelPackProgress.value;
+  if (!progress || !progress.total) return null;
+  return Math.min(100, Math.round((progress.done / progress.total) * 100));
+});
+
+// Returns true when the pack for the requested profile is installed and the
+// caller can proceed; shows the consent dialog and returns false otherwise.
+async function ensureFaceModelPack(modelProfile?: string): Promise<boolean> {
+  try {
+    const status = await faceModelPackStatus();
+    const pack = modelProfile === 'accurate' ? 'accurate' : 'fast';
+    const installed = modelProfile === 'accurate' ? status.accurate_installed : status.fast_installed;
+    if (installed) {
+      return true;
+    }
+    modelPackStatus.value = status;
+    modelPackError.value = '';
+    modelPackProgress.value = null;
+    modelPackPending.value = { pack, profile: modelProfile };
+    return false;
+  } catch (error) {
+    // Status probe failed (old backend / IPC hiccup): fail open and let the
+    // indexing call surface whatever the backend reports.
+    console.error('faceModelPackStatus failed:', error);
+    return true;
+  }
+}
+
+async function confirmModelPackDownload() {
+  const pending = modelPackPending.value;
+  if (!pending || modelPackInstalling.value) return;
+  modelPackInstalling.value = true;
+  modelPackError.value = '';
+  try {
+    await faceModelPackInstall(pending.pack, true);
+    const { profile } = pending;
+    modelPackPending.value = null;
+    modelPackProgress.value = null;
+    await clickIndexFaces(profile);
+  } catch (error: any) {
+    modelPackError.value = String(error?.message || error);
+  } finally {
+    modelPackInstalling.value = false;
+  }
+}
+
+function closeModelPackDialog() {
+  if (modelPackInstalling.value) return;
+  modelPackPending.value = null;
+  modelPackProgress.value = null;
+  modelPackError.value = '';
+}
+
+onMounted(() => {
+  void listenFaceModelPackProgress((event: any) => {
+    const payload = event?.payload;
+    if (payload) {
+      modelPackProgress.value = { done: payload.done ?? 0, total: payload.total ?? 0 };
+    }
+  });
+});
 
 // Reset faces
 async function clickResetFaces() {

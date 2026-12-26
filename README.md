@@ -54,6 +54,8 @@ English | [Česky](i18n/README.cs.md) | [Deutsch](i18n/README.de.md) | [Español
 
 Lap is a free, open-source, local-first photo manager for macOS, Windows, and Linux. Browse and organize your existing photo folders, search with on-device AI, and manage large libraries without a cloud account or subscription.
 
+> **About this repository:** this is an experimental fork of [julyx10/lap](https://github.com/julyx10/lap) (GPL-3.0) carrying performance and face-recognition work. The face recognition model weights are **not bundled** in the releases: on first use of the face features the app offers to download them directly from the official [InsightFace](https://github.com/deepinsight/insightface) GitHub releases after you accept the model license (non-commercial research terms). See [PRIVACY.md](PRIVACY.md) and [docs/compliance-audit-2026-12-26.md](docs/compliance-audit-2026-12-26.md).
+
 <div align="center">
   <p><strong><a href="https://julyx10.github.io/lap/">OFFICIAL WEBSITE</a> | <a href="https://julyx10.github.io/lap/demos/lap/index.html">DEMO</a></strong></p>
 </div>

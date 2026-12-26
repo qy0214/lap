@@ -1985,7 +1985,31 @@
       "backend_device": "device {device}",
       "threshold_effective": "Threshold in use: {value}",
       "threshold_calibrated": "Threshold in use: {effective} (calibrated from {requested})",
-      "backend_unknown": "Not probed yet"
+      "backend_unknown": "Not probed yet",
+      "model_packs": {
+        "title": "Gói mô hình nhận diện khuôn mặt",
+        "hint": "Gói ứng dụng không kèm trọng số khuôn mặt (giấy phép thượng nguồn: chỉ dành cho nghiên cứu phi thương mại). Khi dùng lần đầu, chúng được tải từ bản phát hành chính thức của InsightFace sau khi bạn chấp nhận giấy phép. Các số benchmark hiển thị là kết quả học thuật công khai chính thức từ model zoo của insightface (LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4), so với gói tiêu chuẩn mà Lap thượng nguồn kèm theo — không phải phép đo trên thư viện của bạn và không phải cam kết độ chính xác theo từng thư viện.",
+        "fast_name": "Gói tiêu chuẩn (buffalo_s) — cùng mô hình mà Lap thượng nguồn kèm theo",
+        "fast_desc": "Bộ phát hiện SCRFD-500MF + embedding MobileFaceNet. Ưu tiên tốc độ, ~128 MB.",
+        "fast_bench": "Benchmark: LFW 99.70 / CFP-FP 98.00 / AgeDB-30 96.58 / IJB-C 95.02",
+        "accurate_name": "Gói độ chính xác cao (buffalo_l) — tải tùy chọn",
+        "accurate_desc": "Bộ phát hiện SCRFD-10GF (recall cao hơn với mặt nhỏ/quay nghiêng) + embedding ArcFace ResNet50. Ưu tiên độ chính xác, ~289 MB.",
+        "accurate_bench": "Benchmark: LFW 99.83 / CFP-FP 99.33 / AgeDB-30 98.23 / IJB-C 97.25 (so với tiêu chuẩn: +0,13 / +1,33 / +1,65 / +2,23 điểm phần trăm)",
+        "speed_note": "Tốc độ: trên cùng GPU, gói tiêu chuẩn tạo embedding nhanh hơn khoảng một bậc độ lớn; gói chính xác cao đánh đổi thời gian lập chỉ mục lấy độ chính xác.",
+        "fast_label": "Tiêu chuẩn",
+        "accurate_label": "Chính xác cao",
+        "installed": "Đã cài đặt",
+        "not_installed": "Chưa cài đặt",
+        "download": "Tải xuống",
+        "remove": "Xóa",
+        "downloading": "Đang tải từ bản phát hành chính thức của InsightFace... ~{size} MB",
+        "progress": "Đang tải... {percent}%",
+        "done": "Đã cài đặt gói mô hình khuôn mặt.",
+        "failed": "Thao tác với gói mô hình khuôn mặt thất bại.",
+        "confirm_title": "Tải gói mô hình khuôn mặt",
+        "confirm_message": "Trọng số đến từ bản phát hành GitHub chính thức của InsightFace. Giấy phép chỉ dành cho nghiên cứu phi thương mại; việc tải xuống đồng nghĩa chấp nhận các điều khoản đó. Sau khi tải, sẽ kiểm tra SHA-256 cố định trước khi sử dụng.",
+        "confirm_ok": "Đồng ý và tải xuống"
+      }
     },
     "about": {
       "title": "Giới thiệu",
@@ -2031,6 +2055,11 @@
         "manual_only": "Automatic updates are not available for this experiment build. Download new versions from the project's Releases page.",
         "manual_download": "Open Releases page",
         "open_releases": "Open Releases"
+      },
+      "section_privacy": "Quyền riêng tư",
+      "analytics": {
+        "title": "Thống kê sử dụng ẩn danh",
+        "hint": "Chỉ gửi một sự kiện khởi động ứng dụng ẩn danh (chỉ phiên bản và nền tảng, không có định danh). Có thể tắt tại đây bất cứ lúc nào."
       }
     },
     "maintenance": {
@@ -2045,5 +2074,15 @@
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
       "cache_done": "Cleared {count} cache entries, freed {size} MB"
     }
+  },
+  "face_model_pack": {
+    "title": "Tải xuống mô hình nhận diện khuôn mặt",
+    "description": "Gói ứng dụng không bao gồm trọng số mô hình nhận diện khuôn mặt. Có thể tải xuống từ bản phát hành GitHub chính thức của InsightFace (khoảng 130-290 MB mỗi gói).",
+    "license": "Giấy phép mô hình chỉ dành cho nghiên cứu phi thương mại. Vui lòng xem các điều khoản trước khi tải.",
+    "license_link": "Xem giấy phép",
+    "download": "Đồng ý và tải xuống",
+    "cancel": "Hủy",
+    "downloading": "Đang tải... {percent}%",
+    "downloading_unknown": "Đang tải..."
   }
 }
