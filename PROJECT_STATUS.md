@@ -369,3 +369,24 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **仍未做**（不得当作已完成）：① 真实人工标注评测集（≥2,000 张脸 / ≥100 人、双标注 kappa）——所以仍无任何准确率结论；② 原生 exe 的 WebView2 端到端（本机沙箱渲染器起不来，浏览器路线已覆盖交互逻辑但不含 WebView2 桥）；③ 真实大图库的 P1-1 采样实测（脚本已备：`.verify/run_p1_1_scale.ps1`，需要真实图库副本）；④ 推送/发布 0.0.11（长期约束不变）。
 
 - **0.0.11 三件产物已本地产出（2026-12-26 14:05，均未上传/未发布）**：`dist/LAP-Performance-Experiment-0.0.11-win-x64-portable.zip`（250,328,884 B，绿色包目录 `dist/LAP Performance Experiment 0.0.11 (portable)/`）、`src-tauri/target/release/bundle/nsis/LAP Performance Experiment_0.0.11_x64-setup.exe`（220,026,295 B）、`bundle/msi/LAP Performance Experiment_0.0.11_x64_en-US.msi`（250,478,592 B）。打包命令：`cargo tauri build`（需 `pcargo.ps1` 的 MSVC/CMake/Ninja/NASM 环境 + `.tools/pnpm.cmd` shim，`beforeBuildCommand` 才能跑起来）+ `scripts/make_portable_windows.ps1`。坑：本会话沙箱的批量删除防护会拦截 vite 的 emptyOutDir（>50 文件），每次重打包前先 `rm -rf src-vite/dist`；残留的孤儿 Lap.exe 会以 os error 5 锁住链接输出，先 taskkill。便携包 exe 为 tauri build 重链版（与门禁二进制同源）；本机真实配置的 EP 决策为 cuda/device 0（用户实例自决，与我们隔离测试无关）。
+
+### 9.9 合并"没生效/难操作"的根因修复与交互重做（2026-12-26，真实用户反馈）
+
+**用户反馈**：识别准确率明显好于上一版，未识别多因姿态等客观因素（与 P2-2 质量信号方向一致）；但**合并功能没有生效，或者非常难操作**。
+
+**根因（已修复）**：全量重聚类（重新索引/改阈值/重建菜单）在分派事务里 `UPDATE faces SET person_id = NULL` + `DELETE FROM persons` **整表重建**——人工合并、拆分、确认、改名的**成员归属全部丢失**，只有"名字"通过重叠规则被带走。用户只要重跑一次索引，合并成果就消失，这就是"没生效"。
+
+**修复（人工决策优先的粘性聚类）**，提交 `f82a50b7`：
+- **合并/改名即确认**：`merge_batch` 与 `rename` 现在给目标人物写 `reviewed_at`（COALESCE，不覆盖已有标记）——每一次人工干预都是可识别的人机边界。
+- **种子人物（`reviewed_at IS NOT NULL`）在重聚类中**：① 读取事务内快照（原子）；② 其脸从机器聚类结果中**剔除**，不参与建人物；③ 全部为种子脸的簇**不再创建空人物**；④ 种子人物**原 id、原名、原标记**重建，脸原样挂回；⑤ 种子人物的脸对成为 must-not-link 硬约束（不同已确认人物的脸永不成为邻居），名字继承跳过种子（防重名）。
+- 语义：机器只为"没有被人工拍板过的脸"建新人物；想锁定一个人 = 确认/改名/合并任一动作即可。
+- 测试：`reviewed_persons_keep_their_faces_through_a_full_reclustering`（DB 级：种子人物跨重聚类原样存活，未确认的脸正常重聚类）、`merging_and_renaming_mark_the_person_as_reviewed`。
+
+**交互重做（"难操作"）**：
+- **右键格子 → 「合并到…」**：两步完成单人合并，目标可搜索（新 `MergeIntoDialog.vue`，按名字过滤 + 头像/人数展示）；菜单另含「加入多选」「标记为已确认」。
+- **「选择」模式**（网格头部新按钮）：整格点击即勾选，不再需要悬停找 5px 小复选框；退出时自动清空选择。
+- 格子上显示**已确认徽章**（`reviewed_at` 有值即 ✓），让用户看得出哪些决策已被保护。
+- 原 Shift/复选框多选与批量合并对话框（默认选中最大簇）全部保留。
+- 19 个 locale 同步 5 个新 key（`merge_into`/`grid_select_mode`/`grid_exit_select`/`grid_add_selection`/`merge_target_search`）。
+
+**门禁**：Rust 单测 **635 passed / 0 failed / 14 ignored**、clippy 0、unwrap 152≤152、cast 33/36/50；前端 typecheck×3 = 0、`test:all` 573、`test:component` 17 文件/**93 用例**（新增 4 条交互测试）、`test:locales` 2、`build` 通过。版本号按用户要求**保持 0.0.11**，修复后的包重新打齐（同版本重打包）。
