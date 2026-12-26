@@ -3,6 +3,7 @@ use crate::t_sqlite::{is_generated_person_name, Face, Person};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{RngCore, SeedableRng};
+use rusqlite::params;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -2134,7 +2135,17 @@ where
     let assignments = Face::get_person_assignments()?;
     let mut face_to_custom_person: HashMap<i64, i64> = HashMap::new();
     let mut old_person_names: HashMap<i64, String> = HashMap::new();
-    for (face_id, person_id, name, name_source) in assignments {
+    // Reviewed persons (confirmed / renamed / merged into) are seeds: their
+    // faces carry a hard person label and are re-created verbatim after the
+    // machine clustering instead of being rebuilt from it.
+    let mut reviewed_person_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for (face_id, person_id, name, name_source, reviewed_at) in assignments {
+        if reviewed_at.is_some() {
+            reviewed_person_ids.insert(person_id);
+            // Reviewed persons also act as must-not-link constraints: faces of
+            // two different reviewed persons can never become neighbours.
+            face_to_custom_person.insert(face_id, person_id);
+        }
         // Only user-authored names (source 0) are constraints. Auto names
         // (source 1) and folder-derived names (source 2) are recomputed.
         if name_source != 0 {
@@ -2298,6 +2309,11 @@ where
         let mut overlap: HashMap<i64, usize> = HashMap::new();
         for &face_index in cluster {
             if let Some(Some(person_id)) = custom_person_ids.get(face_index) {
+                // Reviewed persons are recreated verbatim; carrying their name
+                // onto a machine cluster would duplicate it.
+                if reviewed_person_ids.contains(person_id) {
+                    continue;
+                }
                 *overlap.entry(*person_id).or_insert(0) += 1;
             }
         }
@@ -2314,6 +2330,9 @@ where
         best_cluster_for_person.into_iter().collect();
     ordered_persons.sort_by_key(|(person_id, _)| *person_id);
     for (person_id, (cluster_index, count)) in ordered_persons {
+        if reviewed_person_ids.contains(&person_id) {
+            continue;
+        }
         let Some(name) = old_person_names.get(&person_id) else {
             continue;
         };
@@ -2333,6 +2352,44 @@ where
         let conn = crate::t_sqlite::open_conn()?;
         conn.execute("BEGIN IMMEDIATE", [])
             .map_err(|e| e.to_string())?;
+
+        // Reviewed (seed) persons are read inside the transaction so their
+        // state cannot change between the read and the reset below.
+        #[allow(clippy::type_complexity)]
+        let seed_persons: Vec<(i64, Option<String>, i64, Option<i64>, Option<i64>)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, name_source, reviewed_at, created_at
+                     FROM persons WHERE reviewed_at IS NOT NULL",
+                )
+                .map_err(|e| e.to_string())?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+        };
+        let seed_face_person: HashMap<i64, i64> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT f.id, f.person_id FROM faces f
+                     JOIN persons p ON p.id = f.person_id
+                     WHERE p.reviewed_at IS NOT NULL",
+                )
+                .map_err(|e| e.to_string())?;
+            stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<HashMap<i64, i64>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
         let reset_result = conn
             .execute("UPDATE faces SET person_id = NULL", [])
             .and_then(|_| conn.execute("DELETE FROM persons", []));
@@ -2341,11 +2398,45 @@ where
             return Err(error.to_string());
         }
 
-        let mut assigned = 0usize;
+        // Recreate the reviewed persons first, with their original ids, names,
+        // and review markers: a human decision is never recomputed by the
+        // machine. create_with_conn allocates MAX(id)+1, so later machine
+        // persons cannot collide with a seed id.
+        for (id, name, name_source, reviewed_at, created_at) in &seed_persons {
+            let result = conn.execute(
+                "INSERT INTO persons (id, name, name_source, reviewed_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, name, name_source, reviewed_at, created_at],
+            );
+            if let Err(error) = result {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(error.to_string());
+            }
+        }
+        let mut assigned = seed_face_person.len();
+        for (face_id, person_id) in &seed_face_person {
+            if let Err(error) = Face::assign_to_person_with_conn(&conn, *face_id, *person_id) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(error);
+            }
+        }
+
         for (cluster_idx, cluster_face_indices) in valid_clusters.iter().enumerate() {
             if is_cancelled_fn() {
                 let _ = conn.execute("ROLLBACK", []);
                 return Ok(0);
+            }
+
+            // Seed faces already belong to a reviewed person; the machine must
+            // not reassign them. A cluster made entirely of seed faces creates
+            // no person at all.
+            let machine_faces: Vec<usize> = cluster_face_indices
+                .iter()
+                .copied()
+                .filter(|&face_idx| !seed_face_person.contains_key(&slim_faces[face_idx].0))
+                .collect();
+            if machine_faces.is_empty() {
+                continue;
             }
 
             progress_fn(ClusterProgress {
@@ -2366,7 +2457,7 @@ where
                 }
             };
 
-            for &face_idx in cluster_face_indices {
+            for &face_idx in &machine_faces {
                 if let Err(error) =
                     Face::assign_to_person_with_conn(&conn, slim_faces[face_idx].0, person_id)
                 {
@@ -3145,4 +3236,111 @@ mod algorithm_bench {
         report("D5_same_photo", 0.55, &faces);
     }
 
+    /// Sticky human decisions: a reviewed person (confirmed / renamed / merged
+    /// into) keeps its id, name, faces, and review marker through a full
+    /// re-clustering run, even when the machine would group the faces
+    /// differently. Unreviewed faces are still re-clustered.
+    #[test]
+    fn reviewed_persons_keep_their_faces_through_a_full_reclustering() {
+        use rusqlite::params;
+
+        let catalog = crate::t_sqlite::scan_test_support::Catalog::new();
+        let (_, folder) = catalog.album("faces", true);
+        let folder_id = folder.id.unwrap();
+        let conn = crate::t_sqlite::open_conn().unwrap();
+        conn.execute(
+            "INSERT INTO afiles (id, folder_id, name, size)
+             VALUES (1, ?1, 'a.jpg', 0), (2, ?1, 'b.jpg', 0), (3, ?1, 'c.jpg', 0), (4, ?1, 'd.jpg', 0)",
+            [folder_id],
+        )
+        .unwrap();
+
+        let bbox = r#"{"width":100,"height":100,"confidence":0.99}"#;
+        let embedding = |axis: usize| -> Vec<u8> {
+            let mut vector = [0.0f32; 8];
+            vector[axis] = 1.0;
+            vector
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        let insert_face = |id: i64, file_id: i64, axis: usize, person_id: Option<i64>| {
+            conn.execute(
+                "INSERT INTO faces (id, file_id, person_id, embedding, embedding_model, bbox) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    file_id,
+                    person_id,
+                    embedding(axis),
+                    crate::t_common::EMBEDDING_TAG_FAST,
+                    bbox
+                ],
+            )
+            .unwrap();
+        };
+        // Faces 1/2 (axis 0) belong to the reviewed seed person "Alice".
+        // Faces 3/4 (axis 1) are unreviewed; the machine may do what it wants.
+        let seed_id: i64 = conn
+            .query_row(
+                "INSERT INTO persons (id, name, name_source, reviewed_at, created_at)
+                 VALUES (100, 'Alice', 0, 12345, 1) RETURNING id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        insert_face(1, 1, 0, Some(seed_id));
+        insert_face(2, 2, 0, Some(seed_id));
+        insert_face(3, 3, 1, None);
+        insert_face(4, 4, 1, None);
+
+        let assigned = crate::t_cluster::cluster_faces(0.5, false, |_| {}, || false).unwrap();
+        // 2 seed faces re-attached verbatim + 2 unreviewed faces machine-assigned.
+        assert_eq!(assigned, 4);
+
+        // The seed person survived verbatim: same id, name, marker, and faces.
+        let (name, reviewed_at): (String, i64) = conn
+            .query_row(
+                "SELECT name, reviewed_at FROM persons WHERE id = 100",
+                [],
+                |row| Ok((row.get(0).unwrap(), row.get(1).unwrap())),
+            )
+            .unwrap();
+        assert_eq!(name, "Alice");
+        assert_eq!(reviewed_at, 12345);
+        for face_id in [1, 2] {
+            let owner: i64 = conn
+                .query_row(
+                    "SELECT person_id FROM faces WHERE id = ?1",
+                    [face_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(owner, seed_id, "seed face must keep its person");
+        }
+
+        // The unreviewed pair was clustered into its own machine person.
+        let machine_owner: i64 = conn
+            .query_row(
+                "SELECT person_id FROM faces WHERE id = 3",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let other_owner: i64 = conn
+            .query_row(
+                "SELECT person_id FROM faces WHERE id = 4",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            machine_owner, other_owner,
+            "the unreviewed pair shares one machine person"
+        );
+        assert_ne!(machine_owner, seed_id);
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total, 2, "seed + one machine person, no duplicates");
+    }
 }

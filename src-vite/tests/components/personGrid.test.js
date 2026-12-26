@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount } from '@vue/test-utils';
 
-const { invoke, getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge } =
+const { invoke, getPersonsPage, hasPersonMergeUndo, mergePersonsBatch, undoLastPersonMerge, confirmPerson } =
   vi.hoisted(() => ({
     invoke: vi.fn(async () => null),
     getPersonsPage: vi.fn(async () => ({ persons: [], has_more: false, total: 0 })),
     hasPersonMergeUndo: vi.fn(async () => false),
     mergePersonsBatch: vi.fn(async () => null),
     undoLastPersonMerge: vi.fn(async () => 0),
+    confirmPerson: vi.fn(async () => 1),
   }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }));
@@ -27,6 +28,7 @@ vi.mock('@/common/api', () => ({
   hasPersonMergeUndo,
   undoLastPersonMerge,
   mergePersonsBatch,
+  confirmPerson,
   getScenarioClusters: vi.fn(async () => []),
 }));
 
@@ -35,6 +37,7 @@ import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import { useToast } from '@/common/toast';
 import PersonGrid from '@/components/PersonGrid.vue';
 import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
+import MergeIntoDialog from '@/components/MergeIntoDialog.vue';
 
 const CLUSTER = {
   id: 7,
@@ -386,6 +389,80 @@ describe('PersonGrid', () => {
     // that the dialog never showed.
     expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="merge-button"]').exists()).toBe(false);
+  });
+
+  it('select mode turns the whole cell into its checkbox', async () => {
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="select-mode-toggle"]').trigger('click');
+    expect(wrapper.find('[data-testid="select-mode-toggle"]').classes()).toContain('btn-primary');
+
+    await wrapper.find('[data-testid="cluster-cell-7"]').trigger('click');
+    await flushPromises();
+    // No drill-down: the click selected the cluster instead.
+    expect(wrapper.emitted('open-person')).toBeFalsy();
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(true);
+
+    // Exiting select mode clears the selection with it.
+    await wrapper.find('[data-testid="select-mode-toggle"]').trigger('click');
+    expect(wrapper.find('[data-testid="selection-toolbar"]').exists()).toBe(false);
+  });
+
+  it('right-click offers the two-click merge into any survivor', async () => {
+    const second = { id: 8, name: 'Bob', count: 3, thumbnail: null };
+    getPersonsPage.mockResolvedValue({ persons: [CLUSTER, second], has_more: false, total: 2 });
+    hasPersonMergeUndo.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mergePersonsBatch.mockResolvedValue({
+      batch_id: 'b1', target_id: 8, merged_persons: 1, moved_faces: 2,
+    });
+    const revision = usePersonBrowse().revision.value;
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    await wrapper.find('[data-testid="cluster-cell-7"]').trigger('contextmenu');
+    expect(wrapper.find('[data-testid="cell-menu"]').exists()).toBe(true);
+
+    await wrapper.find('[data-testid="cell-menu-merge-into"]').trigger('click');
+    const dialog = wrapper.findComponent(MergeIntoDialog);
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.props('source').id).toBe(7);
+    // The source itself is not a candidate survivor.
+    expect(dialog.props('clusters').map((cluster) => cluster.id)).toEqual([8]);
+
+    dialog.vm.$emit('confirm', { targetId: 8 });
+    await flushPromises();
+    await flushPromises();
+    expect(mergePersonsBatch).toHaveBeenCalledWith([7], 8, null);
+    expect(wrapper.emitted('merged')[0][0]).toEqual({
+      batch_id: 'b1', target_id: 8, merged_persons: 1, moved_faces: 2,
+    });
+    expect(usePersonBrowse().revision.value).toBe(revision + 1);
+    expect(wrapper.findComponent(MergeIntoDialog).exists()).toBe(false);
+  });
+
+  it('right-click confirms an unreviewed cluster and skips a reviewed one', async () => {
+    const reviewed = { ...CLUSTER, reviewed_at: 12345 };
+    getPersonsPage.mockResolvedValue({ persons: [reviewed], has_more: false, total: 1 });
+
+    const wrapper = mountGrid();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="reviewed-badge"]').exists()).toBe(true);
+
+    await wrapper.find('[data-testid="cluster-cell-7"]').trigger('contextmenu');
+    const confirmButton = wrapper.find('[data-testid="cell-menu-confirm"]');
+    expect(confirmButton.element.disabled).toBe(true);
+
+    // An unreviewed cluster gets a working confirm action.
+    mounted.unmount();
+    mounted = null;
+    getPersonsPage.mockResolvedValue({ persons: [{ ...CLUSTER, reviewed_at: null }], has_more: false, total: 1 });
+    const second = mountGrid();
+    await flushPromises();
+    await second.find('[data-testid="cluster-cell-7"]').trigger('contextmenu');
+    await second.find('[data-testid="cell-menu-confirm"]').trigger('click');
+    await flushPromises();
+    expect(confirmPerson).toHaveBeenCalledWith(7);
+    expect(usePersonBrowse().revision.value).toBeGreaterThan(0);
   });
 });
 

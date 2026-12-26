@@ -580,10 +580,16 @@ impl Person {
     /// is preserved across re-clustering and acts as a must-not-link constraint.
     pub fn rename(person_id: i64, new_name: &str) -> Result<usize, String> {
         let conn = open_conn()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| crate::t_utils::sql_i64(d.as_secs()));
+        // A rename is also a human decision: the person becomes reviewed so a
+        // full re-clustering run treats it as a seed and keeps it intact.
         let result = conn
             .execute(
-                "UPDATE persons SET name = ?1, name_source = 0 WHERE id = ?2",
-                params![new_name, person_id],
+                "UPDATE persons SET name = ?1, name_source = 0,
+                 reviewed_at = COALESCE(reviewed_at, ?2) WHERE id = ?3",
+                params![new_name, now, person_id],
             )
             .map_err(|e| e.to_string())?;
         Ok(result)
@@ -908,9 +914,13 @@ impl Person {
             .map_err(|e| e.to_string())?;
         }
 
+        // A merge is a human decision about membership: the target becomes a
+        // reviewed (seed) person, so a full re-clustering run keeps it and
+        // its faces instead of rebuilding them from the machine clusters.
         tx.execute(
-            "UPDATE persons SET name = ?1, name_source = ?2 WHERE id = ?3",
-            params![final_name, final_name_source, target_id],
+            "UPDATE persons SET name = ?1, name_source = ?2,
+             reviewed_at = COALESCE(reviewed_at, ?4) WHERE id = ?3",
+            params![final_name, final_name_source, target_id, now],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -1398,11 +1408,12 @@ impl Face {
     /// re-clustering can keep user-named people and avoid merging two distinct
     /// named people. `name_source`: 0 = user/legacy, 1 = auto, 2 = folder.
     #[allow(clippy::type_complexity)]
-    pub fn get_person_assignments() -> Result<Vec<(i64, i64, Option<String>, i64)>, String> {
+    pub fn get_person_assignments(
+    ) -> Result<Vec<(i64, i64, Option<String>, i64, Option<i64>)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT f.id, f.person_id, p.name, COALESCE(p.name_source, 0)
+                "SELECT f.id, f.person_id, p.name, COALESCE(p.name_source, 0), p.reviewed_at
                  FROM faces f
                  JOIN persons p ON p.id = f.person_id
                  WHERE f.person_id IS NOT NULL",
@@ -1415,6 +1426,7 @@ impl Face {
                     row.get::<_, i64>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -2120,5 +2132,50 @@ mod tests {
             params![id, id, person_id],
         )
         .unwrap();
+    }
+
+    /// A merge and a rename are both human decisions: they mark the target as
+    /// reviewed, which is what makes the person a sticky seed for the next
+    /// full re-clustering run.
+    #[test]
+    fn merging_and_renaming_mark_the_person_as_reviewed() {
+        let (_catalog, conn) = test_catalog("merge-renames-reviewed");
+        insert_person(&conn, 1, "Alice", 0);
+        insert_person(&conn, 2, "Bob", 0);
+        insert_face(&conn, 1, 2);
+
+        Person::merge_batch_with_conn(&conn, &[2], 1, None).unwrap();
+        let reviewed: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(reviewed.is_some(), "a merge is a human decision");
+
+        // An explicit marker must never be moved backwards by a rename.
+        let before = reviewed;
+        Person::rename(1, "Alice Chen").unwrap();
+        let after: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after, before);
+
+        // Renaming an unreviewed person marks it reviewed.
+        insert_person(&conn, 3, "Person 3", 1);
+        Person::rename(3, "Carol").unwrap();
+        let carol: Option<i64> = conn
+            .query_row(
+                "SELECT reviewed_at FROM persons WHERE id = 3",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(carol.is_some(), "a rename is a human decision");
     }
 }

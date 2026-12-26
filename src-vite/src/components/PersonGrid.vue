@@ -35,6 +35,16 @@
     <!-- renderer switch (A grid by default, B 3D sphere as an alternate renderer) -->
     <div class="flex-none flex justify-end px-3 py-1">
       <button
+        data-testid="select-mode-toggle"
+        type="button"
+        class="btn btn-xs btn-ghost"
+        :class="selectMode ? 'btn-primary' : ''"
+        :title="$t('menu.person.grid_select_mode')"
+        @click="toggleSelectMode()"
+      >
+        {{ selectMode ? $t('menu.person.grid_exit_select') : $t('menu.person.grid_select_mode') }}
+      </button>
+      <button
         data-testid="sphere-toggle"
         type="button"
         class="btn btn-xs btn-ghost"
@@ -86,7 +96,8 @@
             :data-testid="'cluster-cell-' + cluster.id"
             class="relative aspect-square rounded overflow-hidden bg-base-300/40 cursor-pointer"
             :class="selectedIds.has(cluster.id) ? 'ring-2 ring-primary' : ''"
-            @click="openCluster(cluster)"
+            @click="selectMode ? toggleSelected(cluster.id) : openCluster(cluster)"
+            @contextmenu.prevent="openCellMenu(cluster, $event)"
           >
             <img
               v-if="cluster.thumbnail"
@@ -100,8 +111,8 @@
             </div>
             <button
               :data-testid="'cluster-check-' + cluster.id"
-              class="absolute top-1 right-1 w-5 h-5 rounded flex items-center justify-center bg-base-100/80 text-[10px] opacity-0 hover:opacity-100 focus:opacity-100"
-              :class="selectedIds.has(cluster.id) ? 'opacity-100 bg-primary text-primary-content' : ''"
+              class="absolute top-1 right-1 w-5 h-5 rounded flex items-center justify-center bg-base-100/80 text-[10px]"
+              :class="selectedIds.has(cluster.id) ? 'opacity-100 bg-primary text-primary-content' : (selectMode ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus:opacity-100')"
               :aria-pressed="selectedIds.has(cluster.id)"
               @click.stop="toggleSelected(cluster.id)"
             >
@@ -112,6 +123,12 @@
             <span class="text-xs truncate">
               {{ cluster.name || $t('menu.person.unnamed') }}
             </span>
+            <span
+              v-if="cluster.reviewed_at"
+              data-testid="reviewed-badge"
+              class="text-[10px] text-primary shrink-0"
+              :title="$t('menu.person.cluster_confirmed')"
+            >✓</span>
             <span class="text-[10px] text-base-content/40 shrink-0">
               {{ (cluster.count || 0).toLocaleString() }}
             </span>
@@ -144,6 +161,57 @@
       @confirm="confirmMerge"
       @cancel="mergeDialogOpen = false"
     />
+
+    <!-- one-source merge: right-click a cluster and pick any survivor -->
+    <MergeIntoDialog
+      v-if="mergeIntoSource"
+      :source="mergeIntoSource"
+      :clusters="clusters.filter((item) => item.id !== mergeIntoSource?.id)"
+      :busy="merging"
+      @confirm="confirmMergeInto"
+      @cancel="mergeIntoSource = null"
+    />
+
+    <!-- right-click menu: the fast path for a single merge -->
+    <div
+      v-if="cellMenu"
+      class="fixed inset-0 z-40"
+      @click="cellMenu = null"
+      @contextmenu.prevent="cellMenu = null"
+    />
+    <div
+      v-if="cellMenu"
+      data-testid="cell-menu"
+      class="absolute z-50 bg-base-100 rounded shadow-lg border border-base-content/10 py-1 w-44"
+      :style="{ left: cellMenu.x + 'px', top: cellMenu.y + 'px' }"
+    >
+      <button
+        data-testid="cell-menu-merge-into"
+        class="w-full text-left px-3 py-1.5 text-xs hover:bg-base-200"
+        @click="startMergeInto(cellMenu.cluster)"
+      >
+        {{ $t('menu.person.merge_into') }}
+      </button>
+      <button
+        data-testid="cell-menu-toggle-select"
+        class="w-full text-left px-3 py-1.5 text-xs hover:bg-base-200"
+        @click="toggleSelectedFromMenu()"
+      >
+        {{
+          selectedIds.has(cellMenu.cluster.id)
+            ? $t('menu.person.grid_clear_selection')
+            : $t('menu.person.grid_add_selection')
+        }}
+      </button>
+      <button
+        data-testid="cell-menu-confirm"
+        class="w-full text-left px-3 py-1.5 text-xs hover:bg-base-200"
+        :disabled="Boolean(cellMenu.cluster.reviewed_at)"
+        @click="confirmFromMenu()"
+      >
+        {{ $t('menu.person.confirm_cluster') }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -154,9 +222,11 @@ import { PERSON_PAGE_SIZE } from '@/common/constants';
 import { config } from '@/common/config';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
+import MergeIntoDialog from '@/components/MergeIntoDialog.vue';
 import PersonSphere from '@/components/PersonSphere.vue';
 import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import {
+  confirmPerson,
   getPersonsPage,
   hasPersonMergeUndo,
   mergePersonsBatch,
@@ -170,6 +240,7 @@ type Cluster = {
   name: string | null;
   count: number | null;
   thumbnail: string | null;
+  reviewed_at?: number | null;
 };
 
 const emit = defineEmits<{
@@ -283,6 +354,70 @@ function clearSelection() {
 
 function openCluster(cluster: Cluster) {
   emit('open-person', { personId: cluster.id, personName: cluster.name });
+}
+
+// Selection mode turns the whole cell into its own checkbox: no more hunting
+// for the tiny corner control on every tile.
+const selectMode = ref(false);
+
+function toggleSelectMode() {
+  selectMode.value = !selectMode.value;
+  if (!selectMode.value) clearSelection();
+}
+
+// Right-click menu: the two-click merge path (menu → pick survivor).
+const cellMenu = ref<{ cluster: Cluster; x: number; y: number } | null>(null);
+
+function openCellMenu(cluster: Cluster, event: MouseEvent) {
+  const menuWidth = 176;
+  const menuHeight = 100;
+  cellMenu.value = {
+    cluster,
+    x: Math.min(event.clientX, window.innerWidth - menuWidth - 8),
+    y: Math.min(event.clientY, window.innerHeight - menuHeight - 8),
+  };
+}
+
+const mergeIntoSource = ref<Cluster | null>(null);
+
+function startMergeInto(cluster: Cluster) {
+  cellMenu.value = null;
+  mergeIntoSource.value = cluster;
+}
+
+async function confirmMergeInto(payload: { targetId: number }) {
+  const source = mergeIntoSource.value;
+  if (!source) return;
+  merging.value = true;
+  try {
+    const outcome = await mergePersonsBatch([source.id], payload.targetId, null);
+    if (!outcome) return;
+    mergeIntoSource.value = null;
+    invalidateClusters();
+    emit('merged', outcome);
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    merging.value = false;
+  }
+}
+
+function toggleSelectedFromMenu() {
+  const cluster = cellMenu.value?.cluster;
+  cellMenu.value = null;
+  if (cluster) toggleSelected(cluster.id);
+}
+
+async function confirmFromMenu() {
+  const cluster = cellMenu.value?.cluster;
+  cellMenu.value = null;
+  if (!cluster || cluster.reviewed_at) return;
+  try {
+    await confirmPerson(cluster.id);
+    invalidateClusters();
+  } catch (error) {
+    toast.error(String(error));
+  }
 }
 
 function openClusterById(personId: number) {
