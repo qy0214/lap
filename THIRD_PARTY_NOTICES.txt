@@ -401,15 +401,16 @@ Notice [4]: LICENSE_APACHE-2.0
 Notice [90]: LICENSE_MIT
 Notice [91]: LAP-PATCHES.md
 
-FFmpeg / ffprobe 8.1 (Native / Assets; GPL-2.0-or-later (bundled macOS build))
+FFmpeg / ffprobe 8.1 (Native / Assets; GPL-2.0-or-later (bundled macOS build); Windows build: GPL-3.0-or-later, gyan.dev essentials build with --enable-gpl --enable-version3)
 https://github.com/julyx10/lap-binaries/releases/tag/ffmpeg-8.1
+Windows binaries are the gyan.dev 8.1 essentials build, compiled with --enable-gpl --enable-version3 and GPL codec libraries (libx264 / libx265 / libxvid); the combined work is therefore GPL-3.0-or-later and corresponding source must be offered with distribution.
 FFmpeg includes optional third-party codec libraries. Their exact versions and license/source notices depend on the supplied platform binary; see the binary distributor and FFmpeg build configuration.
 Notice [108]: FFmpeg-COPYING.GPLv2
 Notice [109]: FFmpeg-COPYING.GPLv3
 
-InsightFace pretrained models buffalo_s (det_500m / w600k_mbf) (Native / Assets; Non-commercial research only)
+InsightFace pretrained models buffalo_s (det_500m / w600k_mbf) and buffalo_l detector (det_10g) (Native / Assets; Non-commercial research only)
 https://github.com/deepinsight/insightface#license
-The pretrained model weights have separate terms from the MIT-licensed code. Commercial use requires appropriate authorization from the model rights holders.
+The pretrained model weights have separate terms from the MIT-licensed code. Commercial use requires appropriate authorization from the model rights holders. This restriction applies to ALL bundled InsightFace weights: det_500m, w600k_mbf (buffalo_s) and det_10g (buffalo_l detector). These weights are bundled for local, personal, non-commercial use only and must not be redistributed as part of any public release without authorization.
 Notice [157]: InsightFace-README.md
 Notice [158]: InsightFace-mirror-README.md
 
