@@ -10023,6 +10023,11 @@ function handleOpenScenarioFromGrid(cluster: any) {
   }
   tempViewMode.value = 'scenario';
   showQuickView.value = false;
+  // The cluster grid covers the content area while the browse level is
+  // "grid"; move to the photo layer like the person flow does, or the loaded
+  // scene photos stay hidden behind the grid that was just clicked.
+  personBrowseLevelBeforeTempView = personBrowseLevel.value;
+  personBrowse.level.value = 'photos';
   contentTitle.value = cluster.name || '';
   const requestId = ++currentContentRequestId;
   showLoadingContent(requestId);

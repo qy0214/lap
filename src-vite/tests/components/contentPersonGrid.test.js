@@ -284,6 +284,20 @@ describe('Content cluster grid', () => {
     expect(breadcrumb.props('items')[0].label).toBe(en.sidebar.people);
   });
 
+  it('opens a scene cluster on the photo layer when clicked', async () => {
+    const { wrapper } = mountContent();
+    await flushPromises();
+
+    wrapper.findComponent(PersonGrid).vm.$emit('open-scenario', { id: 3, name: '海滩', photo_count: 4 });
+    await nextTick();
+    await flushPromises();
+
+    // The grid must uncover the photo layer, or the click loads the scene
+    // photos behind a grid that never goes away.
+    expect(wrapper.findComponent(PersonGrid).exists()).toBe(false);
+    expect(wrapper.findComponent(GridViewStub).exists()).toBe(true);
+  });
+
   it('returns to the cluster grid when the back button is clicked', async () => {
     const { wrapper } = mountContent();
     await flushPromises();
