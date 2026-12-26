@@ -2430,9 +2430,10 @@ export async function confirmPerson(personId) {
 }
 
 // C: scenario clusters (time-continuous runs of photos in the same folder)
-export async function getScenarioClusters(gapSecs = null) {
+// gapSecs: capture-time window in seconds; null/undefined uses the backend default.
+export async function getScenarioClusters(gapSecs) {
   try {
-    return await invoke('get_scenario_clusters', { gapSecs });
+    return await invoke('get_scenario_clusters', { gapSecs: gapSecs ?? null });
   } catch (error) {
     console.error('Failed to get scenario clusters:', error);
     return [];

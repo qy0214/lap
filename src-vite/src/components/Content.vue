@@ -4711,7 +4711,7 @@ function showLoadingContent(requestId: number) {
 }
 
 // Similar Search Mode State
-const tempViewMode = ref<'none' | 'similar' | 'album' | 'person' | 'camera' | 'lens' | 'location' | 'tag' | 'map'>('none');
+const tempViewMode = ref<'none' | 'similar' | 'album' | 'person' | 'camera' | 'lens' | 'location' | 'tag' | 'map' | 'scenario'>('none');
 let suppressPersonContextRefresh = false;
 const dedupQueryParams = computed(() => {
   return browserQuery(currentQueryParams.value);
