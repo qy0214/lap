@@ -200,6 +200,7 @@
         <PersonGrid
           v-if="personBrowseShowGrid && !isMapContentVisible"
           @open-person="handleOpenPersonFromGrid"
+          @open-scenario="handleOpenScenarioFromGrid"
           @merged="handleGridMerged"
           @undone="handleGridUndone"
         />
@@ -10006,6 +10007,36 @@ function handleOpenPersonFromGrid(payload: { personId: number; personName: strin
   // The open request makes the scope watcher load this person's photos, even
   // when the id did not change.
   personBrowse.openPerson(personId, payload.personName);
+}
+
+// Click a scenario: a temporary view of that folder scoped to the scenario's
+// capture-time range. Reuses the standard browse pipeline, so sorting,
+// grouping, and the toolbar Back button all work unchanged.
+function handleOpenScenarioFromGrid(cluster: any) {
+  const folderPath = String(cluster?.folder_path || '');
+  if (!folderPath) return;
+  invalidateThumbnailRequests();
+  if (tempViewMode.value === 'none') {
+    backupState.value = createViewBackup();
+  }
+  tempViewMode.value = 'scenario';
+  showQuickView.value = false;
+  contentTitle.value = cluster.label || '';
+  const requestId = ++currentContentRequestId;
+  showLoadingContent(requestId);
+  scrollPosition.value = 0;
+  selectedItemIndex.value = 0;
+  gridViewRef.value?.scrollToPosition(0);
+  getFileList(
+    {
+      searchFolder: folderPath,
+      startDate: Number(cluster.start_ts) || 0,
+      endDate: Number(cluster.end_ts) || 0,
+      calendarSort: DATE_SORT.TAKEN_DESC,
+      folderSort: config.settings.folderSort,
+    },
+    requestId,
+  );
 }
 
 function handleGridMerged(payload: { target_id: number; merged_persons: number }) {

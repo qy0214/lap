@@ -275,6 +275,7 @@ pub fn write_evaluation_set(
                 embedding: face.embedding.clone(),
                 quality: face.quality,
                 confidence: face.confidence,
+                taken_date: 0,
             }
         })
         .collect();

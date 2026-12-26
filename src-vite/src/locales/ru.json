@@ -869,6 +869,7 @@
       "grid_exit_select": "Выйти из выбора",
       "grid_add_selection": "Добавить к выбору",
       "merge_target_search": "Поиск человека…",
+      "scenario_gap": "Интервал снимков",
       "cluster_confirmed": "Проверено",
       "view_sphere": "Сферический вид",
       "view_grid": "Сетка",

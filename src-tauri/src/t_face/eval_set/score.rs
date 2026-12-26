@@ -92,7 +92,7 @@ pub fn run(options: &ScoreOptions) -> Result<Value, String> {
     if eval_faces.is_empty() {
         return Err("no reviewed faces to score".to_string());
     }
-    let metrics = evaluate_embedding_dataset(&eval_faces, options.threshold)?;
+    let metrics = evaluate_embedding_dataset(&eval_faces, options.threshold, None)?;
 
     // The intervention block comes from interventions.json, never recomputed
     // here: the口径 lives in one place only.
@@ -154,6 +154,7 @@ mod tests {
                 embedding: vec![base.0, base.1],
                 quality: 0.8,
                 confidence: 0.9,
+                taken_date: 0,
             });
         }
         let dataset = dir.join("dataset.bin");

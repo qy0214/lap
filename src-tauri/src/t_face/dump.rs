@@ -35,6 +35,9 @@ const MAGIC: &[u8; 8] = b"LAPEMBD1";
 /// Version 2 adds a second label axis (identity groups) next to the shoot
 /// groups. Version 1 datasets stay readable: they simply have no identities.
 const MAGIC_V2: &[u8; 8] = b"LAPEMBD2";
+/// Version 3 adds the capture timestamp per face (EXIF DateTimeOriginal, 0
+/// when missing) so the temporal-neighbourhood prior can be evaluated offline.
+const MAGIC_V3: &[u8; 8] = b"LAPEMBD3";
 
 #[derive(Debug, Clone)]
 pub struct DumpOptions {
@@ -77,6 +80,8 @@ pub struct DumpFace {
     pub embedding: Vec<f32>,
     pub quality: f32,
     pub confidence: f32,
+    /// Capture time (EXIF DateTimeOriginal, epoch seconds; 0 = unknown).
+    pub taken_date: i64,
 }
 
 fn is_image(path: &Path) -> bool {
@@ -88,6 +93,33 @@ fn is_image(path: &Path) -> bool {
             .as_str(),
         "jpg" | "jpeg" | "png" | "webp" | "bmp" | "jfif"
     )
+}
+
+/// Capture time from the EXIF DateTimeOriginal tag, in epoch seconds.
+/// 0 when the file has no usable tag — the temporal prior treats 0 as
+/// "unknown" and stays neutral, so a missing timestamp never fabricates
+/// an edge.
+fn read_taken_epoch(path: &Path) -> i64 {
+    let Ok(file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file))
+    else {
+        return 0;
+    };
+    let Some(field) = exif.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY) else {
+        return 0;
+    };
+    let exif::Value::Ascii(raw) = &field.value else {
+        return 0;
+    };
+    let Some(bytes) = raw.first() else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(bytes);
+    chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y:%m:%d %H:%M:%S")
+        .map(|dt| dt.and_utc().timestamp())
+        .unwrap_or(0)
 }
 
 /// One image planned for extraction, with both label axes.
@@ -348,14 +380,14 @@ fn load_engine(
 }
 
 /// Write the binary dataset: magic, count, dim, embeddings, groups,
-/// identities, file ids, quality and detection confidence.
+/// identities, file ids, quality, detection confidence and capture times.
 pub(crate) fn write_dataset(out: &Path, faces: &[DumpFace]) -> Result<(), String> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
     }
     let file = std::fs::File::create(out).map_err(|e| format!("create output: {e}"))?;
     let mut writer = std::io::BufWriter::new(file);
-    writer.write_all(MAGIC_V2).map_err(|e| format!("write magic: {e}"))?;
+    writer.write_all(MAGIC_V3).map_err(|e| format!("write magic: {e}"))?;
     let count =
         u32::try_from(faces.len()).map_err(|_| "too many faces for the dataset format".to_string())?;
     let dim = faces.first().map_or(0usize, |f| f.embedding.len());
@@ -394,6 +426,10 @@ pub(crate) fn write_dataset(out: &Path, faces: &[DumpFace]) -> Result<(), String
     writer
         .write_all(bytemuck_cast(&confidence))
         .map_err(|e| format!("write confidence: {e}"))?;
+    let taken_dates: Vec<i64> = faces.iter().map(|f| f.taken_date).collect();
+    writer
+        .write_all(bytemuck_cast(&taken_dates))
+        .map_err(|e| format!("write taken dates: {e}"))?;
     writer.flush().map_err(|e| format!("flush: {e}"))?;
     Ok(())
 }
@@ -475,6 +511,7 @@ pub fn run(options: &DumpOptions) -> Result<serde_json::Value, String> {
                                     embedding: face.embedding.clone(),
                                     quality: face.quality,
                                     confidence: face.bbox.confidence,
+                                    taken_date: read_taken_epoch(&path),
                                 });
                             }
                         }
@@ -659,6 +696,10 @@ pub struct Dataset {
     pub file_ids: Vec<u32>,
     pub quality: Vec<f32>,
     pub confidence: Vec<f32>,
+    /// Capture times (epoch seconds, 0 = unknown). Zeros for v1/v2 datasets.
+    /// Read by the offline A/B harness; not used by the production pipeline.
+    #[allow(dead_code)]
+    pub taken_dates: Vec<i64>,
 }
 
 fn read_f32s(bytes: &[u8], offset: usize, count: usize) -> Vec<f32> {
@@ -678,6 +719,24 @@ fn read_u32s(bytes: &[u8], offset: usize, count: usize) -> Vec<u32> {
         .map(|chunk| u32::from_le_bytes(*chunk))
         .collect()
 }
+fn read_i64s(bytes: &[u8], offset: usize, count: usize) -> Vec<i64> {
+    (0..count)
+        .map(|index| {
+            let at = offset + index * 8;
+            i64::from_le_bytes([
+                bytes[at],
+                bytes[at + 1],
+                bytes[at + 2],
+                bytes[at + 3],
+                bytes[at + 4],
+                bytes[at + 5],
+                bytes[at + 6],
+                bytes[at + 7],
+            ])
+        })
+        .collect()
+}
+
 
 /// Read a dataset written by `lap face-dump`.
 pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
@@ -687,7 +746,12 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     }
     // Version 1 stored the shoot groups only; version 2 adds the identity
     // axis. Both are readable so datasets built by an older build stay usable.
-    let version = if &bytes[0..8] == MAGIC_V2 {
+    // Version 1 stored the shoot groups only; version 2 adds the identity
+    // axis; version 3 adds capture timestamps. Older datasets stay readable:
+    // they simply have no timestamps, so the temporal prior stays inert.
+    let version = if &bytes[0..8] == MAGIC_V3 {
+        3
+    } else if &bytes[0..8] == MAGIC_V2 {
         2
     } else if &bytes[0..8] == MAGIC {
         1
@@ -696,7 +760,7 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     };
     let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     let dim = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-    let label_blocks = if version == 2 { 5 } else { 4 };
+    let label_blocks = if version == 1 { 4 } else { 5 };
     // Checked arithmetic: a corrupt header must not overflow into a panic.
     let vectors = count
         .checked_mul(dim)
@@ -712,6 +776,13 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
                 .ok_or_else(|| "dataset dimensions overflow the addressable size".to_string())?,
         )
         .and_then(|value| value.checked_add(label_bytes))
+        .and_then(|value| {
+            if version >= 3 {
+                value.checked_add(count.saturating_mul(8))
+            } else {
+                Some(value)
+            }
+        })
         .ok_or_else(|| "dataset size overflows".to_string())?;
     if bytes.len() < expected {
         return Err(format!(
@@ -724,7 +795,7 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     offset += vectors * 4;
     let groups = read_u32s(&bytes, offset, count);
     offset += count * 4;
-    let identities = if version == 2 {
+    let identities = if version >= 2 {
         let identities = read_u32s(&bytes, offset, count);
         offset += count * 4;
         identities
@@ -736,6 +807,12 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
     let quality = read_f32s(&bytes, offset, count);
     offset += count * 4;
     let confidence = read_f32s(&bytes, offset, count);
+    offset += count * 4;
+    let taken_dates = if version >= 3 {
+        read_i64s(&bytes, offset, count)
+    } else {
+        vec![0i64; count]
+    };
     Ok(Dataset {
         count,
         dim,
@@ -745,6 +822,7 @@ pub fn read_dataset(path: &Path) -> Result<Dataset, String> {
         file_ids,
         quality,
         confidence,
+        taken_dates,
     })
 }
 
@@ -767,6 +845,7 @@ mod tests {
                 embedding: vec![0.5, -0.25],
                 quality: 0.9,
                 confidence: 0.8,
+                taken_date: 1_700_000_000,
             },
             DumpFace {
                 group: 1,
@@ -775,6 +854,7 @@ mod tests {
                 embedding: vec![1.0, 2.0],
                 quality: 0.4,
                 confidence: 0.7,
+                taken_date: 0,
             },
         ];
         write_dataset(&path, &faces).expect("write dataset");
@@ -787,6 +867,7 @@ mod tests {
         assert_eq!(dataset.file_ids, vec![7, 9]);
         assert_eq!(dataset.quality, vec![0.9, 0.4]);
         assert_eq!(dataset.confidence, vec![0.8, 0.7]);
+        assert_eq!(dataset.taken_dates, vec![1_700_000_000, 0]);
         let _ = std::fs::remove_file(&path);
     }
 

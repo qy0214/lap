@@ -17,6 +17,9 @@ pub struct ScenarioCluster {
     pub end_ts: i64,
     pub photo_count: usize,
     pub cover_file_id: i64,
+    /// The real folder path of the scenario's rows, so the UI can open the
+    /// folder view scoped to the scenario's time range.
+    pub folder_path: String,
     pub folder_key: String,
 }
 
@@ -99,6 +102,7 @@ pub fn collect_scenarios(conn: &Connection, gap_secs: i64) -> Result<Vec<Scenari
                 end_ts: taken_date,
                 photo_count: 1,
                 cover_file_id: file_id,
+                folder_path: folder_path.clone(),
                 folder_key,
             });
         }

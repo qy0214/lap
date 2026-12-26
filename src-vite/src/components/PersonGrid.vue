@@ -53,6 +53,19 @@
       >
         {{ viewMode === 'sphere' ? $t('menu.person.view_grid') : $t('menu.person.view_sphere') }}
       </button>
+      <select
+        v-if="scenarioMode"
+        data-testid="scenario-gap"
+        class="select select-xs mr-1"
+        :title="$t('menu.person.scenario_gap')"
+        v-model.number="scenarioGapSecs"
+        @change="reloadScenarios()"
+      >
+        <option :value="15 * 60">15 min</option>
+        <option :value="30 * 60">30 min</option>
+        <option :value="60 * 60">1 h</option>
+        <option :value="3 * 60 * 60">3 h</option>
+      </select>
       <button
         data-testid="scenario-toggle"
         type="button"
@@ -268,13 +281,19 @@ const viewMode = ref<'grid' | 'sphere'>('grid');
 const scenarioMode = ref(false);
 const scenarioClusters = ref<any[]>([]);
 const scenarioLoading = ref(false);
+// Photos taken within this window of each other belong to one scenario.
+const scenarioGapSecs = ref(30 * 60);
 
 async function toggleScenarios() {
   scenarioMode.value = !scenarioMode.value;
   if (!scenarioMode.value) return;
+  await reloadScenarios();
+}
+
+async function reloadScenarios() {
   scenarioLoading.value = true;
   try {
-    scenarioClusters.value = await getScenarioClusters();
+    scenarioClusters.value = await getScenarioClusters(scenarioGapSecs.value);
   } finally {
     scenarioLoading.value = false;
   }

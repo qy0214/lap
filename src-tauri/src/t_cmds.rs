@@ -6774,7 +6774,7 @@ pub fn evaluate_face_dataset(
             truth,
         })
         .collect();
-    crate::t_cluster::evaluate_embedding_dataset(&faces, threshold)
+    crate::t_cluster::evaluate_embedding_dataset(&faces, threshold, None)
         .map_err(|e| format!("Clustering evaluation failed: {e}"))
 }
 

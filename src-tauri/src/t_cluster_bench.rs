@@ -298,6 +298,7 @@ mod tests {
                 embedding,
                 quality: 0.8,
                 confidence: 0.9,
+                taken_date: 0,
             });
         }
         write_dataset(path, &rows).expect("write dataset");
