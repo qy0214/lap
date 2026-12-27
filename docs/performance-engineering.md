@@ -24,6 +24,7 @@
 | `LAP_FACE_GPU` | Windows 上启用 | `0`/`false` 禁用 GPU 路径 |
 | `LAP_FACE_GPU_DEVICE` | 自动 | 固定 GPU 设备 id |
 | `LAP_FACE_GPU_WORKERS` | `2` | GPU 模式并发会话数（1..=8） |
+| `LAP_FACE_EMBED_BATCH` | 启用 | `0` 关闭 TTA 视图批量推理（每脸一次 (N,3,112,112) 调用；模型无动态 batch 轴时自动回落逐张） |
 | `LAP_AI_THREADS` | `cores/4` | 后台 CLIP 嵌入线程数（1..=32） |
 | `LAP_BENCH_MODELS` | unset | `lap bench` 的模型目录（`--models` 未给时） |
 

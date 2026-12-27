@@ -426,3 +426,11 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **D7 fork 标识**：README 顶部加 fork 声明 + 权重不随包说明。
 - 打包体积变化：`resources/models` 181M → 149M（只剩上游 CLIP 三件）。
 - **设置页模型包说明（同日追加，用户要求）**：设置 → 人脸识别新增「人脸识别模型包」区块——标准档（buffalo_s，与上游 Lap 自带模型逐字节相同）/ 高精度档（buffalo_l，可选下载）各自展示模型构成、体积、官方公开学术基准（insightface model zoo：LFW / CFP-FP / AgeDB-30 / IJB-C TAR@FAR=1e-4；相对标准档 +0.13 / +1.33 / +1.65 / +2.23 个百分点）与速度取舍；明示数字是公开基准而非本地图库实测、不构成按库准确率承诺。安装按钮走许可确认框 + `face_model_pack_install`（进度事件实时显示）。设置内安装与 Person.vue 索引前导引共用同一后端。
+
+### 9.13 情景聚类重构与 v0.0.11 热修链（2026-12-26/27，提交 7d393c42..85a62bdd）
+
+- **情景聚类完全替换**（用户纠偏：不是时间分段，是内容驱动）：迁移 41（scenes 表 + afiles.scene_id，幂等分支——初版索引先于列建导致新装库崩溃，hotfix 2 修复建序）；t_scenario 重写为 CLIP 512-d kNN + Chinese Whispers + 零样本命名（66 类摄影题材标签，参照 elitebabes tags 类型扩充，拒绝硬红线词表入源码）；粘性 reviewed/name_source；ScenarioGrid 封面网格 + 右键重建/重命名/确认；19 locale。
+- **场景点入修复**（hotfix 3）：`handleOpenScenarioFromGrid` 未把 personBrowseLevel 切到 photos，场景网格持续覆盖照片层——补层级切换 + 组件回归测试。
+- **TTA 批量推理**（hotfix 4）：每脸 2–3 次嵌入 Run 合并为一次 (N,3,112,112) 批量调用；模型无动态 batch 轴时每 worker 探测一次自动回落；`LAP_FACE_EMBED_BATCH=0` 关闭；输入等价性单测覆盖。动机：高精度档（det_10g + R50）独显实测个位数张/秒——DirectML/CUDA 每次调用的固定上传/同步开销对单 112×112 输入远超 R50 计算量。
+- **发布**：v0.0.11 同 tag 热修 ×4（资产 --clobber + latest.json 重签回验一致）；Release 页与 README 主页均按用户要求精简（README 迭代表 11 行 → 6 行阶段分组）。
+- **门禁**：Rust 串行 644/0（+2 新单测）、clippy 0、前端 94 组件 + 573 node + build + typecheck 全绿。已知遗留：并行测试下 DB_MIGRATION_IN_PROGRESS 全局闸门造成 ~21 个跨测试干扰失败（HEAD 基线即存在，非本次引入，串行全绿）。
