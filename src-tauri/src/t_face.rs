@@ -11,7 +11,7 @@ use ort::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
@@ -487,20 +487,21 @@ pub(crate) fn refine_decision(
     if !original_larger {
         return None;
     }
-    // Scale the re-decode target with the actual face size instead of one
-    // fixed value so a very distant face gets enough pixels while ordinary
-    // photos keep the fast lower bound.
+    // The refine pass no longer re-detects — it re-embeds the known faces, so
+    // the decode target only needs enough pixels for the smallest face to
+    // reach ~160px (ArcFace works from a 112px template; 160 leaves margin
+    // for landmark quantization at the thumbnail resolution).
     let min_face_side = faces
         .iter()
         .map(|face| face.bbox.width.min(face.bbox.height))
         .fold(f32::MAX, f32::min);
-    let scale = (128.0 / min_face_side.max(1.0)).clamp(1.0, 4.0);
+    let scale = (160.0 / min_face_side.max(1.0)).clamp(1.0, 4.0);
     let adaptive_target = ((((processed.0.min(processed.1) as f32) * scale)
         .ceil() as u32)
-        .clamp(t_common::HIGH_RES_FACE_TARGET, t_common::HIGH_RES_FACE_TARGET_MAX)
-        // Detector stride alignment.
+        .clamp(512, t_common::HIGH_RES_FACE_TARGET_MAX)
+        // Detector stride alignment (kept: downstream code assumes it).
         / 32 * 32)
-        .max(t_common::HIGH_RES_FACE_TARGET);
+        .max(512);
     Some((path.to_string(), adaptive_target))
 }
 
@@ -844,11 +845,17 @@ fn cached_decision_state(
 /// runtime fallback: an OOM or driver error must not poison an entire run).
 static GPU_RUNTIME_FAILED: AtomicBool = AtomicBool::new(false);
 
+/// How many workers dropped to CPU at runtime this process. Surfaced in the
+/// periodic progress log so a mid-run speed collapse ("fast, then single
+/// digits") can be attributed from the log alone.
+static GPU_RUNTIME_DEMOTIONS: AtomicU64 = AtomicU64::new(0);
+
 fn gpu_runtime_failed() -> bool {
     GPU_RUNTIME_FAILED.load(Ordering::Relaxed)
 }
 
 fn note_gpu_runtime_failure(reason: &str, failed: crate::t_ep::EpKind) {
+    GPU_RUNTIME_DEMOTIONS.fetch_add(1, Ordering::Relaxed);
     if !GPU_RUNTIME_FAILED.swap(true, Ordering::Relaxed) {
         crate::t_log::warn(
             "face-index",
@@ -1827,25 +1834,11 @@ impl FaceEngine {
         img: &DynamicImage,
         bbox: &FaceBox,
     ) -> Result<Vec<f32>, String> {
-        // Align with the 5 detected keypoints (ArcFace template). Falls back to
-        // the padded box crop when the detector produced no usable landmarks.
-        let rgb_face = match if legacy_alignment_disabled() {
-            None
-        } else {
-            align_face_to_template(img, bbox)
-        } {
-            Some(aligned) => aligned,
-            None => box_crop_face(img, bbox),
-        };
-
         // The zoom decision only needs the bbox, so it is made before any
         // inference and every view rides in one batch. The mirror is folded
         // into the input build (flip flag), exactly like the old per-pass
         // writes.
-        let mut views = vec![(rgb_face.clone(), false), (rgb_face.clone(), true)];
-        if is_small_or_yawed_face(bbox) {
-            views.push((rescale_crop_centered(&rgb_face, 1.15), false));
-        }
+        let views = Self::build_face_views(img, bbox);
         // The old code tolerated a failed zoomed pass (it simply kept two
         // views); keep that leniency by retrying without the zoom view before
         // failing the whole face.
@@ -1857,26 +1850,53 @@ impl FaceEngine {
             }
             Err(e) => return Err(e),
         };
+        Ok(Self::average_view_embeddings(&view_embeddings))
+    }
 
-        let original = view_embeddings[0].clone();
-        let flipped = view_embeddings[1].clone();
-        if original.len() != flipped.len() {
-            return Ok(original);
+    /// Aligned crop + TTA views for one face: original + mirrored, plus an
+    /// adaptive zoomed view for small/yawed faces. Shared by the single-face
+    /// path and the image-level batched path below.
+    fn build_face_views(img: &DynamicImage, bbox: &FaceBox) -> Vec<(image::RgbImage, bool)> {
+        // Align with the 5 detected keypoints (ArcFace template). Falls back to
+        // the padded box crop when the detector produced no usable landmarks.
+        let rgb_face = match if legacy_alignment_disabled() {
+            None
+        } else {
+            align_face_to_template(img, bbox)
+        } {
+            Some(aligned) => aligned,
+            None => box_crop_face(img, bbox),
+        };
+        let mut views = vec![(rgb_face.clone(), false), (rgb_face.clone(), true)];
+        if is_small_or_yawed_face(bbox) {
+            views.push((rescale_crop_centered(&rgb_face, 1.15), false));
         }
-        let mut averaged_views = vec![original.clone(), flipped];
-        for extra in view_embeddings.iter().skip(2) {
-            if extra.len() == original.len() {
-                averaged_views.push(extra.clone());
+        views
+    }
+
+    /// Average TTA view embeddings and re-normalize. Rows whose width does not
+    /// match the first row are dropped (never happens with a healthy model);
+    /// a degenerate average falls back to the first view.
+    fn average_view_embeddings(view_embeddings: &[Vec<f32>]) -> Vec<f32> {
+        let Some(first) = view_embeddings.first() else {
+            return Vec::new();
+        };
+        let mut views = vec![first.clone()];
+        for extra in view_embeddings.iter().skip(1) {
+            if extra.len() == first.len() {
+                views.push(extra.clone());
             }
         }
-        let averaged: Vec<f32> = (0..original.len())
-            .map(|i| averaged_views.iter().map(|view| view[i]).sum::<f32>() / averaged_views.len() as f32)
+        let averaged: Vec<f32> = (0..first.len())
+            .map(|i| {
+                views.iter().map(|view| view[i]).sum::<f32>() / views.len() as f32
+            })
             .collect();
         let norm: f32 = averaged.iter().map(|x| x * x).sum::<f32>().sqrt();
         if !norm.is_finite() || norm <= f32::EPSILON {
-            return Ok(original);
+            return first.clone();
         }
-        Ok(averaged.iter().map(|x| x / norm).collect())
+        averaged.iter().map(|x| x / norm).collect()
     }
 
     /// Compute cosine similarity between two embeddings
@@ -1899,16 +1919,51 @@ impl FaceEngine {
         self.process_dynamic_image(&img)
     }
 
-    /// Process an original file decoded at a higher resolution target. Used to
-    /// recompute embeddings for small faces found in a 512px thumbnail, where
-    /// upscaling the crop to 112x112 would otherwise erase identity detail.
-    pub fn process_image_with_target(
+    /// Re-embed known faces from a higher-resolution decode of the original —
+    /// without a second detection pass.
+    ///
+    /// The stage-1 pass over the thumbnail already produced bboxes and
+    /// landmarks; the old refine re-ran the detector on a 1280-2048px decode,
+    /// which cost 9-16x the detection time of the thumbnail pass and was the
+    /// dominant term whenever a directory of people photos triggered refine on
+    /// every image. Mapping the known geometry into the decode's coordinates
+    /// and re-aligning/re-embedding keeps the quality win at a fraction of the
+    /// cost: only the decode and the embedding remain.
+    ///
+    /// `scale_x`/`scale_y` map processed-image pixels into `decoded` pixels.
+    /// Face boxes stay in processed-image coordinates (what the database
+    /// stores); only embeddings and quality are updated in place.
+    pub(crate) fn refine_small_face_embeddings(
         &mut self,
-        image_path: &str,
-        target: u32,
-    ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
-        let img = load_for_face_analysis_with_target(image_path, target)?;
-        self.process_dynamic_image(&img)
+        decoded: &DynamicImage,
+        scale_x: f32,
+        scale_y: f32,
+        faces: &mut [FaceData],
+    ) {
+        for face in faces.iter_mut() {
+            if face.bbox.width.min(face.bbox.height) >= t_common::REFINE_FACE_MIN_SIDE {
+                continue;
+            }
+            let mut scaled = face.bbox.clone();
+            scaled.x *= scale_x;
+            scaled.y *= scale_y;
+            scaled.width *= scale_x;
+            scaled.height *= scale_y;
+            scaled.landmarks = face.bbox.landmarks.as_ref().map(|points| {
+                points
+                    .iter()
+                    .map(|(x, y)| (x * scale_x, y * scale_y))
+                    .collect()
+            });
+            if let Ok(embedding) = self.get_face_embedding(decoded, &scaled) {
+                face.embedding = embedding;
+                let min_side = scaled.width.min(scaled.height).max(0.0);
+                let size_factor = (min_side / 112.0).clamp(0.05, 1.0);
+                face.quality = face
+                    .quality
+                    .max(size_factor * face.quality.clamp(0.05, 1.0));
+            }
+        }
     }
 
     pub fn process_image_from_bytes(
@@ -1955,34 +2010,25 @@ impl FaceEngine {
         }
 
         let mut results = Vec::new();
+        // First pass over the detected faces: filters, quality, and view crops
+        // (no inference yet). Then every view of every face rides in ONE
+        // batched forward pass — per-call CUDA/DirectML sync overhead used to
+        // make throughput inversely proportional to faces per image (a group
+        // shot paid the call overhead once per face).
+        let mut kept: Vec<(FaceBox, f32, usize, usize)> = Vec::new();
+        let mut all_views: Vec<(image::RgbImage, bool)> = Vec::new();
+        let mut blur_total_ns: u64 = 0;
         for face in faces {
             // Filter 1: Skip low confidence faces
             if face.confidence < t_common::MIN_CONFIDENCE {
                 continue;
             }
 
-            // Filter 2: Skip very small faces (likely background people)
-            // let face_area = face.width * face.height;
-            // let img_width = img.width() as f32;
-            // let img_height = img.height() as f32;
-            // let img_area = img_width * img_height;
-            // if face_area / img_area < t_common::MIN_FACE_RATIO {
-            //     continue;
-            // }
-
-            // Filter 3: Skip faces smaller than minimum pixel size
-            // if face.width < t_common::MIN_FACE_SIZE || face.height < t_common::MIN_FACE_SIZE {
-            //     continue;
-            // }
-
             // Filter 4: Skip blurry faces
             let blur_start = Instant::now();
             let blur_score = self.calculate_blur_score(img, &face);
-            let blur_ns = t_utils::nanos_u64(blur_start.elapsed().as_nanos());
+            blur_total_ns += t_utils::nanos_u64(blur_start.elapsed().as_nanos());
             if blur_score < t_common::MIN_BLUR_SCORE {
-                if let Some(timings) = timings.as_deref_mut() {
-                    timings.embed_ns += blur_ns;
-                }
                 continue;
             }
 
@@ -1994,16 +2040,46 @@ impl FaceEngine {
             let sharpness_factor = (blur_score / 1000.0).clamp(0.1, 1.0);
             let quality = (size_factor * confidence_factor * sharpness_factor).clamp(0.0, 1.0);
 
-            // Get embedding for quality face
-            let embed_start = Instant::now();
-            let embedding = self.get_face_embedding(img, &face)?;
-            let embed_ns = t_utils::nanos_u64(embed_start.elapsed().as_nanos()) + blur_ns;
-            if let Some(timings) = timings.as_deref_mut() {
-                timings.embed_ns += embed_ns;
+            let row_start = all_views.len();
+            all_views.extend(Self::build_face_views(img, &face));
+            kept.push((face, quality, row_start, all_views.len() - row_start));
+        }
+        if let Some(timings) = timings.as_deref_mut() {
+            timings.embed_ns += blur_total_ns;
+        }
+        if kept.is_empty() {
+            return Ok((results, (img.width(), img.height())));
+        }
+
+        // One batched pass. On models without a dynamic batch axis
+        // `embed_views` falls back to per-row runs, which is the old
+        // per-face behaviour; a hard failure falls back to the single-face
+        // path so behaviour never regresses below the previous code.
+        let embed_start = Instant::now();
+        let embed_result = self.embed_views(&all_views);
+        let embed_ns = t_utils::nanos_u64(embed_start.elapsed().as_nanos());
+        if let Some(timings) = timings {
+            timings.embed_ns += embed_ns;
+        }
+        let view_embeddings = match embed_result {
+            Ok(rows) => rows,
+            Err(_) => {
+                for (bbox, quality, _, _) in kept {
+                    let embedding = self.get_face_embedding(img, &bbox)?;
+                    results.push(FaceData {
+                        bbox,
+                        embedding,
+                        quality,
+                    });
+                }
+                return Ok((results, (img.width(), img.height())));
             }
+        };
+        for (bbox, quality, row_start, row_count) in kept {
+            let rows = &view_embeddings[row_start..row_start + row_count];
             results.push(FaceData {
-                bbox: face,
-                embedding,
+                bbox,
+                embedding: Self::average_view_embeddings(rows),
                 quality,
             });
         }
@@ -2548,11 +2624,16 @@ pub fn run_face_indexing(
         let (result_tx, result_rx) = mpsc::channel::<FaceTaskOutcome>();
 
         let mut workers = Vec::with_capacity(worker_count);
+        // Refined-image counter, surfaced by the periodic progress log: a
+        // speed collapse almost always coincides with the refine-trigger rate
+        // changing (directory content), so the log should say so.
+        let run_refined = Arc::new(AtomicU64::new(0));
         for _ in 0..worker_count {
             let queue = Arc::clone(&queue);
             let result_tx = result_tx.clone();
             let worker_model_dir = model_dir.clone();
             let worker_cancel = cancel_token.clone();
+            let worker_refined = Arc::clone(&run_refined);
             workers.push(std::thread::spawn(move || {
                 // Keep the UI responsive on huge libraries: inference threads run
                 // below normal priority so rendering and IPC win the CPU.
@@ -2641,6 +2722,17 @@ pub fn run_face_indexing(
                         }))
                     };
                     let mut process_result = process_once(&mut engine);
+                    // A single failed GPU inference used to demote the whole
+                    // worker (and via the persisted decision, future runs) to
+                    // CPU — one transient OOM under VRAM pressure turned into
+                    // "fast for a while, then single digits for the rest of the
+                    // run". Retry the image on the GPU once; only a second
+                    // consecutive failure demotes.
+                    if worker_ep != EpKind::Cpu
+                        && matches!(&process_result, Ok(Err(_)))
+                    {
+                        process_result = process_once(&mut engine);
+                    }
                     // A GPU inference error (OOM, driver reset) must not fail
                     // image after image: retry this one on CPU and stick to it.
                     if worker_ep != EpKind::Cpu
@@ -2681,12 +2773,14 @@ pub fn run_face_indexing(
                         }
                     };
                     // Small faces in a 512px thumbnail are upscaled to 112x112 and
-                    // lose identity detail. Re-decode the original at a higher
-                    // target only for those images; large-face photos keep the
-                    // fast thumbnail path. The decision (and the face-scaled
-                    // decode target) lives in `refine_decision`, shared with
-                    // the bench so `--refine` reproduces production work.
-                    if let Ok((faces, (proc_w, proc_h))) = &result
+                    // lose identity detail. Re-embed them from a scaled decode of
+                    // the original — geometry comes from the thumbnail pass, so
+                    // no second detection runs here (the old full re-detect at
+                    // 1280-2048px dominated the per-image cost on people
+                    // photos). The decision (and the face-scaled decode target)
+                    // lives in `refine_decision`, shared with the bench so
+                    // `--refine` reproduces production work.
+                    if let Ok((faces, (proc_w, proc_h))) = &mut result
                         && let Some((refine_path, refine_target)) = refine_decision(
                             task.original_path.as_deref(),
                             task.original_width,
@@ -2694,13 +2788,15 @@ pub fn run_face_indexing(
                             (*proc_w, *proc_h),
                             faces,
                         )
-                        && let Ok(refined) = engine.process_image_with_target(
-                            &refine_path,
-                            refine_target,
-                        )
-                        && !refined.0.is_empty()
+                        && let Ok(decoded) =
+                            load_for_face_analysis_with_target(&refine_path, refine_target)
+                        && *proc_w > 0
+                        && *proc_h > 0
                     {
-                        result = Ok(refined);
+                        let scale_x = decoded.width() as f32 / *proc_w as f32;
+                        let scale_y = decoded.height() as f32 / *proc_h as f32;
+                        engine.refine_small_face_embeddings(&decoded, scale_x, scale_y, faces);
+                        worker_refined.fetch_add(1, Ordering::Relaxed);
                     }
                     let done = FaceTaskOutcome::Done {
                         file_id: task.file_id,
@@ -2904,6 +3000,9 @@ pub fn run_face_indexing(
         let index_started = Instant::now();
         let mut last_emit_at = Instant::now();
         let mut last_emit_current = processed_count;
+        let mut last_diag_log = Instant::now();
+        let mut diag_refined_base = 0u64;
+        let mut diag_current_base = processed_count;
         let mut library_switched = false;
         while let Ok(outcome) = result_rx.recv() {
             if !library_switched
@@ -3024,6 +3123,35 @@ pub fn run_face_indexing(
                                 "processed_per_sec": (per_sec * 10.0).round() / 10.0
                             }),
                         );
+
+                        // Diagnostic log every 30s: windowed rate plus the two
+                        // signals that explain a mid-run speed collapse (a
+                        // rising refine-trigger rate, GPU workers demoting to
+                        // CPU). Numbers are windowed, not cumulative, so a
+                        // change is visible immediately.
+                        if last_diag_log.elapsed() >= std::time::Duration::from_secs(30) {
+                            let window_secs = last_diag_log.elapsed().as_secs_f64();
+                            let refined_now = run_refined.load(Ordering::Relaxed);
+                            let window_current = current.saturating_sub(diag_current_base);
+                            let window_refined = refined_now.saturating_sub(diag_refined_base);
+                            crate::t_log::info(
+                                "face-index",
+                                &format!(
+                                    "progress: {current}/{total_files}, {rate:.1}/s overall, {window_rate:.1}/s last {window_secs:.0}s, refined {window_refined} images in window ({refine_share:.0}%), gpu demotions {demotions}",
+                                    rate = (current.saturating_sub(processed_count)) as f64
+                                        / index_started.elapsed().as_secs_f64().max(0.001),
+                                    window_rate = window_current as f64 / window_secs.max(0.001),
+                                    window_refined = window_refined,
+                                    refine_share = window_refined as f64
+                                        / window_current.max(1) as f64
+                                        * 100.0,
+                                    demotions = GPU_RUNTIME_DEMOTIONS.load(Ordering::Relaxed),
+                                ),
+                            );
+                            last_diag_log = Instant::now();
+                            diag_refined_base = refined_now;
+                            diag_current_base = current;
+                        }
                     }
                 }
             }

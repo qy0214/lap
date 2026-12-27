@@ -169,13 +169,13 @@ pub const MIN_CLUSTER_QUALITY: f32 = 0.10; // Faces below this quality are kept 
 pub const MIN_FACE_PX: f32 = 12.0; // Hard minimum face box side (processed coords) to be eligible for clustering
 
 // Face crop refinement: when a detected face is small in the 512px thumbnail /
-// 640px detection pass, re-run detection on a higher-resolution decode so the
-// 112x112 ArcFace input has real detail instead of an upscaled blur.
-pub const HIGH_RES_FACE_TARGET: u32 = 1280;
+// 640px detection pass, re-embed it from a higher-resolution decode of the
+// original so the 112x112 ArcFace input has real detail instead of an
+// upscaled blur (no second detection pass — geometry comes from stage 1).
 /// Upper bound for the adaptive small-face re-decode target (stage 2:
 /// the target scales with the detected face size instead of one fixed
 /// value, so very distant faces get more pixels while ordinary photos
-/// keep the fast 1280 path).
+/// keep the fast path).
 pub const HIGH_RES_FACE_TARGET_MAX: u32 = 2048;
 /// Refinement trigger: faces narrower than this (processed-image pixels) pay
 /// for the stage-2 re-decode. The decode is a full-image pass (~300ms on

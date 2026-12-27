@@ -356,8 +356,8 @@ fn run_pool(
                 let mut timings = StageTimings::default();
                 let mut result = engine.process_bytes_timed(bytes, &mut timings);
                 // Mirror the production stage-2 refinement so --refine measures
-                // the same re-decode + re-detect + re-embed work.
-                if let Ok((faces, (proc_w, proc_h))) = &result
+                // the same re-decode + re-embed work (no second detection).
+                if let Ok((faces, (proc_w, proc_h))) = &mut result
                     && let Some((refine_path, refine_target)) = refine_decision(
                         task.original_path.as_deref(),
                         task.original_width,
@@ -365,13 +365,14 @@ fn run_pool(
                         (*proc_w, *proc_h),
                         faces,
                     )
-                    && let Ok(refined) = engine.process_image_with_target(
-                        &refine_path,
-                        refine_target,
-                    )
-                    && !refined.0.is_empty()
+                    && let Ok(decoded) =
+                        super::load_for_face_analysis_with_target(&refine_path, refine_target)
+                    && *proc_w > 0
+                    && *proc_h > 0
                 {
-                    result = Ok(refined);
+                    let scale_x = decoded.width() as f32 / *proc_w as f32;
+                    let scale_y = decoded.height() as f32 / *proc_h as f32;
+                    engine.refine_small_face_embeddings(&decoded, scale_x, scale_y, faces);
                 }
                 stage_decode.fetch_add(timings.decode_ns, Ordering::Relaxed);
                 stage_detect.fetch_add(timings.detect_ns, Ordering::Relaxed);
