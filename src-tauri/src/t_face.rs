@@ -220,6 +220,57 @@ fn rescale_crop_centered(rgb: &image::RgbImage, factor: f32) -> image::RgbImage 
     image::imageops::crop_imm(&resized, offset, offset, size, size).to_image()
 }
 
+/// Build one (3,112,112) embedding input plane from a face crop. The mirror
+/// is folded into the write pattern exactly as the original per-pixel path
+/// did, so batched and sequential runs see byte-identical inputs.
+fn build_embed_plane(rgb_face: &image::RgbImage, flip: bool) -> Array<f32, ndarray::Ix3> {
+    // Normalize: (pixel - 127.5) / 128.0
+    let mut array = Array::zeros((3, 112, 112));
+    let area = 112 * 112;
+    let (offset_g, offset_b, width) = (area, area * 2, 112usize);
+
+    if let Some(slice) = array.as_slice_mut() {
+        for (x, y, pixel) in rgb_face.enumerate_pixels() {
+            if x as usize >= width || y as usize >= 112 {
+                continue;
+            }
+            let r = (pixel[0] as f32 - 127.5) / 128.0;
+            let g = (pixel[1] as f32 - 127.5) / 128.0;
+            let b = (pixel[2] as f32 - 127.5) / 128.0;
+            let dst_x = if flip { width - 1 - x as usize } else { x as usize };
+            let idx = (y as usize) * width + dst_x;
+
+            slice[idx] = r;
+            slice[offset_g + idx] = g;
+            slice[offset_b + idx] = b;
+        }
+    } else {
+        for (fx, fy, pixel) in rgb_face.enumerate_pixels() {
+            if fx as usize >= 112 || fy as usize >= 112 {
+                continue;
+            }
+            let r = (pixel[0] as f32 - 127.5) / 128.0;
+            let g = (pixel[1] as f32 - 127.5) / 128.0;
+            let b = (pixel[2] as f32 - 127.5) / 128.0;
+            let dst_x = if flip { 111 - fx as usize } else { fx as usize };
+
+            array[[0, fy as usize, dst_x]] = r;
+            array[[1, fy as usize, dst_x]] = g;
+            array[[2, fy as usize, dst_x]] = b;
+        }
+    }
+    array
+}
+
+/// L2-normalize one raw embedding row.
+fn normalize_embedding(row: &[f32]) -> Result<Vec<f32>, String> {
+    let norm: f32 = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= f32::EPSILON {
+        return Err("Invalid face embedding norm".to_string());
+    }
+    Ok(row.iter().map(|x| x / norm).collect())
+}
+
 /// Adaptive multi-scale TTA trigger: only small or clearly yawed faces pay
 /// for the third forward pass.
 fn is_small_or_yawed_face(bbox: &FaceBox) -> bool {
@@ -1262,6 +1313,19 @@ fn probe_directml(model_dir: &std::path::Path, runs: usize, require_2x: bool) ->
 pub struct FaceEngine {
     detection_model: Option<Session>, // RetinaFace
     embedding_model: Option<Session>, // MobileFaceNet
+    /// Whether the embedding session accepted a batched (N,3,112,112) input.
+    /// InsightFace releases differ: some models carry a dynamic batch axis,
+    /// some pin it to 1. Probed on the first embedding and cached so a
+    /// rejected shape costs at most one failed Run per worker.
+    embed_batch: EmbedBatchSupport,
+}
+
+/// Result of the first attempt to run the embedding model with batch > 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmbedBatchSupport {
+    Unknown,
+    Yes,
+    No,
 }
 
 impl FaceEngine {
@@ -1269,6 +1333,7 @@ impl FaceEngine {
         Self {
             detection_model: None,
             embedding_model: None,
+            embed_batch: EmbedBatchSupport::Unknown,
         }
     }
 
@@ -1604,70 +1669,97 @@ impl FaceEngine {
         anchors
     }
 
-    /// Run ArcFace on a 112x112 crop, optionally mirroring it horizontally.
-    fn embed_aligned_face(
+    /// Embed a list of 112x112 crops in as few forward passes as possible.
+    ///
+    /// Each entry is `(crop, flip)`. TTA produces several crops per face and
+    /// every crop used to be its own session Run; on DirectML/CUDA each Run
+    /// pays a fixed sync/upload cost that dwarfs the R50 compute for a single
+    /// 112x112 row. One batched Run per face set removes that overhead.
+    /// Models that pin the batch axis to 1 fall back to sequential single-row
+    /// runs after the first rejection.
+    fn embed_views(
         &mut self,
-        rgb_face: &image::RgbImage,
-        flip: bool,
-    ) -> Result<Vec<f32>, String> {
-        // Normalize: (pixel - 127.5) / 128.0
-        let mut array = Array::zeros((1, 3, 112, 112));
+        views: &[(image::RgbImage, bool)],
+    ) -> Result<Vec<Vec<f32>>, String> {
+        if views.is_empty() {
+            return Ok(Vec::new());
+        }
 
-        if let Some(slice) = array.as_slice_mut() {
-            let area = 112 * 112;
-            let offset_g = area;
-            let offset_b = area * 2;
-            let width = 112;
-
-            for (x, y, pixel) in rgb_face.enumerate_pixels() {
-                if x as usize >= width || y as usize >= 112 {
-                    continue;
+        let batch_enabled = self.embed_batch != EmbedBatchSupport::No
+            && std::env::var("LAP_FACE_EMBED_BATCH").as_deref() != Ok("0");
+        if batch_enabled {
+            let rows: Vec<_> = views
+                .iter()
+                .map(|(view, flip)| build_embed_plane(view, *flip))
+                .collect();
+            let batch = ndarray::Array4::from_shape_vec(
+                (views.len(), 3, 112, 112),
+                rows.iter().flat_map(|p| p.iter().copied()).collect::<Vec<f32>>(),
+            )
+            .map_err(|e| format!("Embedding batch shape error: {e}"))?;
+            let input_value = Value::from_array(batch).map_err(|e| e.to_string())?;
+            let model = self
+                .embedding_model
+                .as_mut()
+                .ok_or_else(|| "Embedding model not loaded".to_string())?;
+            let run = model
+                .run(inputs!["input.1" => input_value])
+                .map_err(|e| format!("Embedding inference error: {e}"));
+            match run {
+                Ok(outputs) => {
+                    let (_, embedding_data) = outputs[0]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| format!("Failed to extract embedding: {e}"))?;
+                    let flat = embedding_data.to_vec();
+                    let dim = flat.len() / views.len();
+                    if dim == 0 || flat.len() % views.len() != 0 {
+                        return Err("Embedding output size does not match batch".to_string());
+                    }
+                    self.embed_batch = EmbedBatchSupport::Yes;
+                    let rows = flat
+                        .chunks_exact(dim)
+                        .map(normalize_embedding)
+                        .collect::<Result<Vec<_>, String>>()?;
+                    return Ok(rows);
                 }
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-                let dst_x = if flip { width - 1 - x as usize } else { x as usize };
-                let idx = (y as usize) * width + dst_x;
-
-                slice[idx] = r;
-                slice[offset_g + idx] = g;
-                slice[offset_b + idx] = b;
-            }
-        } else {
-            for (fx, fy, pixel) in rgb_face.enumerate_pixels() {
-                if fx as usize >= 112 || fy as usize >= 112 {
-                    continue;
+                Err(e) => {
+                    // A shape rejection means this model pins batch to 1:
+                    // remember it so later images skip straight to the
+                    // sequential path instead of paying the failed Run again.
+                    let shape_problem = ["shape", "dimen", "batch", "invalid rank", "got:"]
+                        .iter()
+                        .any(|needle| e.to_lowercase().contains(needle));
+                    if self.embed_batch == EmbedBatchSupport::Unknown && shape_problem {
+                        self.embed_batch = EmbedBatchSupport::No;
+                    } else if self.embed_batch == EmbedBatchSupport::Yes {
+                        return Err(e);
+                    }
+                    // Unknown + non-shape error (transient GPU hiccup): retry
+                    // sequentially this image and probe batching again later.
                 }
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-                let dst_x = if flip { 111 - fx as usize } else { fx as usize };
-
-                array[[0, 0, fy as usize, dst_x]] = r;
-                array[[0, 1, fy as usize, dst_x]] = g;
-                array[[0, 2, fy as usize, dst_x]] = b;
             }
         }
 
-        let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
-        let model = self
-            .embedding_model
-            .as_mut()
-            .ok_or_else(|| "Embedding model not loaded".to_string())?;
-        let outputs = model
-            .run(inputs!["input.1" => input_value])
-            .map_err(|e| format!("Embedding inference error: {e}"))?;
-
-        let (_, embedding_data) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract embedding: {e}"))?;
-
-        let emb_vec = embedding_data.to_vec();
-        let norm: f32 = emb_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if !norm.is_finite() || norm <= f32::EPSILON {
-            return Err("Invalid face embedding norm".to_string());
+        // Sequential path: one Run per view (previous behaviour).
+        let mut out = Vec::with_capacity(views.len());
+        for (view, flip) in views {
+            let plane = build_embed_plane(view, *flip);
+            let array = plane.into_shape_with_order((1, 3, 112, 112)).unwrap();
+            let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
+            let model = self
+                .embedding_model
+                .as_mut()
+                .ok_or_else(|| "Embedding model not loaded".to_string())?;
+            let outputs = model
+                .run(inputs!["input.1" => input_value])
+                .map_err(|e| format!("Embedding inference error: {e}"))?;
+            let (_, embedding_data) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| format!("Failed to extract embedding: {e}"))?;
+            let row = embedding_data.to_vec();
+            out.push(normalize_embedding(&row)?);
         }
-        Ok(emb_vec.iter().map(|x| x / norm).collect())
+        Ok(out)
     }
 
     /// Get face embedding implementation: aligned crop + horizontal-flip TTA,
@@ -1678,6 +1770,11 @@ impl FaceEngine {
     /// tiny 112x112 MobileFaceNet model. Small faces get one extra slightly
     /// zoomed pass so more detail survives the 112x112 template; normal faces
     /// keep the two-pass cost.
+    ///
+    /// All views run as ONE batched forward pass when the embedding model
+    /// accepts batch > 1: each session Run carries a fixed upload/sync cost
+    /// that dominates a single 112x112 row on DirectML/CUDA, so batching the
+    /// TTA views is the cheapest way to cut GPU round trips per face.
     fn get_face_embedding(
         &mut self,
         img: &DynamicImage,
@@ -1694,22 +1791,39 @@ impl FaceEngine {
             None => box_crop_face(img, bbox),
         };
 
-        let original = self.embed_aligned_face(&rgb_face, false)?;
-        let flipped = self.embed_aligned_face(&rgb_face, true)?;
+        // The zoom decision only needs the bbox, so it is made before any
+        // inference and every view rides in one batch. The mirror is folded
+        // into the input build (flip flag), exactly like the old per-pass
+        // writes.
+        let mut views = vec![(rgb_face.clone(), false), (rgb_face.clone(), true)];
+        if is_small_or_yawed_face(bbox) {
+            views.push((rescale_crop_centered(&rgb_face, 1.15), false));
+        }
+        // The old code tolerated a failed zoomed pass (it simply kept two
+        // views); keep that leniency by retrying without the zoom view before
+        // failing the whole face.
+        let view_embeddings = match self.embed_views(&views) {
+            Ok(embeddings) => embeddings,
+            Err(e) if views.len() > 2 => {
+                let _ = e;
+                self.embed_views(&views[..2])?
+            }
+            Err(e) => return Err(e),
+        };
+
+        let original = view_embeddings[0].clone();
+        let flipped = view_embeddings[1].clone();
         if original.len() != flipped.len() {
             return Ok(original);
         }
-        let mut views = vec![original.clone(), flipped];
-        if is_small_or_yawed_face(bbox) {
-            let zoomed = rescale_crop_centered(&rgb_face, 1.15);
-            if let Ok(extra) = self.embed_aligned_face(&zoomed, false) {
-                if extra.len() == original.len() {
-                    views.push(extra);
-                }
+        let mut averaged_views = vec![original.clone(), flipped];
+        for extra in view_embeddings.iter().skip(2) {
+            if extra.len() == original.len() {
+                averaged_views.push(extra.clone());
             }
         }
         let averaged: Vec<f32> = (0..original.len())
-            .map(|i| views.iter().map(|view| view[i]).sum::<f32>() / views.len() as f32)
+            .map(|i| averaged_views.iter().map(|view| view[i]).sum::<f32>() / averaged_views.len() as f32)
             .collect();
         let norm: f32 = averaged.iter().map(|x| x * x).sum::<f32>().sqrt();
         if !norm.is_finite() || norm <= f32::EPSILON {
@@ -3312,5 +3426,47 @@ mod gpu_selection_tests {
         assert_eq!(order[0], 2);
         assert_eq!(order[1], 1);
         assert!(!order.contains(&0), "software adapter must not be probed");
+    }
+}
+
+#[cfg(test)]
+mod embed_plane_tests {
+    use super::{build_embed_plane, normalize_embedding};
+
+    /// The batched input must be byte-identical to what the old per-pass
+    /// writer produced, or batched TTA would silently change every embedding.
+    #[test]
+    fn plane_matches_the_legacy_per_pixel_layout() {
+        let mut img = image::RgbImage::new(112, 112);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x % 251) as u8, (y % 249) as u8, ((x + y) % 253) as u8]);
+        }
+
+        let plane = build_embed_plane(&img, false);
+        for (x, y, pixel) in img.enumerate_pixels() {
+            let expected = (f32::from(pixel[0]) - 127.5) / 128.0;
+            assert!((plane[[0, y as usize, x as usize]] - expected).abs() < 1e-6);
+            let expected_g = (f32::from(pixel[1]) - 127.5) / 128.0;
+            assert!((plane[[1, y as usize, x as usize]] - expected_g).abs() < 1e-6);
+            let expected_b = (f32::from(pixel[2]) - 127.5) / 128.0;
+            assert!((plane[[2, y as usize, x as usize]] - expected_b).abs() < 1e-6);
+        }
+
+        let flipped = build_embed_plane(&img, true);
+        for (x, y, pixel) in img.enumerate_pixels() {
+            let dst = 111 - x as usize;
+            let expected = (f32::from(pixel[0]) - 127.5) / 128.0;
+            assert!((flipped[[0, y as usize, dst]] - expected).abs() < 1e-6);
+        }
+    }
+
+    /// Zero and non-finite rows are rejected; a real row comes back normalized.
+    #[test]
+    fn normalize_rejects_degenerate_rows() {
+        assert!(normalize_embedding(&[0.0; 4]).is_err());
+        assert!(normalize_embedding(&[f32::NAN; 4]).is_err());
+        let normalized = normalize_embedding(&[3.0, 4.0, 0.0, 0.0]).unwrap();
+        assert!((normalized[0] - 0.6).abs() < 1e-6);
+        assert!((normalized[1] - 0.8).abs() < 1e-6);
     }
 }
