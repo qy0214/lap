@@ -465,6 +465,45 @@ enum FaceImageSource {
     Path(String),
 }
 
+/// Decide whether a finished thumbnail pass needs the stage-2 refinement
+/// (re-decode the original at a face-scaled target, re-detect, re-embed).
+/// Shared by the production worker and the bench so `lap bench --refine`
+/// measures the same work production does. Returns `(path, decode_target)`.
+pub(crate) fn refine_decision(
+    original_path: Option<&str>,
+    original_width: i64,
+    original_height: i64,
+    processed: (u32, u32),
+    faces: &[FaceData],
+) -> Option<(String, u32)> {
+    let path = original_path?;
+    let has_small_face = faces
+        .iter()
+        .any(|face| face.bbox.width.min(face.bbox.height) < t_common::REFINE_FACE_MIN_SIDE);
+    if !has_small_face {
+        return None;
+    }
+    let original_larger = original_width.max(original_height) > i64::from(processed.0.max(processed.1)) + 64;
+    if !original_larger {
+        return None;
+    }
+    // Scale the re-decode target with the actual face size instead of one
+    // fixed value so a very distant face gets enough pixels while ordinary
+    // photos keep the fast lower bound.
+    let min_face_side = faces
+        .iter()
+        .map(|face| face.bbox.width.min(face.bbox.height))
+        .fold(f32::MAX, f32::min);
+    let scale = (128.0 / min_face_side.max(1.0)).clamp(1.0, 4.0);
+    let adaptive_target = ((((processed.0.min(processed.1) as f32) * scale)
+        .ceil() as u32)
+        .clamp(t_common::HIGH_RES_FACE_TARGET, t_common::HIGH_RES_FACE_TARGET_MAX)
+        // Detector stride alignment.
+        / 32 * 32)
+        .max(t_common::HIGH_RES_FACE_TARGET);
+    Some((path.to_string(), adaptive_target))
+}
+
 enum FaceTaskOutcome {
     /// A worker stopped prematurely (model load failure or panic). Remaining
     /// tasks stay unprocessed and are picked up by the next indexing run.
@@ -980,16 +1019,24 @@ fn probe_order(adapters: &[GpuAdapter], max_devices: i32) -> Vec<i32> {
         .collect()
 }
 
-/// Concurrent DirectML session count for GPU-mode indexing. Each session has
-/// its own D3D12 memory heap, so the default stays low enough for ~2GB cards;
-/// high-VRAM machines can raise it via LAP_FACE_GPU_WORKERS (1..=8).
-fn face_gpu_worker_count() -> usize {
+/// Concurrent DirectML/CUDA session count for GPU-mode indexing. Each session
+/// has its own memory heap, so the fast profile stays low enough for ~2GB
+/// cards. The accurate profile defaults higher: its bottleneck is the CPU
+/// stage-2 re-decode inside the worker loop, and more workers overlap those
+/// decodes across cores (measured on a 20-core machine: 2 workers 2.4 img/s,
+/// 6 workers 8.4 img/s at the same quality). `LAP_FACE_GPU_WORKERS` overrides
+/// both (1..=8).
+fn face_gpu_worker_count(accurate: bool) -> usize {
     if let Ok(v) = std::env::var("LAP_FACE_GPU_WORKERS")
         && let Ok(n) = v.parse::<usize>()
     {
         return n.clamp(1, 8);
     }
-    2
+    if accurate {
+        6
+    } else {
+        2
+    }
 }
 
 /// Build an ONNX session. When `gpu` is set on Windows the DirectML EP is
@@ -2454,7 +2501,7 @@ pub fn run_face_indexing(
         if let Some(device) = gpu_device {
             eprintln!(
                 "[face-index] GPU mode: {} {:?} workers on device {device}",
-                face_gpu_worker_count(),
+                face_gpu_worker_count(accurate),
                 chosen_ep
             );
         }
@@ -2474,7 +2521,7 @@ pub fn run_face_indexing(
         });
 
         let worker_count = if gpu_device.is_some() {
-            face_gpu_worker_count()
+            face_gpu_worker_count(accurate)
         } else {
             face_worker_count()
         };
@@ -2636,41 +2683,24 @@ pub fn run_face_indexing(
                     // Small faces in a 512px thumbnail are upscaled to 112x112 and
                     // lose identity detail. Re-decode the original at a higher
                     // target only for those images; large-face photos keep the
-                    // fast thumbnail path.
-                    if let Ok((faces, (proc_w, proc_h))) = &result {
-                        let has_small_face = faces.iter().any(|face| {
-                            face.bbox.width.min(face.bbox.height)
-                                < t_common::REFINE_FACE_MIN_SIDE
-                        });
-                        let original_larger = task.original_width.max(task.original_height)
-                            > i64::from(*proc_w.max(proc_h)) + 64;
-                        if has_small_face && original_larger
-                            && let Some(path) = task.original_path.as_deref()
-                        {
-                            // Stage 2: scale the re-decode target with the
-                            // actual face size instead of one fixed value so a
-                            // very distant face gets enough pixels while
-                            // ordinary photos keep the fast lower bound.
-                            let min_face_side = faces
-                                .iter()
-                                .map(|face| face.bbox.width.min(face.bbox.height))
-                                .fold(f32::MAX, f32::min);
-                            let scale = (128.0 / min_face_side.max(1.0)).clamp(1.0, 4.0);
-                            let adaptive_target = ((((*proc_w).min(*proc_h) as f32)
-                                * scale)
-                                .ceil() as u32)
-                            .clamp(t_common::HIGH_RES_FACE_TARGET, t_common::HIGH_RES_FACE_TARGET_MAX)
-                            // Detector stride alignment.
-                            / 32 * 32;
-                            if let Ok(refined) = engine.process_image_with_target(
-                                path,
-                                adaptive_target.max(t_common::HIGH_RES_FACE_TARGET),
-                            )
-                            && !refined.0.is_empty()
-                            {
-                                result = Ok(refined);
-                            }
-                        }
+                    // fast thumbnail path. The decision (and the face-scaled
+                    // decode target) lives in `refine_decision`, shared with
+                    // the bench so `--refine` reproduces production work.
+                    if let Ok((faces, (proc_w, proc_h))) = &result
+                        && let Some((refine_path, refine_target)) = refine_decision(
+                            task.original_path.as_deref(),
+                            task.original_width,
+                            task.original_height,
+                            (*proc_w, *proc_h),
+                            faces,
+                        )
+                        && let Ok(refined) = engine.process_image_with_target(
+                            &refine_path,
+                            refine_target,
+                        )
+                        && !refined.0.is_empty()
+                    {
+                        result = Ok(refined);
                     }
                     let done = FaceTaskOutcome::Done {
                         file_id: task.file_id,

@@ -177,4 +177,10 @@ pub const HIGH_RES_FACE_TARGET: u32 = 1280;
 /// value, so very distant faces get more pixels while ordinary photos
 /// keep the fast 1280 path).
 pub const HIGH_RES_FACE_TARGET_MAX: u32 = 2048;
-pub const REFINE_FACE_MIN_SIDE: f32 = 64.0;
+/// Refinement trigger: faces narrower than this (processed-image pixels) pay
+/// for the stage-2 re-decode. The decode is a full-image pass (~300ms on
+/// large originals) and ANY small face in the photo triggers it, so the
+/// threshold directly bounds indexing throughput on people-heavy libraries.
+/// 48px still gives the 112px ArcFace template real detail (~2.3x upscale of
+/// a clean crop) while keeping the refinement for the faces that need it.
+pub const REFINE_FACE_MIN_SIDE: f32 = 48.0;

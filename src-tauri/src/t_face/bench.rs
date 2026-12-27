@@ -14,7 +14,9 @@
 use super::{
     FaceData, FaceEngine, FaceTask, FaceTaskOutcome, StageTimings, TaskQueue, build_session,
     face_gpu_worker_count, face_worker_count, face_worker_intra_threads, probe_directml,
+    refine_decision,
 };
+use crate::t_ep::EpKind;
 use serde_json::{json, Value};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -37,6 +39,11 @@ pub struct BenchOptions {
     /// Worker-count override; `None` uses the production rule. Lets a machine
     /// sweep `--workers` to check whether the adaptive rule is actually good.
     pub workers: Option<usize>,
+    /// Model profile: None/"fast" = buffalo_s, Some("accurate") = buffalo_l.
+    pub profile: Option<String>,
+    /// Reproduce the production stage-2 small-face re-decode (needs original
+    /// files readable at the sampled paths).
+    pub refine: bool,
 }
 
 impl BenchOptions {
@@ -47,6 +54,8 @@ impl BenchOptions {
             acceleration: "auto".to_string(),
             model_dir: None,
             workers: None,
+            profile: None,
+            refine: false,
         }
     }
 }
@@ -61,23 +70,31 @@ struct PhaseResult {
 }
 
 /// Corresponds to the `lap bench` CLI sub-command.
-pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu] [--workers N] [--models <dir>] [--out report.json]";
+pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu|cuda] [--profile fast|accurate] [--refine] [--workers N] [--models <dir>] [--out report.json]";
+
+/// Whether the directory carries a detector either profile can run (fast pack
+/// ships det_500m, accurate pack ships det_10g; both live in the facepack dir).
+fn model_dir_matches(dir: &Path) -> bool {
+    dir.join(crate::t_common::DETECTION_MODEL).exists()
+        || dir.join(crate::t_common::DETECTION_MODEL_HQ).exists()
+}
 
 /// Resolve the model directory for a standalone (CLI) run.
 pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = override_dir {
-        if dir.join(crate::t_common::DETECTION_MODEL).exists() {
+        if model_dir_matches(dir) {
             return Ok(dir.to_path_buf());
         }
         return Err(format!(
-            "No {} in the given model directory {}",
+            "No {} or {} in the given model directory {}",
             crate::t_common::DETECTION_MODEL,
+            crate::t_common::DETECTION_MODEL_HQ,
             dir.display()
         ));
     }
     if let Ok(dir) = std::env::var("LAP_BENCH_MODELS") {
         let path = PathBuf::from(dir);
-        if path.join(crate::t_common::DETECTION_MODEL).exists() {
+        if model_dir_matches(&path) {
             return Ok(path);
         }
     }
@@ -103,7 +120,7 @@ pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, 
         crate::t_model_pack::install_dir().unwrap_or_default(),
     ];
     for candidate in candidates {
-        if candidate.join(crate::t_common::DETECTION_MODEL).exists() {
+        if model_dir_matches(&candidate) {
             return Ok(candidate);
         }
     }
@@ -137,12 +154,15 @@ fn collect_samples(dir: &Path, limit: usize) -> Vec<PathBuf> {
 
 /// Decode each sample once and re-encode it at ~512px, which is what the real
 /// indexing pipeline feeds workers (stored thumbnail bytes). Both phases then
-/// measure detection + embedding, not disk IO.
-fn prepare_thumb_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+/// measure detection + embedding, not disk IO. With `refine`, the original
+/// path and real dimensions ride along so the stage-2 small-face re-decode of
+/// the production pipeline is exercised too.
+fn prepare_samples(paths: &[PathBuf], refine: bool) -> Vec<BenchSample> {
     paths
         .iter()
         .filter_map(|p| {
             let img = image::open(p).ok()?;
+            let original = (img.width(), img.height());
             let small = if img.width() > 512 || img.height() > 512 {
                 img.resize(512, 512, image::imageops::FilterType::Triangle)
             } else {
@@ -150,9 +170,23 @@ fn prepare_thumb_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
             };
             let mut buf = Cursor::new(Vec::new());
             small.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
-            Some(buf.into_inner())
+            Some(BenchSample {
+                bytes: buf.into_inner(),
+                original_path: refine.then(|| p.clone()),
+                original_width: original.0,
+                original_height: original.1,
+            })
         })
         .collect()
+}
+
+/// One prepared benchmark sample: thumbnail bytes plus (optionally) the
+/// original file info the production pipeline carries for stage-2 refinement.
+struct BenchSample {
+    bytes: Vec<u8>,
+    original_path: Option<PathBuf>,
+    original_width: u32,
+    original_height: u32,
 }
 
 /// Peak resident set size in MiB for this process (None where unsupported).
@@ -222,18 +256,23 @@ fn peak_rss_mb() -> Option<u64> {
 }
 
 /// Serial baseline: one engine, four intra-op threads — the behavior of the
-/// original implementation.
-fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<PhaseResult, String> {
+/// original implementation (always CPU).
+fn run_serial(
+    samples: &[BenchSample],
+    model_dir: &Path,
+    intra: usize,
+    profile: Option<&str>,
+) -> Result<PhaseResult, String> {
     let mut engine = FaceEngine::new();
-    engine.load_models_from_dir_with_gpu(model_dir, intra, false, 0)?;
+    engine.load_models_from_dir_with_ep(model_dir, intra, EpKind::Cpu, 0, profile)?;
     let mut per_sample = Vec::with_capacity(samples.len());
     let mut faces = 0usize;
     let mut stages = StageTimings::default();
     let start = Instant::now();
-    for bytes in samples {
+    for sample in samples {
         let mut timings = StageTimings::default();
         let found = engine
-            .process_bytes_timed(bytes, &mut timings)
+            .process_bytes_timed(&sample.bytes, &mut timings)
             .map_or_default(|(faces, _)| faces);
         stages.merge(&timings);
         faces += found.len();
@@ -249,19 +288,23 @@ fn run_serial(samples: &[Vec<u8>], model_dir: &Path, intra: usize) -> Result<Pha
 }
 
 /// Pool phase: the production worker pool (bounded queue, per-worker engines),
-/// optionally on DirectML. `workers` overrides the adaptive rule when set.
+/// on the given execution provider. `workers` overrides the adaptive rule when
+/// set.
 fn run_pool(
-    samples: &[Vec<u8>],
+    samples: &[BenchSample],
     model_dir: &Path,
-    gpu: Option<i32>,
+    ep: EpKind,
+    device: i32,
+    profile: Option<&str>,
     workers_override: Option<usize>,
 ) -> Result<PhaseResult, String> {
-    let worker_count = match (workers_override, gpu.is_some()) {
+    let worker_count = match (workers_override, ep) {
         (Some(count), _) => count.max(1),
-        (None, true) => face_gpu_worker_count(),
-        (None, false) => face_worker_count(),
+        (None, EpKind::Cpu) => face_worker_count(),
+        (None, _) => face_gpu_worker_count(profile == Some("accurate")),
     };
     let intra = face_worker_intra_threads(worker_count);
+    let profile_owned = profile.map(str::to_owned);
     let queue = Arc::new(TaskQueue::with_capacity(
         super::FACE_TASK_QUEUE_CAPACITY,
         worker_count,
@@ -277,6 +320,7 @@ fn run_pool(
         let queue = Arc::clone(&queue);
         let result_tx = result_tx.clone();
         let model_dir = model_dir.to_path_buf();
+        let profile = profile_owned.clone();
         let stage_decode = Arc::clone(&stage_decode);
         let stage_detect = Arc::clone(&stage_detect);
         let stage_embed = Arc::clone(&stage_embed);
@@ -289,11 +333,12 @@ fn run_pool(
             while let Some(task) = queue.pop() {
                 if !loaded {
                     if engine
-                        .load_models_from_dir_with_gpu(
+                        .load_models_from_dir_with_ep(
                             &model_dir,
                             intra,
-                            gpu.is_some(),
-                            gpu.unwrap_or(0),
+                            ep,
+                            device,
+                            profile.as_deref(),
                         )
                         .is_err()
                     {
@@ -309,7 +354,25 @@ fn run_pool(
                     super::FaceImageSource::Path(_) => continue,
                 };
                 let mut timings = StageTimings::default();
-                let result = engine.process_bytes_timed(bytes, &mut timings);
+                let mut result = engine.process_bytes_timed(bytes, &mut timings);
+                // Mirror the production stage-2 refinement so --refine measures
+                // the same re-decode + re-detect + re-embed work.
+                if let Ok((faces, (proc_w, proc_h))) = &result
+                    && let Some((refine_path, refine_target)) = refine_decision(
+                        task.original_path.as_deref(),
+                        task.original_width,
+                        task.original_height,
+                        (*proc_w, *proc_h),
+                        faces,
+                    )
+                    && let Ok(refined) = engine.process_image_with_target(
+                        &refine_path,
+                        refine_target,
+                    )
+                    && !refined.0.is_empty()
+                {
+                    result = Ok(refined);
+                }
                 stage_decode.fetch_add(timings.decode_ns, Ordering::Relaxed);
                 stage_detect.fetch_add(timings.detect_ns, Ordering::Relaxed);
                 stage_embed.fetch_add(timings.embed_ns, Ordering::Relaxed);
@@ -328,13 +391,16 @@ fn run_pool(
     drop(result_tx);
 
     let start = Instant::now();
-    for (index, bytes) in samples.iter().enumerate() {
+    for (index, sample) in samples.iter().enumerate() {
         let queued = queue.push(FaceTask {
             file_id: index as i64,
-            original_width: 0,
-            original_height: 0,
-            source: super::FaceImageSource::Bytes(bytes.clone()),
-            original_path: None,
+            original_width: i64::from(sample.original_width),
+            original_height: i64::from(sample.original_height),
+            source: super::FaceImageSource::Bytes(sample.bytes.clone()),
+            original_path: sample
+                .original_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
         });
         if !queued {
             break;
@@ -534,20 +600,27 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
             options.dir.display()
         ));
     }
-    let samples = prepare_thumb_bytes(&paths);
+    let samples = prepare_samples(&paths, options.refine);
     if samples.is_empty() {
         return Err("Sample decoding failed for every file".to_string());
     }
     let count = samples.len();
     let accel = super::FaceAccelMode::parse(Some(options.acceleration.as_str()));
+    let profile = options.profile.as_deref();
 
-    // Warm-up: the first ONNX inference includes lazy graph init and would
-    // otherwise be charged to the serial phase.
+    // Warm-up on the SAME provider the pool phase uses: the first ONNX
+    // inference includes lazy graph init (and CUDA context/cuDNN init would
+    // otherwise be charged to the serial phase).
+    let warmup_ep = match accel {
+        super::FaceAccelMode::Cpu => EpKind::Cpu,
+        super::FaceAccelMode::Cuda => EpKind::Cuda,
+        _ => EpKind::Cpu,
+    };
     {
         let mut engine = FaceEngine::new();
-        engine.load_models_from_dir_with_gpu(&model_dir, 2, false, 0)?;
-        for bytes in samples.iter().take(3) {
-            let _ = engine.process_image_from_bytes(bytes);
+        engine.load_models_from_dir_with_ep(&model_dir, 2, warmup_ep, 0, profile)?;
+        for sample in samples.iter().take(3) {
+            let _ = engine.process_image_from_bytes(&sample.bytes);
         }
     }
 
@@ -558,23 +631,37 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
         .and_then(serde_json::Value::as_i64)
         .is_some_and(|dim| dim < 0);
 
-    let serial = run_serial(&samples, &model_dir, 4)?;
-    let pool = run_pool(&samples, &model_dir, None, options.workers)?;
+    let serial = run_serial(&samples, &model_dir, 4, profile)?;
+    let pool = run_pool(&samples, &model_dir, EpKind::Cpu, 0, profile, options.workers)?;
 
-    let gpu_probe = if accel == super::FaceAccelMode::Cpu {
-        None
-    } else {
-        Some(probe_directml(&model_dir, 3, !accel.requires_gpu()))
+    let (gpu_probe, gpu_ep, gpu_device) = match accel {
+        super::FaceAccelMode::Cpu => (None, None, None),
+        super::FaceAccelMode::Cuda => {
+            // CUDA needs no DirectML probe; the accelerator pack either loads
+            // or the pool phase reports a descriptive load error.
+            (None, Some(EpKind::Cuda), Some(0))
+        }
+        _ => {
+            let probe = probe_directml(&model_dir, 3, !accel.requires_gpu());
+            let device = probe.device;
+            (Some(probe), Some(EpKind::DirectMl), device)
+        }
     };
-    let gpu_device = gpu_probe.as_ref().and_then(|probe| probe.device);
-    let gpu = match gpu_device {
-        Some(device) => Some(run_pool(
+    let gpu = match (gpu_ep, gpu_device) {
+        (Some(ep), Some(device)) => Some(run_pool(
             &samples,
             &model_dir,
-            Some(device),
+            ep,
+            device,
+            profile,
             options.workers,
         )?),
-        None => None,
+        _ => None,
+    };
+    let effective = if gpu.is_some() {
+        if gpu_ep == Some(EpKind::Cuda) { "cuda" } else { "directml" }
+    } else {
+        "cpu"
     };
 
     let peak_mb = peak_rss_mb();
@@ -598,7 +685,9 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
         },
         "acceleration": {
             "requested": accel.as_str(),
-            "effective": if gpu.is_some() { "directml" } else { "cpu" },
+            "effective": effective,
+            "profile": profile.unwrap_or("fast"),
+            "refine": options.refine,
             "device": gpu_device,
             "device_name": gpu_device.map(super::adapter_label),
             "adapters": super::list_dxgi_adapters(),
@@ -632,7 +721,9 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
             "ms_per_image": (g.seconds * 1000.0 / count as f64 * 10.0).round() / 10.0,
             "faces": g.faces,
             "processed": g.processed,
-            "workers": options.workers.unwrap_or_else(face_gpu_worker_count),
+            "workers": options
+                .workers
+                .unwrap_or_else(|| face_gpu_worker_count(profile == Some("accurate"))),
             "stage": stage_json(&g.stages, count),
         })),
         "speedup": {
@@ -687,6 +778,19 @@ fn parse_bench_args(args: &[String]) -> Result<(BenchOptions, Option<PathBuf>), 
                     .map_err(|_| format!("--n expects a number\n{USAGE}"))?;
             }
             "--accel" => options.acceleration = next("--accel")?,
+            "--profile" => {
+                let value = next("--profile")?;
+                match value.as_str() {
+                    "fast" => options.profile = None,
+                    "accurate" => options.profile = Some("accurate".to_string()),
+                    other => {
+                        return Err(format!(
+                            "--profile expects fast|accurate, got {other}\n{USAGE}"
+                        ));
+                    }
+                }
+            }
+            "--refine" => options.refine = true,
             "--workers" | "-w" => {
                 options.workers = Some(
                     next("--workers")?
