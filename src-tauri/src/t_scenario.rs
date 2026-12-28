@@ -435,6 +435,8 @@ struct PhotoLabel {
     /// Standard deviations the best label sits above the photo's own mean
     /// label score: a per-photo measure of how clearly one label wins.
     standout: f32,
+    /// Whether the photo cleared its tier's acceptance rule and joins a scene.
+    accepted: bool,
     /// Other labels that also clear the acceptance bar, strongest first.
     extras: Vec<usize>,
 }
@@ -509,8 +511,9 @@ fn photo_label_with_families(
     } else {
         0.0
     };
+    let accepted = standout >= accept_z && std > f32::EPSILON;
     let mut extras: Vec<usize> = Vec::new();
-    if standout >= accept_z && std > f32::EPSILON {
+    if accepted {
         let mut order: Vec<usize> = (0..scores.len())
             .filter(|&index| index != best && bucketable(index))
             .collect();
@@ -547,6 +550,7 @@ fn photo_label_with_families(
     PhotoLabel {
         best,
         standout,
+        accepted,
         extras,
     }
 }
@@ -582,6 +586,7 @@ fn classify_photos_with_families(
     scored.resize_with(n, || PhotoLabel {
         best: 0,
         standout: f32::MIN,
+        accepted: false,
         extras: Vec::new(),
     });
     std::thread::scope(|scope| {
@@ -591,6 +596,282 @@ fn classify_photos_with_families(
             scope.spawn(move || {
                 for (slot, vector) in out.iter_mut().zip(part.iter()) {
                     *slot = photo_label_with_families(&vector.vec, space, accept_z, descriptor_families);
+                }
+            });
+        }
+    });
+    scored
+}
+
+/// How a library's scenes are organised. Glamour/nude-heavy libraries are
+/// detected from the label distribution: generic fashion/genre labels fire on
+/// almost every photo there, so they cannot name useful scenes. Those
+/// libraries use body traits as primary buckets and background (environment)
+/// labels as the secondary split; every other library keeps the general
+/// taxonomy buckets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SceneMode {
+    General,
+    Glamour,
+}
+
+/// Families whose labels describe the setting/background of a photo.
+const SCENE_BACKGROUND_FAMILIES: &[&str] = &["landscape", "city", "indoor"];
+/// Families that identify a glamour/portrait library when they win the top
+/// label of most photos.
+const SCENE_GLAMOUR_FAMILIES: &[&str] = &["fashion", "body"];
+/// Share of sampled photos whose strongest label is a glamour/body label above
+/// which the library switches to the glamour layout.
+const SCENE_GLAMOUR_SHARE_PERCENT: usize = 50;
+/// Library-relative standard deviations a background label must stand out by
+/// to qualify as a photo's secondary scene.
+const SCENE_GLAMOUR_BACKGROUND_STD: f32 = 0.75;
+/// Minimum share of the library a background label must describe to be used
+/// as a sub-scene qualifier (drops rare labels that only fire on noise).
+const SCENE_GLAMOUR_MIN_BACKGROUND_SHARE: f32 = 0.01;
+/// Consensus share for glamour sub-scenes; background labels spread over many
+/// settings, so the general 15% bar would rarely be reached.
+const SCENE_GLAMOUR_SUBDIVIDE_PERCENT: usize = 4;
+/// Minimum members of a glamour background sub-scene.
+const SCENE_GLAMOUR_MIN_SCENE: usize = 30;
+/// Maximum background labels kept per photo (strongest first).
+const SCENE_GLAMOUR_MAX_BACKGROUND: usize = 2;
+/// Maximum background sub-scenes carved out of one body-trait bucket.
+const SCENE_GLAMOUR_MAX_SUBSCENES: usize = 5;
+
+/// Per-label mean and standard deviation of cosine scores over a library
+/// sample. Standardising each label against the library itself turns a raw
+/// score into "how much more X is this photo than the typical photo here",
+/// which removes prompt biases like 小巧胸型 matching nearly every nude.
+struct LibraryCalibration {
+    means: Vec<f32>,
+    stds: Vec<f32>,
+    /// Share of sampled photos whose strongest background label is this one.
+    supports: Vec<f32>,
+}
+
+fn calibrate_label_scores(vectors: &[SceneVector], space: &LabelSpace) -> LibraryCalibration {
+    let labels = space.len();
+    let mut means = vec![0.0_f32; labels];
+    let mut stds = vec![1.0_f32; labels];
+    let mut supports = vec![0.0_f32; labels];
+    if vectors.is_empty() || labels == 0 {
+        return LibraryCalibration {
+            means,
+            stds,
+            supports,
+        };
+    }
+    const MAX_SAMPLES: usize = 4096;
+    let step = (vectors.len() / MAX_SAMPLES).max(1);
+    let mut sums = vec![0.0_f32; labels];
+    let mut sums_sq = vec![0.0_f32; labels];
+    let mut background_hits = vec![0u32; labels];
+    let mut sampled = 0usize;
+    for vector in vectors.iter().step_by(step) {
+        sampled += 1;
+        let mut best_background: Option<usize> = None;
+        let mut best_background_score = f32::MIN;
+        for (index, label) in space.vectors.iter().enumerate() {
+            let score = dot(&vector.vec, label);
+            sums[index] += score;
+            sums_sq[index] += score * score;
+            if SCENE_BACKGROUND_FAMILIES.contains(&label_family(index))
+                && score > best_background_score
+            {
+                best_background_score = score;
+                best_background = Some(index);
+            }
+        }
+        if let Some(index) = best_background {
+            background_hits[index] += 1;
+        }
+    }
+    let count = sampled as f32;
+    for index in 0..labels {
+        let mean = sums[index] / count;
+        let variance = (sums_sq[index] / count - mean * mean).max(0.0);
+        means[index] = mean;
+        stds[index] = variance.sqrt().max(1e-6);
+        supports[index] = background_hits[index] as f32 / count;
+    }
+    LibraryCalibration {
+        means,
+        stds,
+        supports,
+    }
+}
+
+/// Detect whether this library is dominated by glamour/nude photos: the top
+/// label of most sampled photos belongs to the fashion/body families.
+fn detect_scene_mode(
+    vectors: &[SceneVector],
+    space: &LabelSpace,
+    accept_z: f32,
+) -> (SceneMode, usize) {
+    if vectors.is_empty() || space.len() == 0 {
+        return (SceneMode::General, 0);
+    }
+    const MAX_SAMPLES: usize = 1024;
+    let step = (vectors.len() / MAX_SAMPLES).max(1);
+    let mut sampled = 0usize;
+    let mut glamour = 0usize;
+    for vector in vectors.iter().step_by(step) {
+        sampled += 1;
+        let mut scores = Vec::with_capacity(space.len());
+        let mut sum = 0.0_f32;
+        let mut sum_sq = 0.0_f32;
+        for label in &space.vectors {
+            let score = dot(&vector.vec, label);
+            scores.push(score);
+            sum += score;
+            sum_sq += score * score;
+        }
+        let count = space.len() as f32;
+        let mean = sum / count;
+        let variance = (sum_sq / count - mean * mean).max(0.0);
+        let std = variance.sqrt();
+        if std <= f32::EPSILON {
+            continue;
+        }
+        let (best, best_score) = argmax_score(&scores);
+        let standout = (best_score - mean) / std;
+        if standout >= accept_z && SCENE_GLAMOUR_FAMILIES.contains(&label_family(best)) {
+            glamour += 1;
+        }
+    }
+    if sampled == 0 {
+        return (SceneMode::General, 0);
+    }
+    let share = glamour * 100 / sampled;
+    let mode = if glamour * 100 >= sampled * SCENE_GLAMOUR_SHARE_PERCENT {
+        SceneMode::Glamour
+    } else {
+        SceneMode::General
+    };
+    (mode, share)
+}
+
+/// Glamour-mode label for one photo: primary is the body trait that stands out
+/// most against the library average, secondary labels are the strongest
+/// background/environment features (same library-relative calibration). Photos
+/// without a clear body trait fall back to the general taxonomy buckets.
+fn photo_label_glamour(
+    vector: &[f32],
+    space: &LabelSpace,
+    accept_z: f32,
+    calibration: &LibraryCalibration,
+) -> PhotoLabel {
+    let labels = space.len();
+    let mut scores = Vec::with_capacity(labels);
+    let mut sum = 0.0_f32;
+    let mut sum_sq = 0.0_f32;
+    for label in &space.vectors {
+        let score = dot(vector, label);
+        scores.push(score);
+        sum += score;
+        sum_sq += score * score;
+    }
+    let count = labels.max(1) as f32;
+    let mean = sum / count;
+    let variance = (sum_sq / count - mean * mean).max(0.0);
+    let std = variance.sqrt();
+    let standardized =
+        |index: usize| (scores[index] - calibration.means[index]) / calibration.stds[index];
+
+    let mut best_body: Option<usize> = None;
+    for index in 0..labels {
+        if label_family(index) != "body" {
+            continue;
+        }
+        if best_body.is_none_or(|current| standardized(index) > standardized(current)) {
+            best_body = Some(index);
+        }
+    }
+    let (best, accepted) = match best_body {
+        // A glamour library always names its primary bucket by the body trait
+        // that stands out most against the library average.
+        Some(body) => (body, true),
+        None => {
+            let bucketable =
+                |index: usize| !matches!(label_family(index), "body" | "framing" | "style");
+            let mut best_index = 0usize;
+            let mut best_score = f32::MIN;
+            for (index, &score) in scores.iter().enumerate() {
+                if bucketable(index) && score > best_score {
+                    best_score = score;
+                    best_index = index;
+                }
+            }
+            let standout = if variance > f32::EPSILON {
+                (best_score - mean) / std
+            } else {
+                0.0
+            };
+            (best_index, standout >= accept_z)
+        }
+    };
+    let standout = if variance > f32::EPSILON {
+        (scores[best] - mean) / std
+    } else {
+        0.0
+    };
+    let mut extras: Vec<usize> = Vec::new();
+    if accepted {
+        let best_family = label_family(best);
+        let mut background: Vec<usize> = (0..labels)
+            .filter(|&index| {
+                index != best
+                    && SCENE_BACKGROUND_FAMILIES.contains(&label_family(index))
+                    && label_family(index) != best_family
+                    && calibration.supports[index] >= SCENE_GLAMOUR_MIN_BACKGROUND_SHARE
+                    && standardized(index) >= SCENE_GLAMOUR_BACKGROUND_STD
+            })
+            .collect();
+        background.sort_by(|&left, &right| {
+            scores[right]
+                .total_cmp(&scores[left])
+                .then(left.cmp(&right))
+        });
+        background.truncate(SCENE_GLAMOUR_MAX_BACKGROUND);
+        extras = background;
+    }
+    PhotoLabel {
+        best,
+        standout,
+        accepted,
+        extras,
+    }
+}
+
+/// Score every photo in glamour mode (parallel over photo chunks).
+fn classify_photos_glamour(
+    vectors: &[SceneVector],
+    space: &LabelSpace,
+    accept_z: f32,
+    calibration: &LibraryCalibration,
+) -> Vec<PhotoLabel> {
+    let n = vectors.len();
+    let workers = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(n.max(1));
+    let chunk = n.div_ceil(workers);
+    let mut scored: Vec<PhotoLabel> = Vec::with_capacity(n);
+    scored.resize_with(n, || PhotoLabel {
+        best: 0,
+        standout: f32::MIN,
+        accepted: false,
+        extras: Vec::new(),
+    });
+    std::thread::scope(|scope| {
+        for (chunk_index, out) in scored.chunks_mut(chunk).enumerate() {
+            let start = chunk_index * chunk;
+            let part = &vectors[start..start + out.len()];
+            scope.spawn(move || {
+                for (slot, vector) in out.iter_mut().zip(part.iter()) {
+                    *slot = photo_label_glamour(&vector.vec, space, accept_z, calibration);
                 }
             });
         }
@@ -678,6 +959,7 @@ fn subdivide_bucket(
     vectors: &[SceneVector],
     space: &LabelSpace,
     budget: usize,
+    mode: SceneMode,
 ) -> Vec<BucketScene> {
     let dim = vectors.first().map_or(0, |vector| vector.vec.len());
     let scene_of = |qualifier: Option<usize>, group_members: &[usize]| -> BucketScene {
@@ -709,7 +991,7 @@ fn subdivide_bucket(
         }
     };
 
-    if members.len() <= budget {
+    if mode == SceneMode::General && members.len() <= budget {
         return vec![scene_of(None, members)];
     }
 
@@ -726,12 +1008,17 @@ fn subdivide_bucket(
             }
         }
     }
+    let (percent, min_group) = match mode {
+        SceneMode::General => (SCENE_SUBDIVIDE_PERCENT, 3usize),
+        SceneMode::Glamour => (SCENE_GLAMOUR_SUBDIVIDE_PERCENT, SCENE_GLAMOUR_MIN_SCENE),
+    };
     let threshold = members
         .len()
-        .saturating_mul(SCENE_SUBDIVIDE_PERCENT)
-        .div_ceil(100);
+        .saturating_mul(percent)
+        .div_ceil(100)
+        .max(min_group);
     let mut qualifying: Vec<usize> = (0..space.len())
-        .filter(|&label| label != bucket && counts[label] >= threshold && counts[label] >= 3)
+        .filter(|&label| label != bucket && counts[label] >= threshold)
         .collect();
     if qualifying.is_empty() {
         return vec![scene_of(None, members)];
@@ -747,6 +1034,9 @@ fn subdivide_bucket(
             .then(counts[right].cmp(&counts[left]))
             .then(left.cmp(&right))
     });
+    if mode == SceneMode::Glamour {
+        qualifying.truncate(SCENE_GLAMOUR_MAX_SUBSCENES);
+    }
 
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut base: Vec<usize> = Vec::new();
@@ -767,14 +1057,18 @@ fn subdivide_bucket(
     let mut scenes: Vec<BucketScene> = Vec::with_capacity(qualifying.len() + 1);
     for &qualifier in &qualifying {
         if let Some(group) = groups.remove(&qualifier) {
-            if group.len() >= 3 {
+            if group.len() >= min_group {
                 scenes.push(scene_of(Some(qualifier), &group));
             } else {
                 base.extend(group);
             }
         }
     }
-    if base.len() >= 3 {
+    let base_min = match mode {
+        SceneMode::General => 3usize,
+        SceneMode::Glamour => 1usize,
+    };
+    if base.len() >= base_min {
         scenes.push(scene_of(None, &base));
     }
     if scenes.is_empty() {
@@ -1232,21 +1526,33 @@ fn cluster_group(
     space: &LabelSpace,
     accept_z: f32,
 ) -> (Vec<MachineCluster>, usize, Vec<PhotoLabel>) {
-    cluster_group_with_families(group, space, accept_z, &[])
+    cluster_group_with_mode(group, space, accept_z, &[], SceneMode::General)
 }
 
-fn cluster_group_with_families(
+fn cluster_group_with_mode(
     group: &[SceneVector],
     space: &LabelSpace,
     accept_z: f32,
     descriptor_families: &[&str],
+    mode: SceneMode,
 ) -> (Vec<MachineCluster>, usize, Vec<PhotoLabel>) {
-    let scored = classify_photos_with_families(group, space, accept_z, descriptor_families);
+    let calibration = (mode == SceneMode::Glamour).then(|| calibrate_label_scores(group, space));
+    let scored = match mode {
+        SceneMode::General => {
+            classify_photos_with_families(group, space, accept_z, descriptor_families)
+        }
+        SceneMode::Glamour => classify_photos_glamour(
+            group,
+            space,
+            accept_z,
+            calibration.as_ref().expect("glamour calibration"),
+        ),
+    };
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
     let mut secondary: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
     let mut unlabeled = 0usize;
     for (photo, label) in scored.iter().enumerate() {
-        if label.standout < accept_z {
+        if !label.accepted {
             unlabeled += 1;
             continue;
         }
@@ -1266,7 +1572,7 @@ fn cluster_group_with_families(
             continue;
         }
         let members = std::mem::take(bucket_members);
-        let mut scenes = subdivide_bucket(bucket, &members, &scored, group, space, budget);
+        let mut scenes = subdivide_bucket(bucket, &members, &scored, group, space, budget, mode);
         let base_index = scenes.iter().position(|scene| scene.qualifier.is_none());
         for &photo in &secondary[bucket] {
             let extras = &scored[photo].extras;
@@ -1414,13 +1720,25 @@ pub fn recluster_scenes(
                 return Ok((0, 0));
             }
             emit_progress(app, "clustering", 0, group.len());
+            let (mode, glamour_share) = detect_scene_mode(group, space, accept_z);
+            crate::t_log::info(
+                "scene",
+                &format!(
+                    "library mode: {} ({}% of sampled photos match fashion/body labels)",
+                    match mode {
+                        SceneMode::Glamour => "glamour (body traits primary, background features secondary)",
+                        SceneMode::General => "general",
+                    },
+                    glamour_share
+                ),
+            );
             let (clusters, unlabeled, scored) =
-                cluster_group_with_families(group, space, accept_z, descriptor_families);
+                cluster_group_with_mode(group, space, accept_z, descriptor_families, mode);
             let mut standouts: Vec<f32> = scored.iter().map(|label| label.standout).collect();
             standouts.sort_by(|left, right| left.total_cmp(right));
             let multi_label = scored
                 .iter()
-                .filter(|label| label.standout >= accept_z && !label.extras.is_empty())
+                .filter(|label| label.accepted && !label.extras.is_empty())
                 .count();
             let memberships: usize = clusters.iter().map(|cluster| cluster.members.len()).sum();
             crate::t_log::info(
@@ -2234,6 +2552,95 @@ mod tests {
         let clusters = get_scene_clusters_on_conn(&conn).unwrap();
         assert_eq!(clusters[0].cover_file_id, 1);
     }
+
+    fn glamour_probe_vectors() -> (LabelSpace, Vec<SceneVector>) {
+        let space = one_hot_space();
+        let count = label_count();
+        let long_legs = label_index("long_legs");
+        let small_bust = label_index("small_bust");
+        let bathroom = label_index("bathroom");
+        let beach = label_index("beach");
+        let mut vectors = Vec::new();
+        for index in 0..80usize {
+            let mut vec = vec![0.0_f32; count];
+            if index < 40 {
+                vec[long_legs] = 0.9;
+                vec[small_bust] = 0.1;
+                if index < 30 {
+                    vec[bathroom] = 0.6;
+                } else {
+                    vec[beach] = 0.6;
+                }
+            } else {
+                vec[long_legs] = 0.1;
+                vec[small_bust] = 0.9;
+            }
+            vectors.push(SceneVector {
+                file_id: index as i64 + 1,
+                vec,
+            });
+        }
+        (space, vectors)
+    }
+
+    #[test]
+    fn scene_mode_detects_glamour_and_general_libraries() {
+        let space = one_hot_space();
+        let count = label_count();
+        let (_, glamour_vectors) = glamour_probe_vectors();
+        let (mode, share) = detect_scene_mode(&glamour_vectors, &space, SCENE_ACCEPT_Z_ENHANCED);
+        assert_eq!(mode, SceneMode::Glamour, "share {share}%");
+        assert_eq!(share, 100);
+
+        let cat = label_index("cat");
+        let dog = label_index("dog");
+        let general: Vec<SceneVector> = (0..24usize)
+            .map(|index| {
+                let mut vec = vec![0.0_f32; count];
+                vec[if index % 2 == 0 { cat } else { dog }] = 0.9;
+                SceneVector {
+                    file_id: index as i64 + 1,
+                    vec,
+                }
+            })
+            .collect();
+        let (mode, share) = detect_scene_mode(&general, &space, SCENE_ACCEPT_Z_ENHANCED);
+        assert_eq!(mode, SceneMode::General, "share {share}%");
+        assert_eq!(share, 0);
+    }
+
+    #[test]
+    fn glamour_mode_uses_body_traits_and_background_subscenes() {
+        let (space, vectors) = glamour_probe_vectors();
+        let (mode, _) = detect_scene_mode(&vectors, &space, SCENE_ACCEPT_Z_ENHANCED);
+        assert_eq!(mode, SceneMode::Glamour);
+        let (clusters, unlabeled, _) = cluster_group_with_mode(
+            &vectors,
+            &space,
+            SCENE_ACCEPT_Z_ENHANCED,
+            &["body", "framing", "style"],
+            mode,
+        );
+        assert_eq!(unlabeled, 0);
+        let by_name = |name: &str| {
+            clusters
+                .iter()
+                .find(|cluster| cluster.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing scene {name}: {:?}", clusters.iter().map(|c| &c.name).collect::<Vec<_>>()))
+        };
+        let body_sub = by_name("修长美腿 · 浴室");
+        assert_eq!(body_sub.members.len(), 30);
+        assert_eq!(body_sub.label_key.as_deref(), Some("bathroom"));
+        let body_base = by_name("修长美腿");
+        assert_eq!(body_base.members.len(), 10, "photos without a qualifying background stay in the body scene");
+        let bust = by_name("小巧胸型");
+        assert_eq!(bust.members.len(), 40);
+        assert!(
+            clusters.iter().all(|cluster| cluster.name.as_deref() != Some("小巧胸型 · 浴室")),
+            "background features must not leak into another body bucket"
+        );
+    }
+
 }
 
 /// Engineering probe for the scene-naming rework: prints, for the largest

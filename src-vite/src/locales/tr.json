@@ -2023,7 +2023,7 @@
         "confirm_ok": "Onayla ve indir",
         "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
         "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
-        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR{'@'}FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
         "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Kullanılan model ve algoritma",

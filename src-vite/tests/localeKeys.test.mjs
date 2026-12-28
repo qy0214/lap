@@ -54,3 +54,26 @@ test('no locale falls further behind the English key set than its baseline', () 
     );
   }
 });
+
+function messageStrings(node, path, out) {
+  if (typeof node === 'string') {
+    out.push([path, node]);
+  } else if (node && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      messageStrings(value, path ? `${path}.${key}` : key, out);
+    }
+  }
+  return out;
+}
+
+test('locale messages escape literal @ (vue-i18n linked-message syntax)', () => {
+  for (const file of fs.readdirSync(DIR).filter((name) => name.endsWith('.json'))) {
+    const data = JSON.parse(fs.readFileSync(new URL(file, DIR), 'utf8'));
+    for (const [path, message] of messageStrings(data, '', [])) {
+      // A bare `@` starts a vue-i18n linked message and makes the whole
+      // template fail to compile at render time; literal ones use `{'@'}`.
+      const stripped = message.replaceAll("{'@'}", '');
+      assert.ok(!stripped.includes('@'), `${file} ${path} has an unescaped @: ${message}`);
+    }
+  }
+});

@@ -2023,7 +2023,7 @@
         "confirm_ok": "同意並下載",
         "ultra_name": "超精細檔（antelopev2）—— 可選下載",
         "ultra_desc": "SCRFD-10GF 偵測 + ArcFace ResNet100（glintr100）嵌入。最高精度優先，約 361 MB。",
-        "ultra_bench": "基準：ArcFace R100（antelopev2）在 IJB-C TAR@FAR=1e-4 公開評測約 96–97.5%（InsightFace 指南）；精度高於 R50，但下載與索引較慢。",
+        "ultra_bench": "基準：ArcFace R100（antelopev2）在 IJB-C TAR{'@'}FAR=1e-4 公開評測約 96–97.5%（InsightFace 指南）；精度高於 R50，但下載與索引較慢。",
         "ultra_label": "超精細"
       },
       "model_algo_title": "使用的模型與演算法",

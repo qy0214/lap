@@ -510,3 +510,10 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **情景增强档重算失败修复**：根因 `load_scene_vectors` 增强分支写成 `WHERE e.model = ?1 AND {}`，而 `visible_conditions()` 自带前导 ` AND `（`album_filter_sql` 返回 ` AND ...`），拼接出 `AND AND` 语法错误——补算完 108k 向量后聚类立即失败且后端无日志、旧情景保留；改为 `WHERE e.model = ?1 {}`，新增回归测试 `enhanced_vectors_load_from_the_embedding_table`；真实库只读副本实测 108,452 条向量 → 87 个聚类 / 91,264 张分配，自动命名正常。
 - **情景重建后自动刷新**：`Scene.vue` 重建结束调用 `sceneBrowse.invalidateClusters()`，场景网格无需切换页面即重新拉取聚类；新增组件测试 `sceneSidebar.test.js`。
 - **门禁**：Rust 串行 666 passed / 0 failed / 17 ignored、clippy `-D warnings` 0、前端 typecheck×3 = 0、`test:all` 574、组件 18 文件 / 95 用例、`test:locales` 2。版本保持 0.0.12。
+
+### 9.20 设置页空白修复 + 情景聚类人体写真自适应模式（2026-12-29，同版本 0.0.12 再重建）
+
+- **设置页「组件与模型」空白**：根因语言包 `ultra_bench` 文案含裸 `@`（`TAR@FAR=1e-4`），vue-i18n 将 `@` 当链接消息解析失败抛 `SyntaxError`（错误码 10），整页渲染中断；19 个语言包全部转义为 `TAR{'@'}FAR`，`localeKeys.test.mjs` 新增裸 `@` 扫描防回归。
+- **情景聚类自适应模式**：按库内容自动判断——采样照片的最高 z 标签若 ≥50% 属于 fashion/body 家族，判定为人体写真库并启用 glamour 模式：身体特质（body 家族）按“库内标准化 z（每标签减库均值除库标准差）”取最大者为主分类；背景特征（indoor/landscape/city 家族）按原始余弦取最强且库内标准化 ≥0.75、库内占比 ≥1% 的标签为次级分类，每身体桶最多 5 个背景子场景（共识 ≥4% 且 ≥30 张，剩余进基础场景）；其它图库保持原 general 逻辑不变。
+- **真实库只读副本实测**：108,452 张 → 检测 glamour（share 97%），173 个场景（28 个身体主场景 + 145 个身体·背景子场景，如 金发·摄影棚、水润光泽·浴室、修长美腿·摄影棚），0 未分类，全部自动命名。
+- **门禁**：Rust 串行 668 passed / 0 failed / 17 ignored、clippy `-D warnings` 0；前端 typecheck×3 = 0、`test:all` 574、组件 95、locales 2。版本保持 0.0.12。
