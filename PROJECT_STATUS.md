@@ -484,7 +484,7 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 
 **门禁（本轮收尾状态）**：Rust 串行 **659 passed / 0 failed / 15 ignored**、clippy `-D warnings` 0、unwrap 153 ≤ 154、cast 33/37/52 持平、前端 typecheck 0、组件 17 文件 / 94 用例、`test:all` 通过、浏览器 e2e 15 项、前端 build 通过。版本号升至 **0.0.12**（Cargo.toml / tauri.conf.json / package.json）。
 
-### 9.18 v0.0.13 情景命名 A 方案 + B 方案（SigLIP 2 增强档）落地（2026-12-29）
+### 9.18 情景命名 A 方案 + B 方案（SigLIP 2 增强档）落地（2026-12-29，未迭代版本号/未发版）
 
 **背景**：0.0.12 的 166 个情景里大量限定词荒谬（内衣写真 · 书籍 / 表情包梗图 / 雨林 / 网页…）。实测探针（.verify/naming_probe 与 python 脚本）：几何 2-means 子簇本身无语义类名，旧限定词来自质心原始余弦 argmax；真实库里「桶内对比」也只有 0.005–0.015 的噪声级差，且内置英文 CLIP 的提示词里混入中文模板（`一张{…}的照片`）被切成噪声 token 污染 1/4 标签向量。
 
