@@ -434,3 +434,19 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **TTA 批量推理**（hotfix 4）：每脸 2–3 次嵌入 Run 合并为一次 (N,3,112,112) 批量调用；模型无动态 batch 轴时每 worker 探测一次自动回落；`LAP_FACE_EMBED_BATCH=0` 关闭；输入等价性单测覆盖。动机：高精度档（det_10g + R50）独显实测个位数张/秒——DirectML/CUDA 每次调用的固定上传/同步开销对单 112×112 输入远超 R50 计算量。
 - **发布**：v0.0.11 同 tag 热修 ×4（资产 --clobber + latest.json 重签回验一致）；Release 页与 README 主页均按用户要求精简（README 迭代表 11 行 → 6 行阶段分组）。
 - **门禁**：Rust 串行 644/0（+2 新单测）、clippy 0、前端 94 组件 + 573 node + build + typecheck 全绿。已知遗留：并行测试下 DB_MIGRATION_IN_PROGRESS 全局闸门造成 ~21 个跨测试干扰失败（HEAD 基线即存在，非本次引入，串行全绿）。
+
+### 9.14 0.0.11 重打包与缩略图变慢归因（2026-12-28 晚）
+
+- **打包检查**：`src-tauri/target/release/Lap.exe`（19:20:30）已含 `2759703e`（19:08 源码）之后的最新代码；但当时的 **MSI 是 17:00:54、绿色包是 12-26 23:11 的旧产物**，都不含场景聚类重构与 async 命令修复 → 已重打。
+- **重打过程**：`pnpm` 走 `.tools/pnpm.CMD`；tauri CLI 用 `C:\Users\Admin\Desktop\SnapSift\node_modules\@tauri-apps\cli\tauri.js`（2.10.1）。
+  - MSI：`dist` 前端 → `tauri build --bundles msi`（7m42s）→ `LAP Performance Experiment_0.0.11_x64_en-US.msi`（19:32:13，210.1 MB）
+  - NSIS：`tauri build --bundles nsis` → `LAP Performance Experiment_0.0.11_x64-setup.exe`（19:43:30，181.1 MB）
+  - 绿色包：`scripts/make_portable_windows.ps1 -Version 0.0.11` → `dist/LAP-Performance-Experiment-0.0.11-win-x64-portable.zip`（19:32:54，210 MB）
+  - 三次构建最后都报 `A public key has been found, but no private key`（`createUpdaterArtifacts=true` 需要 `TAURI_SIGNING_PRIVATE_KEY`）——**产物已生成，签名按用户要求不做**，退出码 1 忽略即可。
+- **工作区清理**：删除了未跟踪的 `src-vite/dist_old_1/2/3`（旧前端构建残留，2–4 MB/个）。
+- **缩略图"越扫越慢"归因（scan-timing.log 12-27 17:00–17:05 那次导入）**：
+  - `rate` 132 → 74 张/秒，`avg_thumb` 19 → **112 ms**（累计均值），`avg_permit_wait` 73 → 158 ms，`avg_lock` 稳定 46–54 ms、`busy=0`。
+  - 不是锁、不是缓存库写入退化：库内图片分辨率差异极大——按顶层目录字母序抽样，**有的段平均 50 MP、最大 151 MP**（`DecompressionBombWarning` 触发），有的段只有 4–16 MP；
+  - 实测缩放解码（`im.draft` + `thumbnail(512)`）：**>80 MP 约 403 ms/张，3–8 MP 约 12 ms/张**（33 倍）。
+  - 结论：`avg_thumb` 上升是**扫描推进到超高分辨率目录**的内容效应，不是泄漏或退化；`permit_wait` 同步上升是任务变长后排队所致。
+  - 可选的后续优化：对超过阈值像素量的源图走"生成阶段直接用更粗的缩放档"（libjpeg 仍需全量熵解码，收益有限）或把这类目录排在后台低优先级；当前不违反任何门禁，仅记录结论。
