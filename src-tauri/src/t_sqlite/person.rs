@@ -96,15 +96,16 @@ impl Person {
 
         let persons_iter = stmt
             .query_map([], |row| {
-                let thumb_data: Option<Vec<u8>> = row.get(3)?;
-                let thumbnail = thumb_data
-                    .as_ref()
-                    .map(|data| general_purpose::STANDARD.encode(data));
+                // List payloads deliberately carry no thumbnail bytes: a large
+                // library encodes thousands of crops into one JSON response,
+                // which froze the UI on the serialization/parse path. Covers
+                // stream through the thumb:// protocol (person/{library}/{id})
+                // as the grid renders them.
                 Ok(Self {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     count: row.get(2)?,
-                    thumbnail,
+                    thumbnail: None,
                     reviewed_at: row.get(4)?,
                 })
             })
@@ -229,7 +230,7 @@ impl Person {
             _ => name_asc,
         };
         let query = format!(
-            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail, p.reviewed_at
+            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.reviewed_at
              FROM persons p
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
@@ -242,15 +243,13 @@ impl Person {
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let persons_iter = stmt
             .query_map(params![search, search_pattern, (limit + 1) as i64, request.offset as i64], |row| {
-                let thumb_data: Option<Vec<u8>> = row.get(3)?;
+                // No thumbnail bytes in list payloads — see get_all.
                 Ok(Self {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     count: row.get(2)?,
-                    thumbnail: thumb_data
-                        .as_ref()
-                        .map(|data| general_purpose::STANDARD.encode(data)),
-                    reviewed_at: row.get(4)?,
+                    thumbnail: None,
+                    reviewed_at: row.get(3)?,
                 })
             })
             .map_err(|e| e.to_string())?;

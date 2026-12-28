@@ -151,11 +151,13 @@
             @contextmenu.prevent="openCellMenu(cluster, $event)"
           >
             <img
-              v-if="cluster.thumbnail"
-              :src="'data:image/jpeg;base64,' + cluster.thumbnail"
+              v-if="!thumbFailed.has(cluster.id)"
+              :src="getPersonThumbUrl(cluster.id)"
               class="w-full h-full object-cover"
               loading="lazy"
+              decoding="async"
               alt=""
+              @error="thumbFailed.add(cluster.id)"
             />
             <div v-else class="w-full h-full flex items-center justify-center">
               <IconPerson class="w-8 h-8 text-base-content/30" />
@@ -292,6 +294,7 @@ import {
   listenSceneFinished,
 } from '@/common/api';
 import { useToast } from '@/common/toast';
+import { getPersonThumbUrl } from '@/common/utils';
 import { i18n } from '@/common/i18n';
 
 type Cluster = {
@@ -326,6 +329,9 @@ const hasMore = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const selectedIds = ref<Set<number>>(new Set());
+// Cover URLs that failed to load (no face crop stored yet) fall back to the
+// placeholder icon; tracked per person so the img is not retried forever.
+const thumbFailed = ref<Set<number>>(new Set());
 const viewMode = ref<'grid' | 'sphere'>('grid');
 const scenarioMode = ref(false);
 const scenarioClusters = ref<any[]>([]);
@@ -451,6 +457,7 @@ async function loadClusters(reset = true) {
     // query, so they must not survive into the new result.
     clusters.value = [];
     hasMore.value = false;
+    thumbFailed.value = new Set();
   } else {
     loadingMore.value = true;
   }

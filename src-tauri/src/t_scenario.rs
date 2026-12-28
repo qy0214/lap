@@ -531,7 +531,20 @@ fn persist_scene_clusters(
                 name = Some(format!("{base} {}", *count));
             }
         }
-        let cover = members.iter().copied().min().unwrap_or(0);
+        // Prefer a cover whose thumbnail already exists so the scene grid
+        // renders instantly; fall back to the lowest member id (its cover
+        // then generates on demand through the thumb:// protocol).
+        let cover = members
+            .iter()
+            .copied()
+            .find(|file_id| {
+                crate::t_sqlite::AThumb::fetch(*file_id)
+                    .ok()
+                    .flatten()
+                    .map(|thumb| thumb.thumb_data.is_some())
+                    .unwrap_or(false)
+            })
+            .unwrap_or_else(|| members.iter().copied().min().unwrap_or(0));
         let result = conn.execute(
             "INSERT INTO scenes (name, name_source, reviewed_at, cover_file_id, created_at)
              VALUES (?1, 1, NULL, ?2, ?3)",
@@ -671,18 +684,32 @@ pub fn get_scene_clusters() -> Result<Vec<SceneCluster>, String> {
 
 pub fn get_scene_clusters_on_conn(conn: &Connection) -> Result<Vec<SceneCluster>, String> {
     let visible = visible_conditions();
+    // Cover preference: a stored cover whose thumbnail exists wins (instant
+    // render); otherwise the first member that has a thumbnail; otherwise the
+    // stored/first member as before (its thumbnail streams in on demand via
+    // the thumb:// protocol's generate-on-request path).
+    let has_thumb = "EXISTS (SELECT 1 FROM athumbs t WHERE t.file_id = {file} \
+                     AND t.error_code = 0 AND t.thumb_data IS NOT NULL)";
     let sql = format!(
         "SELECT s.id, s.name, COALESCE(s.name_source, 1), s.reviewed_at,
                 (SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id
                  WHERE a.scene_id = s.id {visible}) AS photo_count,
-                COALESCE(s.cover_file_id, (
-                    SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
-                    WHERE a.scene_id = s.id {visible}
-                    ORDER BY a.id ASC LIMIT 1
-                ), 0) AS cover_file_id
+                COALESCE(
+                    CASE WHEN s.cover_file_id IS NOT NULL AND {has_thumb_cover}
+                         THEN s.cover_file_id END,
+                    (SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
+                     WHERE a.scene_id = s.id {visible} AND {has_thumb_member}
+                     ORDER BY a.id ASC LIMIT 1),
+                    s.cover_file_id,
+                    (SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
+                     WHERE a.scene_id = s.id {visible}
+                     ORDER BY a.id ASC LIMIT 1),
+                    0) AS cover_file_id
          FROM scenes s
          ORDER BY photo_count DESC, s.id ASC",
-        visible = visible
+        visible = visible,
+        has_thumb_cover = has_thumb.replace("{file}", "s.cover_file_id"),
+        has_thumb_member = has_thumb.replace("{file}", "a.id"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -703,23 +730,17 @@ pub fn get_scene_clusters_on_conn(conn: &Connection) -> Result<Vec<SceneCluster>
         .into_iter()
         .filter(|(_, _, _, _, photo_count, _)| *photo_count > 0)
         .map(|(id, name, name_source, reviewed_at, photo_count, cover_file_id)| {
-            let cover = cover_file_id.max(0);
-            let thumbnail = if cover > 0 {
-                crate::t_sqlite::AThumb::fetch(cover)
-                    .ok()
-                    .flatten()
-                    .and_then(|thumb| thumb.thumb_data_base64)
-            } else {
-                None
-            };
             SceneCluster {
                 id: id.max(0) as u64,
                 name: name.unwrap_or_default(),
                 name_source,
                 reviewed: reviewed_at.is_some(),
                 photo_count,
-                cover_file_id: cover,
-                thumbnail,
+                cover_file_id: cover_file_id.max(0),
+                // Thumbnails are no longer inlined: the grid streams covers
+                // through thumb://, so a fresh cluster list stays a few KB
+                // regardless of library size.
+                thumbnail: None,
             }
         })
         .collect())
@@ -768,7 +789,8 @@ mod tests {
                 created_at INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE albums (id INTEGER PRIMARY KEY, name TEXT, path TEXT, file_types INTEGER DEFAULT 7, small_image_filter INTEGER DEFAULT 0, excluded_folders TEXT DEFAULT '[]');
              CREATE TABLE afolders (id INTEGER PRIMARY KEY, album_id INTEGER, name TEXT, path TEXT, is_excluded_from_search INTEGER DEFAULT 0);
-             CREATE TABLE afiles (id INTEGER PRIMARY KEY, folder_id INTEGER, name TEXT, taken_date INTEGER, file_type INTEGER DEFAULT 1, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, live_photo_video_id INTEGER, is_excluded_from_search INTEGER DEFAULT 0, metadata_pending INTEGER DEFAULT 0, is_offline INTEGER DEFAULT 0, duration REAL DEFAULT 0, embeds BLOB, scene_id INTEGER);",
+             CREATE TABLE afiles (id INTEGER PRIMARY KEY, folder_id INTEGER, name TEXT, taken_date INTEGER, file_type INTEGER DEFAULT 1, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, live_photo_video_id INTEGER, is_excluded_from_search INTEGER DEFAULT 0, metadata_pending INTEGER DEFAULT 0, is_offline INTEGER DEFAULT 0, duration REAL DEFAULT 0, embeds BLOB, scene_id INTEGER);
+             CREATE TABLE athumbs (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL UNIQUE, error_code INTEGER NOT NULL DEFAULT 0, thumb_data BLOB, thumb_size INTEGER);",
         )
         .unwrap();
         conn.execute("INSERT INTO albums (id, name, path) VALUES (1, 'lib', 'D:/lib')", [])
@@ -906,5 +928,40 @@ mod tests {
         assert_eq!(clusters[0].cover_file_id, 1);
         assert!(!clusters[0].reviewed);
         assert_eq!(clusters[1].photo_count, 2);
+    }
+
+    /// The cover prefers a member whose thumbnail already exists: a cover
+    /// without one used to render as "no cover" until its thumbnail happened
+    /// to be generated.
+    #[test]
+    fn cover_prefers_member_with_thumbnail() {
+        let conn = fixture();
+        conn.execute(
+            "INSERT INTO scenes (id, name, name_source, cover_file_id, created_at)
+             VALUES (1, '海滩', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        for id in 1..=3 {
+            conn.execute(
+                "INSERT INTO afiles (id, folder_id, scene_id) VALUES (?1, 1, 1)",
+                params![id],
+            )
+            .unwrap();
+        }
+        // Only member 2 has a thumbnail; member 1 is the stored cover.
+        conn.execute(
+            "INSERT INTO athumbs (file_id, error_code, thumb_data) VALUES (2, 0, ?1)",
+            params![b"jpeg".as_slice()],
+        )
+        .unwrap();
+        let clusters = get_scene_clusters_on_conn(&conn).unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].cover_file_id, 2);
+        // A failed thumbnail does not count as an existing one.
+        conn.execute("UPDATE athumbs SET error_code = 1 WHERE file_id = 2", [])
+            .unwrap();
+        let clusters = get_scene_clusters_on_conn(&conn).unwrap();
+        assert_eq!(clusters[0].cover_file_id, 1);
     }
 }

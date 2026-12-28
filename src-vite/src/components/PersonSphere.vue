@@ -31,11 +31,14 @@
       @click.stop="onClick(node.cluster.id, $event)"
     >
       <img
-        v-if="node.cluster.thumbnail"
-        :src="'data:image/jpeg;base64,' + node.cluster.thumbnail"
+        v-if="!thumbFailed.has(node.cluster.id)"
+        :src="getPersonThumbUrl(node.cluster.id)"
         class="w-full h-full rounded-full object-cover"
+        loading="lazy"
+        decoding="async"
         alt=""
         draggable="false"
+        @error="thumbFailed.add(node.cluster.id)"
       />
       <IconPerson v-else class="w-1/2 h-1/2 text-base-content/30" />
       <span
@@ -66,12 +69,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { IconPerson } from '@/common/icons';
+import { getPersonThumbUrl } from '@/common/utils';
 
 const props = defineProps({
   clusters: { type: Array as () => any[], default: () => [] },
   selectedIds: { type: Object as () => Set<number>, default: () => new Set() },
 });
 const emit = defineEmits(['open-person', 'toggle-select']);
+// Covers whose crop is not stored yet fall back to the icon.
+const thumbFailed = ref<Set<number>>(new Set());
 
 const yaw = ref(0.35);
 const pitch = ref(0.2);

@@ -654,6 +654,29 @@ export function getThumbUrl(
   return query ? `${base}?${query}` : base;
 }
 
+/**
+ * Streaming URL for a face-cluster cover (person grid / sphere). The bytes
+ * never ride in the cluster list JSON — the protocol handler serves the
+ * stored crop and generates it on demand when missing.
+ */
+export function getPersonThumbUrl(personId: number | null | undefined, bustCache = false): string {
+  if (!personId || personId <= 0) return '';
+  const scheme = isWin ? 'http://thumb.localhost' : 'thumb://localhost';
+  const base = `${scheme}/person/${_thumbLibraryId}/${personId}`;
+  return bustCache ? `${base}?t=${Date.now()}` : base;
+}
+
+/**
+ * Streaming URL for a scene-cluster cover. Covers are stored thumbnail bytes,
+ * so this needs neither RAW display params nor the data-URL cache — which
+ * keeps it usable in unit tests without a Pinia store.
+ */
+export function getSceneCoverUrl(fileId: number | null | undefined): string {
+  if (!fileId || fileId <= 0) return '';
+  const scheme = isWin ? 'http://thumb.localhost' : 'thumb://localhost';
+  return `${scheme}/${_thumbLibraryId}/${fileId}`;
+}
+
 export function getPreviewUrl(
   fileId: number | null | undefined,
   filePath?: string | null,

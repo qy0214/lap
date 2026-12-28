@@ -116,12 +116,55 @@ pub fn register_protocols(builder: Builder<Wry>) -> Builder<Wry> {
     builder
         .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
             // URL format: thumb://localhost/{library_id}/{file_id}
+            //             thumb://localhost/person/{library_id}/{person_id}
             // library_id is also used for cache namespace isolation.
             let path = request.uri().path();
             let mut segments = path.trim_start_matches('/').split('/');
-            let library_id = segments.next().unwrap_or("default").to_string();
-            let file_id_str = segments.next().unwrap_or("");
-            let file_id: i64 = file_id_str.parse().unwrap_or(0);
+            let first = segments.next().unwrap_or("").to_string();
+            let second = segments.next().unwrap_or("").to_string();
+
+            if first == "person" {
+                // Face-cluster cover: the person's stored crop (generated and
+                // persisted on demand so a rebuilt cluster list renders even
+                // when the thumbnail was never stored).
+                let library_id = second;
+                let person_id: i64 = segments.next().unwrap_or("").parse().unwrap_or(0);
+                if library_id.is_empty() || person_id <= 0 {
+                    responder.respond(text_response(
+                        http::StatusCode::BAD_REQUEST,
+                        "invalid person_id",
+                    ));
+                    return;
+                }
+                tauri::async_runtime::spawn(async move {
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        crate::t_cmds::with_current_library(&library_id, || {
+                            crate::t_sqlite::Person::get_thumbnail(person_id)
+                        })
+                    })
+                    .await;
+                    responder.respond(match result {
+                        Ok(Ok(Some(base64))) => {
+                            use base64::Engine as _;
+                            match base64::engine::general_purpose::STANDARD.decode(base64) {
+                                Ok(data) => image_response(data),
+                                Err(_) => text_response(
+                                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    "corrupt person thumbnail",
+                                ),
+                            }
+                        }
+                        _ => text_response(
+                            http::StatusCode::NOT_FOUND,
+                            "person thumbnail unavailable",
+                        ),
+                    });
+                });
+                return;
+            }
+
+            let library_id = first;
+            let file_id: i64 = second.parse().unwrap_or(0);
 
             if library_id.is_empty() || file_id <= 0 {
                 responder.respond(text_response(
