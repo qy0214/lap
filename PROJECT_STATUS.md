@@ -503,3 +503,10 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 **离线校准（500 张真实样本，SigLIP2 vision fp32 + text int8，190 标签）**：① 属性家族会抢占主桶（小巧胸型/臀部特写等成为场景）→ 增强档主标签 argmax 排除 `body`/`framing`/`style`，它们只能作次要标签；② SigLIP 分数分布更平：题材主标签 z p10≈1.96 / p50≈2.32，阈值 2.5 只接受 30% 照片 → 增强档接受阈值单独设为 2.0（≈87%，与标准档相当）；③ 模拟命名：`人体艺术` 305、`人体艺术 · 小巧胸型` 90、`人体艺术 · 内衣写真` 69、`人体艺术 · 私房写真` 36、`内衣写真 · 私房写真` 24、`泳衣`/`私房写真`… 无荒谬名。vision int8 在本机 ORT 1.22 缺 ConvInteger 内核 → 模型包 vision 改 fp32（355MB）+ text int8（270MB）+ tokenizer（33MB）≈ 630MB。
 
 **门禁**：Rust 664+/0（含新增 t_scene_pack 4 测与 t_scenario 15 测）、clippy `-D warnings` 0、unwrap ≤154、cast 33/37/52、前端 typecheck 0、组件 94、test:all 574、locales 通过、浏览器 e2e 15 项、前端 build 通过。
+
+### 9.19 R100 超精细档 + 情景增强档重算修复（2026-12-29，同版本 0.0.12 重建发布）
+
+- **R100 超精细档（antelopev2）**：人脸档位新增 `ultra`（`scrfd_10g_bnkps.onnx` + `glintr100.onnx`，行标签 `r100`，默认 epsilon 0.45）；模型包 `PACK_ULTRA` 从 InsightFace 官方 `antelopev2.zip`（SHA-256 钉扎，360,662,982 字节）按需下载，许可确认后安装；后端 `t_common` 档位辅助函数 + `t_face` 加载/索引/清理、`bench`/`dump`/`eval` CLI 支持 `--profile ultra`；前端人物菜单新增「超精细索引」、设置页超精细档说明/模型包状态/下载/移除、19 语言新增 6 个 key；THIRD_PARTY_NOTICES 增列 antelopev2 权重。
+- **情景增强档重算失败修复**：根因 `load_scene_vectors` 增强分支写成 `WHERE e.model = ?1 AND {}`，而 `visible_conditions()` 自带前导 ` AND `（`album_filter_sql` 返回 ` AND ...`），拼接出 `AND AND` 语法错误——补算完 108k 向量后聚类立即失败且后端无日志、旧情景保留；改为 `WHERE e.model = ?1 {}`，新增回归测试 `enhanced_vectors_load_from_the_embedding_table`；真实库只读副本实测 108,452 条向量 → 87 个聚类 / 91,264 张分配，自动命名正常。
+- **情景重建后自动刷新**：`Scene.vue` 重建结束调用 `sceneBrowse.invalidateClusters()`，场景网格无需切换页面即重新拉取聚类；新增组件测试 `sceneSidebar.test.js`。
+- **门禁**：Rust 串行 666 passed / 0 failed / 17 ignored、clippy `-D warnings` 0、前端 typecheck×3 = 0、`test:all` 574、组件 18 文件 / 95 用例、`test:locales` 2。版本保持 0.0.12。

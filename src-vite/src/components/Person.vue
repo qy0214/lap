@@ -605,6 +605,12 @@ const personPanelMenuItems = computed(() => [
     action: () => clickIndexFaces('accurate'),
     disabled: isIndexing.value,
   },
+  {
+    label: localeMsg.value.menu.person.index_faces_ultra,
+    icon: IconUpdate,
+    action: () => clickIndexFaces('ultra'),
+    disabled: isIndexing.value,
+  },
   { label: "-", action: null },
   {
     label: localeMsg.value.menu.person.reset_index,
@@ -979,10 +985,11 @@ async function clickIndexFaces(modelProfile?: string) {
   try {
     // Get cluster threshold from array using index
     const face = config.settings.face;
-    // The accurate profile (ArcFace R50) clusters tighter: its genuine-pair
-    // similarity distribution sits higher, so the fast-profile thresholds
-    // would over-merge. Pass the backend default by omitting the epsilon.
-    const useProfileDefaults = modelProfile === 'accurate';
+    // The accurate (ArcFace R50) and ultra (ArcFace R100) profiles cluster
+    // tighter: their genuine-pair similarity distribution sits higher, so the
+    // fast-profile thresholds would over-merge. Pass the backend default by
+    // omitting the epsilon.
+    const useProfileDefaults = modelProfile === 'accurate' || modelProfile === 'ultra';
     const thresholdIndex = face?.clusterThresholdIndex ?? 2; // Default: Medium (index 2)
     // Use getter for thresholds to ensure we get the latest values, even if state is old
     const thresholds = config.faceClusterThresholds ?? [0.42, 0.52, 0.60, 0.68];
@@ -1023,8 +1030,12 @@ const modelPackPercent = computed<number | null>(() => {
 async function ensureFaceModelPack(modelProfile?: string): Promise<boolean> {
   try {
     const status = await faceModelPackStatus();
-    const pack = modelProfile === 'accurate' ? 'accurate' : 'fast';
-    const installed = modelProfile === 'accurate' ? status.accurate_installed : status.fast_installed;
+    const pack = modelProfile === 'ultra' ? 'ultra' : modelProfile === 'accurate' ? 'accurate' : 'fast';
+    const installed = pack === 'ultra'
+      ? status.ultra_installed
+      : pack === 'accurate'
+        ? status.accurate_installed
+        : status.fast_installed;
     if (installed) {
       return true;
     }

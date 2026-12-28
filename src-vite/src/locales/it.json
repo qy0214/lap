@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Clustering",
       "scene_phase_naming": "Denominazione",
       "scenario_unnamed": "Scena senza nome",
-      "scenario_no_cover": "Nessuna copertina"
+      "scenario_no_cover": "Nessuna copertina",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Rinomina",
@@ -2019,13 +2020,18 @@
         "failed": "Operazione sul pacchetto modelli facciali non riuscita.",
         "confirm_title": "Scarica pacchetto modelli facciali",
         "confirm_message": "I pesi provengono dalle release GitHub ufficiali di InsightFace. La licenza è solo per ricerca non commerciale; scaricando accetti tali termini. Dopo il download viene verificato un SHA-256 bloccato prima dell'uso.",
-        "confirm_ok": "Accetta e scarica"
+        "confirm_ok": "Accetta e scarica",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Modello e algoritmo utilizzati",
       "model_algo_fast": "Standard: rilevatore SCRFD-500MF + embedding MobileFaceNet (similarità coseno 512-dim) — gli stessi modelli forniti da Lap upstream.",
       "model_algo_acc": "Alta precisione: rilevatore SCRFD-10GF + embedding ArcFace ResNet50 — usato da «Indicizzazione ad alta precisione»; scarica prima il pacchetto su «Componenti e modelli».",
       "threshold_meaning": "La soglia è il raggio di fusione del clustering (distanza coseno; il numero dopo ogni opzione): più bassa = più rigorosa — più persone, meno fusioni errate; più alta = più permissiva.",
-      "threshold_indep": "Il modello decide «chi è chi»; la soglia decide «quanta somiglianza conta come la stessa persona». Sono indipendenti: cambiare modello non modifica mai la tua soglia."
+      "threshold_indep": "Il modello decide «chi è chi»; la soglia decide «quanta somiglianza conta come la stessa persona». Sono indipendenti: cambiare modello non modifica mai la tua soglia.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Informazioni",

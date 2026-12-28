@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Đang phân cụm",
       "scene_phase_naming": "Đang đặt tên",
       "scenario_unnamed": "Cảnh chưa đặt tên",
-      "scenario_no_cover": "Không có bìa"
+      "scenario_no_cover": "Không có bìa",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Đổi tên",
@@ -2019,13 +2020,18 @@
         "failed": "Thao tác với gói mô hình khuôn mặt thất bại.",
         "confirm_title": "Tải gói mô hình khuôn mặt",
         "confirm_message": "Trọng số đến từ bản phát hành GitHub chính thức của InsightFace. Giấy phép chỉ dành cho nghiên cứu phi thương mại; việc tải xuống đồng nghĩa chấp nhận các điều khoản đó. Sau khi tải, sẽ kiểm tra SHA-256 cố định trước khi sử dụng.",
-        "confirm_ok": "Đồng ý và tải xuống"
+        "confirm_ok": "Đồng ý và tải xuống",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Mô hình và thuật toán đang dùng",
       "model_algo_fast": "Tiêu chuẩn: bộ phát hiện SCRFD-500MF + embedding MobileFaceNet (độ tương đồng cosine 512 chiều) — cùng mô hình mà Lap thượng nguồn kèm theo.",
       "model_algo_acc": "Chính xác cao: bộ phát hiện SCRFD-10GF + embedding ArcFace ResNet50 — dùng cho „Lập chỉ mục chính xác cao“; hãy tải gói trước tại „Thành phần và mô hình“.",
       "threshold_meaning": "Ngưỡng là bán kính gộp của phân cụm (khoảng cách cosine; số sau mỗi lựa chọn): thấp hơn = nghiêm ngặt hơn — nhiều người hơn, ít gộp sai hơn; cao hơn = nới lỏng hơn.",
-      "threshold_indep": "Mô hình quyết định „ai là ai“; ngưỡng quyết định „giống nhau bao nhiêu thì tính là cùng một người“. Hai thứ độc lập: đổi mô hình không bao giờ đổi ngưỡng của bạn."
+      "threshold_indep": "Mô hình quyết định „ai là ai“; ngưỡng quyết định „giống nhau bao nhiêu thì tính là cùng một người“. Hai thứ độc lập: đổi mô hình không bao giờ đổi ngưỡng của bạn.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Giới thiệu",

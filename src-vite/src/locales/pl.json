@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Klastrowanie",
       "scene_phase_naming": "Nazywanie",
       "scenario_unnamed": "Scena bez nazwy",
-      "scenario_no_cover": "Brak okładki"
+      "scenario_no_cover": "Brak okładki",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Zmień nazwę",
@@ -2019,13 +2020,18 @@
         "failed": "Operacja na pakiecie modeli twarzy nie powiodła się.",
         "confirm_title": "Pobierz pakiet modeli twarzy",
         "confirm_message": "Wagi pochodzą z oficjalnych wydań InsightFace na GitHub. Licencja dotyczy wyłącznie badań niekomercyjnych; pobierając, akceptujesz te warunki. Po pobraniu przed użyciem wykonywana jest weryfikacja SHA-256.",
-        "confirm_ok": "Zgadzam się i pobieram"
+        "confirm_ok": "Zgadzam się i pobieram",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Używany model i algorytm",
       "model_algo_fast": "Standard: detektor SCRFD-500MF + embedding MobileFaceNet (podobieństwo cosinusowe 512-wym.) — te same modele, które dołącza Lap (upstream).",
       "model_algo_acc": "Wysoka dokładność: detektor SCRFD-10GF + embedding ArcFace ResNet50 — dla „Indeksowania wysokiej dokładności”; najpierw pobierz pakiet na „Komponenty i modele”.",
       "threshold_meaning": "Próg to promień łączenia w klastrowaniu (odległość cosinusowa; liczba po każdej opcji): niższy = surowiej — więcej osób, mniej błędnych połączeń; wyższy = luźniej.",
-      "threshold_indep": "Model decyduje „kto jest kim”; próg decyduje „jak duże podobieństwo oznacza tę samą osobę”. Są niezależne: zmiana modelu nigdy nie zmienia Twojego progu."
+      "threshold_indep": "Model decyduje „kto jest kim”; próg decyduje „jak duże podobieństwo oznacza tę samą osobę”. Są niezależne: zmiana modelu nigdy nie zmienia Twojego progu.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Informacje",

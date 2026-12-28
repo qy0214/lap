@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Kümeleme",
       "scene_phase_naming": "Adlandırma",
       "scenario_unnamed": "İsimsiz sahne",
-      "scenario_no_cover": "Kapak yok"
+      "scenario_no_cover": "Kapak yok",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Yeniden adlandır",
@@ -2019,13 +2020,18 @@
         "failed": "Yüz model paketi işlemi başarısız oldu.",
         "confirm_title": "Yüz model paketi indir",
         "confirm_message": "Ağırlıklar InsightFace resmi GitHub sürümlerinden sağlanır. Lisansları yalnızca ticari olmayan araştırma içindir; indirerek bu koşulları kabul edersiniz. İndirmeden sonra kullanım öncesinde sabitlenmiş SHA-256 doğrulaması yapılır.",
-        "confirm_ok": "Onayla ve indir"
+        "confirm_ok": "Onayla ve indir",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Kullanılan model ve algoritma",
       "model_algo_fast": "Standart: SCRFD-500MF dedektörü + MobileFaceNet embedding (512-boyutlu kosinüs benzerliği) — upstream Lap'ın eklediği modellerle aynı.",
       "model_algo_acc": "Yüksek doğruluk: SCRFD-10GF dedektörü + ArcFace ResNet50 embedding — „Yüksek doğruluklu indeksleme“ tarafından kullanılır; önce „Bileşenler ve modeller“ sayfasından paketi indirin.",
       "threshold_meaning": "Eşik, kümelemedeki birleştirme yarıçapıdır (kosinüs mesafesi; her seçeneğin ardından sayı): düşük = daha katı — daha çok kişi, daha az hatalı birleştirme; yüksek = daha gevşek.",
-      "threshold_indep": "Model „kim kimdir“e karar verir; eşik „ne kadar benzerlik aynı kişi sayılır“a karar verir. İkisi bağımsızdır: model değiştirmek eşiğinizi asla değiştirmez."
+      "threshold_indep": "Model „kim kimdir“e karar verir; eşik „ne kadar benzerlik aynı kişi sayılır“a karar verir. İkisi bağımsızdır: model değiştirmek eşiğinizi asla değiştirmez.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Hakkında",

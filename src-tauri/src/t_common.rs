@@ -147,14 +147,58 @@ pub const EMBEDDING_MODEL: &str = "w600k_mbf.onnx"; // MobileFaceNet (fast profi
 /// High-accuracy profile (buffalo_l): stronger detector + ArcFace ResNet50.
 /// Embeddings are tagged per row (`faces.embedding_model`) so profiles never mix.
 pub const EMBEDDING_MODEL_ACC: &str = "w600k_r50.onnx"; // ArcFace ResNet50
+/// Ultra-fine profile (antelopev2): SCRFD-10GF detector + ArcFace R100 (glintr100).
+pub const DETECTION_MODEL_ULTRA: &str = "scrfd_10g_bnkps.onnx";
+pub const EMBEDDING_MODEL_ULTRA: &str = "glintr100.onnx"; // ArcFace ResNet100
 /// Row tag written to faces.embedding_model for the fast profile.
 pub const EMBEDDING_TAG_FAST: &str = "mbf";
 /// Row tag for the high-accuracy profile.
 pub const EMBEDDING_TAG_ACC: &str = "r50";
-/// Clustering distance epsilon per profile. R50's genuine-pair similarity
-/// distribution sits higher than MBF's, so the accurate profile runs tighter.
+/// Row tag for the ultra-fine profile.
+pub const EMBEDDING_TAG_ULTRA: &str = "r100";
+/// Clustering distance epsilon per profile. R50/R100 genuine-pair similarity
+/// distributions sit higher than MBF's, so those profiles run tighter.
 pub const DEFAULT_EPSILON_FAST: f32 = 0.60;
 pub const DEFAULT_EPSILON_ACC: f32 = 0.45;
+pub const DEFAULT_EPSILON_ULTRA: f32 = 0.45;
+
+/// Normalize a model profile name. Unknown/absent values mean the fast profile,
+/// matching the historical behaviour of `load_models_from_dir_with_ep`.
+pub fn face_profile(profile: Option<&str>) -> &'static str {
+    match profile {
+        Some("accurate") => "accurate",
+        Some("ultra") => "ultra",
+        _ => "fast",
+    }
+}
+
+pub fn profile_embedding_model(profile: &str) -> &'static str {
+    match profile {
+        "ultra" => EMBEDDING_MODEL_ULTRA,
+        "accurate" => EMBEDDING_MODEL_ACC,
+        _ => EMBEDDING_MODEL,
+    }
+}
+
+pub fn profile_embedding_tag(profile: &str) -> &'static str {
+    match profile {
+        "ultra" => EMBEDDING_TAG_ULTRA,
+        "accurate" => EMBEDDING_TAG_ACC,
+        _ => EMBEDDING_TAG_FAST,
+    }
+}
+
+pub fn profile_default_epsilon(profile: &str) -> f32 {
+    match profile {
+        "ultra" => DEFAULT_EPSILON_ULTRA,
+        "accurate" => DEFAULT_EPSILON_ACC,
+        _ => DEFAULT_EPSILON_FAST,
+    }
+}
+
+pub fn profile_is_high_quality(profile: Option<&str>) -> bool {
+    matches!(face_profile(profile), "accurate" | "ultra")
+}
 
 // Quality thresholds - Recommended Values
 pub const MIN_CONFIDENCE: f32 = 0.65; // 0.6-0.7 is standard. 0.65 balances precision/recall.

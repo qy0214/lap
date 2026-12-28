@@ -408,9 +408,9 @@ FFmpeg includes optional third-party codec libraries. Their exact versions and l
 Notice [108]: FFmpeg-COPYING.GPLv2
 Notice [109]: FFmpeg-COPYING.GPLv3
 
-InsightFace pretrained models buffalo_s (det_500m / w600k_mbf) and buffalo_l detector (det_10g) (Native / Assets; Non-commercial research only)
+InsightFace pretrained models buffalo_s (det_500m / w600k_mbf), buffalo_l (det_10g / w600k_r50), and antelopev2 (scrfd_10g_bnkps / glintr100) (Native / Assets; Non-commercial research only)
 https://github.com/deepinsight/insightface#license
-The pretrained model weights have separate terms from the MIT-licensed code. Commercial use requires appropriate authorization from the model rights holders. This restriction applies to ALL bundled InsightFace weights: det_500m, w600k_mbf (buffalo_s) and det_10g (buffalo_l detector). These weights are bundled for local, personal, non-commercial use only and must not be redistributed as part of any public release without authorization.
+The pretrained model weights have separate terms from the MIT-licensed code. Commercial use requires appropriate authorization from the model rights holders. This restriction applies to ALL InsightFace weights used by Lap: det_500m, w600k_mbf (buffalo_s), det_10g, w600k_r50 (buffalo_l), and scrfd_10g_bnkps, glintr100 (antelopev2). Lap does not bundle these weights; they are downloaded on demand from the official InsightFace GitHub releases after the user accepts the license, for local, personal, non-commercial use only, and must not be redistributed as part of any public release without authorization.
 Notice [157]: InsightFace-README.md
 Notice [158]: InsightFace-mirror-README.md
 

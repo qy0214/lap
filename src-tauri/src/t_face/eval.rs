@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "Usage: lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--models <dir>] [--out report.json]";
+pub const USAGE: &str = "Usage: lap face-eval --dir <root> [--folders 40] [--per-folder 5] [--profile fast|accurate|ultra] [--models <dir>] [--out report.json]";
 
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
@@ -44,6 +44,9 @@ pub struct EvalOptions {
     pub folders: usize,
     pub per_folder: usize,
     pub model_dir: Option<PathBuf>,
+    /// Model profile: None/"fast" = buffalo_s, "accurate" = buffalo_l,
+    /// "ultra" = antelopev2 (R100).
+    pub profile: Option<String>,
     /// When set, the aligned 112x112 crops are written here so an offline
     /// embedding model A/B can run on byte-identical inputs.
     pub dump_crops: Option<PathBuf>,
@@ -59,6 +62,7 @@ impl EvalOptions {
             folders: 40,
             per_folder: 5,
             model_dir: None,
+            profile: None,
             dump_crops: None,
             min_conf: 0.0,
         }
@@ -205,7 +209,13 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
     }?;
 
     let mut engine = FaceEngine::new();
-    engine.load_models_from_dir_with_gpu(&model_dir, 4, false, 0)?;
+    engine.load_models_from_dir_with_ep(
+        &model_dir,
+        4,
+        crate::t_ep::EpKind::Cpu,
+        0,
+        options.profile.as_deref(),
+    )?;
 
     let mut probes: Vec<Probe> = Vec::new();
     let mut images = 0usize;
@@ -326,7 +336,9 @@ fn eval_impl(options: &EvalOptions) -> Result<Value, String> {
         "pipeline": {
             "align": if std::env::var("LAP_FACE_LEGACY_ALIGN").is_ok_and(|v| v == "1") { "legacy_box_crop" } else { "arcface_5pt" },
             "plane_order": if std::env::var("LAP_FACE_BGR").is_ok_and(|v| v == "1") { "bgr" } else { "rgb" },
-            "embedding_model": crate::t_common::EMBEDDING_MODEL,
+            "embedding_model": crate::t_common::profile_embedding_model(
+                crate::t_common::face_profile(options.profile.as_deref())
+            ),
         },
         "dataset": {
             "root": options.dir.to_string_lossy(),
@@ -401,6 +413,19 @@ fn parse_args(args: &[String]) -> Result<(EvalOptions, Option<PathBuf>), String>
                     .map_err(|_| format!("--min-conf expects a number\n{USAGE}"))?
             }
             "--models" => options.model_dir = Some(PathBuf::from(next("--models")?)),
+            "--profile" => {
+                let value = next("--profile")?;
+                match value.as_str() {
+                    "fast" => options.profile = None,
+                    "accurate" => options.profile = Some("accurate".to_string()),
+                    "ultra" => options.profile = Some("ultra".to_string()),
+                    other => {
+                        return Err(format!(
+                            "--profile expects fast|accurate|ultra, got {other}\n{USAGE}"
+                        ));
+                    }
+                }
+            }
             "--dump-crops" => {
                 options.dump_crops = Some(PathBuf::from(next("--dump-crops")?))
             }

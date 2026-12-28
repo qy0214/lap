@@ -37,8 +37,10 @@ import { IconUpdate, IconClose, IconMore } from '@/common/icons';
 import { i18n } from '@/common/i18n';
 import { useToast } from '@/common/toast';
 import { getScenarioClusters, listenSceneProgress, cancelSceneIndex, reclusterScenes } from '@/common/api';
+import { useSceneBrowse } from '@/composables/useSceneBrowse';
 
 const toast = useToast();
+const sceneBrowse = useSceneBrowse();
 const clusterCount = ref(0);
 const busy = ref(false);
 const phase = ref('');
@@ -95,6 +97,9 @@ async function clickRebuild() {
     toast.error(`${t('menu.person.scene_failed')}: ${String(error?.message || error)}`);
   } finally {
     busy.value = false;
+    // Re-clustering regenerates the machine scene names; tell the shared grid
+    // to reload so the new names replace the old ones without leaving the page.
+    sceneBrowse.invalidateClusters();
     void refreshCount();
   }
 }

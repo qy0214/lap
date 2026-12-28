@@ -564,6 +564,7 @@
                   <div class="font-medium">{{ $t('settings.face_recognition.model_algo_title') }}</div>
                   <div>{{ $t('settings.face_recognition.model_algo_fast') }}</div>
                   <div>{{ $t('settings.face_recognition.model_algo_acc') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_algo_ultra') }}</div>
                   <div class="mt-1">{{ $t('settings.face_recognition.threshold_meaning') }}</div>
                   <div class="opacity-70">{{ $t('settings.face_recognition.threshold_indep') }}</div>
                 </div>
@@ -905,6 +906,9 @@
                   <div class="mt-1.5 font-medium">{{ $t('settings.face_recognition.model_packs.accurate_name') }}</div>
                   <div>{{ $t('settings.face_recognition.model_packs.accurate_desc') }}</div>
                   <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.accurate_bench') }}</div>
+                  <div class="mt-1.5 font-medium">{{ $t('settings.face_recognition.model_packs.ultra_name') }}</div>
+                  <div>{{ $t('settings.face_recognition.model_packs.ultra_desc') }}</div>
+                  <div class="opacity-70">{{ $t('settings.face_recognition.model_packs.ultra_bench') }}</div>
                   <div class="mt-1.5 opacity-70">{{ $t('settings.face_recognition.model_packs.speed_note') }}</div>
                 </div>
               </div>
@@ -951,6 +955,29 @@
                     class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
                     :disabled="facePackBusy"
                     @click="removeFaceModelPack('accurate')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.remove') }}
+                  </button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xs opacity-60">{{ $t('settings.face_recognition.model_packs.ultra_label') }}</span>
+                  <span
+                    class="text-xs"
+                    :class="facePackStatus?.ultra_installed ? 'text-success' : 'opacity-50'"
+                  >{{ facePackStatus?.ultra_installed ? $t('settings.face_recognition.model_packs.installed') : $t('settings.face_recognition.model_packs.not_installed') }}</span>
+                  <button
+                    v-if="!facePackStatus?.ultra_installed"
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="askInstallFaceModelPack('ultra')"
+                  >
+                    {{ $t('settings.face_recognition.model_packs.download') }}
+                  </button>
+                  <button
+                    v-else
+                    class="btn btn-xs btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                    :disabled="facePackBusy"
+                    @click="removeFaceModelPack('ultra')"
                   >
                     {{ $t('settings.face_recognition.model_packs.remove') }}
                   </button>
@@ -2176,7 +2203,7 @@ async function confirmInstallFaceModelPack() {
   facePackConfirm.value = null;
   if (!pack || facePackBusy.value) return;
   facePackBusy.value = true;
-  const sizeMb = pack === 'accurate' ? 289 : 128;
+  const sizeMb = pack === 'ultra' ? 361 : pack === 'accurate' ? 289 : 128;
   facePackProgress.value = t('settings.face_recognition.model_packs.downloading', { size: sizeMb });
   try {
     await faceModelPackInstall(pack, true);

@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Кластеризація",
       "scene_phase_naming": "Іменування",
       "scenario_unnamed": "Сцена без назви",
-      "scenario_no_cover": "Без обкладинки"
+      "scenario_no_cover": "Без обкладинки",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Перейменувати",
@@ -2019,13 +2020,18 @@
         "failed": "Не вдалося виконати операцію з пакетом моделей облич.",
         "confirm_title": "Завантажити пакет моделей облич",
         "confirm_message": "Ваги надаються офіційними GitHub-релізами InsightFace. Ліцензія — лише некомерційні дослідження; завантажуючи, ви приймаєте ці умови. Після завантаження перед використанням виконується перевірка SHA-256.",
-        "confirm_ok": "Погодитися та завантажити"
+        "confirm_ok": "Погодитися та завантажити",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Використовувані модель та алгоритм",
       "model_algo_fast": "Стандарт: детектор SCRFD-500MF + ембеддинг MobileFaceNet (косинусна близькість, 512-вим.) — ті самі моделі, що постачає оригінальний Lap.",
       "model_algo_acc": "Висока точність: детектор SCRFD-10GF + ембеддинг ArcFace ResNet50 — для «Високоточної індексації»; спершу завантажте пакет на «Компоненти та моделі».",
       "threshold_meaning": "Поріг — радіус об'єднання при кластеризації (косинусна відстань; число після кожного варіанта): нижче = суворіше — більше людей, менше хибних об'єднань; вище = вільніше.",
-      "threshold_indep": "Модель вирішує «хто є хто»; поріг вирішує «наскільки подібним вважати однією особою». Вони незалежні: зміна моделі ніколи не змінює ваш поріг."
+      "threshold_indep": "Модель вирішує «хто є хто»; поріг вирішує «наскільки подібним вважати однією особою». Вони незалежні: зміна моделі ніколи не змінює ваш поріг.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Про застосунок",

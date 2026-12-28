@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Clustering",
       "scene_phase_naming": "Benennung",
       "scenario_unnamed": "Unbenannte Szene",
-      "scenario_no_cover": "Kein Cover"
+      "scenario_no_cover": "Kein Cover",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Umbenennen",
@@ -2019,13 +2020,18 @@
         "failed": "Vorgang für Gesichtsmodellpaket fehlgeschlagen.",
         "confirm_title": "Gesichtsmodellpaket herunterladen",
         "confirm_message": "Die Gewichte stammen aus den offiziellen InsightFace-GitHub-Releases. Ihre Lizenz gilt nur für nicht-kommerzielle Forschung; mit dem Download akzeptieren Sie diese Bedingungen. Nach dem Download wird vor der Nutzung eine SHA-256-Prüfung durchgeführt.",
-        "confirm_ok": "Zustimmen und herunterladen"
+        "confirm_ok": "Zustimmen und herunterladen",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Verwendetes Modell und Algorithmus",
       "model_algo_fast": "Standard: SCRFD-500MF-Detektor + MobileFaceNet-Embedding (512-dim. Kosinusähnlichkeit) — dieselben Modelle, die Upstream Lap beilegt.",
       "model_algo_acc": "Hohe Präzision: SCRFD-10GF-Detektor + ArcFace-ResNet50-Embedding — für „Hochpräzisions-Indexierung“; zuerst das Hochpräzisionspaket auf „Komponenten & Modelle“ herunterladen.",
       "threshold_meaning": "Der Schwellenwert ist der Verschmelzungsradius beim Clustering (Kosinusdistanz; die Zahl hinter jeder Option): niedriger = strenger — mehr Personen, weniger Fehlverschmelzungen; höher = lockerer.",
-      "threshold_indep": "Das Modell entscheidet „wer wer ist“, der Schwellenwert „wie ähnlich zählt als dieselbe Person“. Beides ist unabhängig: Ein Modellwechsel ändert Ihre Schwelle nie."
+      "threshold_indep": "Das Modell entscheidet „wer wer ist“, der Schwellenwert „wie ähnlich zählt als dieselbe Person“. Beides ist unabhängig: Ein Modellwechsel ändert Ihre Schwelle nie.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Über",

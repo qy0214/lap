@@ -7435,7 +7435,7 @@ pub async fn gpu_pack_remove() -> Result<(), String> {
 
 // --- face model packs (insightface weights, on-demand official download) -----
 
-/// Install status of the two optional face model packs.
+/// Install status of the optional face model packs (fast / accurate / ultra).
 #[tauri::command(async)]
 pub fn face_model_pack_status() -> t_model_pack::ModelPackStatus {
     t_model_pack::status()

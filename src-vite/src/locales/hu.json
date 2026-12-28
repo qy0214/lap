@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Clustering",
       "scene_phase_naming": "Elnevezés",
       "scenario_unnamed": "Névtelen jelenet",
-      "scenario_no_cover": "Nincs borító"
+      "scenario_no_cover": "Nincs borító",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Átnevezés",
@@ -2019,13 +2020,18 @@
         "failed": "Az arcmodell-csomag művelete sikertelen.",
         "confirm_title": "Arcmodell-csomag letöltése",
         "confirm_message": "A súlyok az InsightFace hivatalos GitHub-kiadásaiból származnak. Licencük csak nem kereskedelmi kutatásra szól; a letöltéssel elfogadja ezeket a feltételeket. Letöltés után használat előtt SHA-256 ellenőrzés történik.",
-        "confirm_ok": "Elfogadom és letöltöm"
+        "confirm_ok": "Elfogadom és letöltöm",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Használt modell és algoritmus",
       "model_algo_fast": "Standard: SCRFD-500MF detektor + MobileFaceNet embedding (512-dim. koszinusz hasonlóság) — ugyanazok a modellek, amelyeket az upstream Lap mellékel.",
       "model_algo_acc": "Nagy pontosság: SCRFD-10GF detektor + ArcFace ResNet50 embedding — a „Nagy pontosságú indexelés“ használja; előbb töltse le a csomagot a „Komponensek és modellek“ oldalon.",
       "threshold_meaning": "A küszöb a klaszterezés összeolvasztási sugara (koszinusz távolság; minden opció után szám): alacsonyabb = szigorúbb — több személy, kevesebb hibás összeolvasztás; magasabb = engedékenyebb.",
-      "threshold_indep": "A modell dönti el „ki ki kicsoda”; a küszöb dönti el „mennyire hasonló számít ugyanannak a személynek”. Kettő független: modellváltás sosem változtatja meg a küszöböt."
+      "threshold_indep": "A modell dönti el „ki ki kicsoda”; a küszöb dönti el „mennyire hasonló számít ugyanannak a személynek”. Kettő független: modellváltás sosem változtatja meg a küszöböt.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "Névjegy",

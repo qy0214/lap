@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Clustering",
       "scene_phase_naming": "Nommage",
       "scenario_unnamed": "Scène sans nom",
-      "scenario_no_cover": "Pas de couverture"
+      "scenario_no_cover": "Pas de couverture",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Renommer",
@@ -2019,13 +2020,18 @@
         "failed": "Échec de l'opération sur le pack de modèles faciaux.",
         "confirm_title": "Télécharger un pack de modèles faciaux",
         "confirm_message": "Les poids proviennent des releases GitHub officielles d'InsightFace. Leur licence est réservée à la recherche non commerciale ; le téléchargement vaut acceptation de ces conditions. Après téléchargement, une vérification SHA-256 est effectuée avant utilisation.",
-        "confirm_ok": "Accepter et télécharger"
+        "confirm_ok": "Accepter et télécharger",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Modèle et algorithme utilisés",
       "model_algo_fast": "Standard : détecteur SCRFD-500MF + embedding MobileFaceNet (similarité cosinus 512-d) — les mêmes modèles que ceux fournis par Lap amont.",
       "model_algo_acc": "Haute précision : détecteur SCRFD-10GF + embedding ArcFace ResNet50 — utilisé par « Indexation haute précision » ; téléchargez d'abord le pack sur « Composants & modèles ».",
       "threshold_meaning": "Le seuil est le rayon de fusion du clustering (distance cosinus ; le nombre après chaque option) : plus bas = plus strict — plus de personnes, moins de fusions erronées ; plus haut = plus souple.",
-      "threshold_indep": "Le modèle décide « qui est qui » ; le seuil décide « à quel point il faut se ressembler pour être la même personne ». Les deux sont indépendants : changer de modèle ne modifie jamais votre seuil."
+      "threshold_indep": "Le modèle décide « qui est qui » ; le seuil décide « à quel point il faut se ressembler pour être la même personne ». Les deux sont indépendants : changer de modèle ne modifie jamais votre seuil.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "À propos",

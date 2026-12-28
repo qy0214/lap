@@ -886,7 +886,8 @@
       "scene_phase_clustering": "聚类中",
       "scene_phase_naming": "自动命名",
       "scenario_unnamed": "未命名场景",
-      "scenario_no_cover": "无封面"
+      "scenario_no_cover": "无封面",
+      "index_faces_ultra": "人脸索引（超精细）"
     },
     "tag": {
       "rename": "重命名",
@@ -2019,13 +2020,18 @@
         "failed": "人脸模型包操作失败。",
         "confirm_title": "下载人脸模型包",
         "confirm_message": "权重来自 InsightFace 官方 GitHub 发布渠道，许可为仅限非商业研究；下载即表示接受该条款。下载完成后会先做 SHA-256 校验再启用。",
-        "confirm_ok": "同意并下载"
+        "confirm_ok": "同意并下载",
+        "ultra_name": "超精细档（antelopev2）—— 可选下载",
+        "ultra_desc": "SCRFD-10GF 检测 + ArcFace ResNet100（glintr100）嵌入。最高精度优先，约 361 MB。",
+        "ultra_bench": "基准：ArcFace R100（antelopev2）在 IJB-C TAR@FAR=1e-4 公开评测约 96–97.5%（InsightFace 指南）；精度高于 R50，但下载与索引更慢。",
+        "ultra_label": "超精细"
       },
       "model_algo_title": "使用的模型与算法",
       "model_algo_fast": "标准档：SCRFD-500MF 检测 + MobileFaceNet 嵌入（512 维余弦相似度）——与上游 Lap 自带模型一致。",
       "model_algo_acc": "高精度档：SCRFD-10GF 检测 + ArcFace ResNet50 嵌入——供「高精度建索引」使用，需先在「组件与模型」下载高精度模型包。",
       "threshold_meaning": "阈值是聚类合并半径（余弦距离，每个选项后已标数值）：越低越严格——人物更多、误合并更少；越高越宽松。",
-      "threshold_indep": "模型档位决定「认得出谁是谁」，阈值决定「多像才算同一人」；两者独立，切换模型不会改动你选的阈值。"
+      "threshold_indep": "模型档位决定「认得出谁是谁」，阈值决定「多像才算同一人」；两者独立，切换模型不会改动你选的阈值。",
+      "model_algo_ultra": "超精细档：SCRFD-10GF 检测 + ArcFace ResNet100（glintr100）嵌入——供「超精细人脸索引」使用，需先在「组件与模型」下载超精细模型包。"
     },
     "about": {
       "title": "关于",

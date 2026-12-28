@@ -39,7 +39,8 @@ pub struct BenchOptions {
     /// Worker-count override; `None` uses the production rule. Lets a machine
     /// sweep `--workers` to check whether the adaptive rule is actually good.
     pub workers: Option<usize>,
-    /// Model profile: None/"fast" = buffalo_s, Some("accurate") = buffalo_l.
+    /// Model profile: None/"fast" = buffalo_s, "accurate" = buffalo_l,
+    /// "ultra" = antelopev2 (R100).
     pub profile: Option<String>,
     /// Reproduce the production stage-2 small-face re-decode (needs original
     /// files readable at the sampled paths).
@@ -70,13 +71,14 @@ struct PhaseResult {
 }
 
 /// Corresponds to the `lap bench` CLI sub-command.
-pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu|cuda] [--profile fast|accurate] [--refine] [--workers N] [--models <dir>] [--out report.json]";
+pub const USAGE: &str = "Usage: lap bench --dir <photos> [--n 300] [--accel auto|cpu|gpu|cuda] [--profile fast|accurate|ultra] [--refine] [--workers N] [--models <dir>] [--out report.json]";
 
-/// Whether the directory carries a detector either profile can run (fast pack
-/// ships det_500m, accurate pack ships det_10g; both live in the facepack dir).
+/// Whether the directory carries a detector any profile can run (fast pack
+/// ships det_500m, accurate pack det_10g, ultra pack scrfd_10g_bnkps).
 fn model_dir_matches(dir: &Path) -> bool {
     dir.join(crate::t_common::DETECTION_MODEL).exists()
         || dir.join(crate::t_common::DETECTION_MODEL_HQ).exists()
+        || dir.join(crate::t_common::DETECTION_MODEL_ULTRA).exists()
 }
 
 /// Resolve the model directory for a standalone (CLI) run.
@@ -86,9 +88,10 @@ pub(crate) fn resolve_model_dir(override_dir: Option<&Path>) -> Result<PathBuf, 
             return Ok(dir.to_path_buf());
         }
         return Err(format!(
-            "No {} or {} in the given model directory {}",
+            "No {} / {} / {} in the given model directory {}",
             crate::t_common::DETECTION_MODEL,
             crate::t_common::DETECTION_MODEL_HQ,
+            crate::t_common::DETECTION_MODEL_ULTRA,
             dir.display()
         ));
     }
@@ -301,7 +304,7 @@ fn run_pool(
     let worker_count = match (workers_override, ep) {
         (Some(count), _) => count.max(1),
         (None, EpKind::Cpu) => face_worker_count(),
-        (None, _) => face_gpu_worker_count(profile == Some("accurate")),
+        (None, _) => face_gpu_worker_count(crate::t_common::profile_is_high_quality(profile)),
     };
     let intra = face_worker_intra_threads(worker_count);
     let profile_owned = profile.map(str::to_owned);
@@ -535,11 +538,19 @@ fn equivalence(baseline: &[Vec<FaceData>], candidate: &[Vec<FaceData>]) -> Value
     })
 }
 
-fn model_input_shapes(model_dir: &Path) -> Value {
+fn model_input_shapes(model_dir: &Path, profile: Option<&str>) -> Value {
+    let profile = crate::t_common::face_profile(profile);
+    let detection = match profile {
+        "ultra" if model_dir.join(crate::t_common::DETECTION_MODEL_ULTRA).exists() => {
+            crate::t_common::DETECTION_MODEL_ULTRA
+        }
+        "ultra" | "accurate" => crate::t_common::DETECTION_MODEL_HQ,
+        _ => crate::t_common::DETECTION_MODEL,
+    };
     let mut shapes = serde_json::Map::new();
     for (label, file) in [
-        ("detection", crate::t_common::DETECTION_MODEL),
-        ("embedding", crate::t_common::EMBEDDING_MODEL),
+        ("detection", detection),
+        ("embedding", crate::t_common::profile_embedding_model(profile)),
     ] {
         let path = model_dir.join(file);
         let shape = build_session(&path, 1, false, 0)
@@ -625,7 +636,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
         }
     }
 
-    let shapes = model_input_shapes(&model_dir);
+    let shapes = model_input_shapes(&model_dir, profile);
     let detection_batch_dynamic = shapes
         .get("detection")
         .and_then(|v| v.get(0))
@@ -724,7 +735,7 @@ pub fn run(options: &BenchOptions) -> Result<Value, String> {
             "processed": g.processed,
             "workers": options
                 .workers
-                .unwrap_or_else(|| face_gpu_worker_count(profile == Some("accurate"))),
+                .unwrap_or_else(|| face_gpu_worker_count(crate::t_common::profile_is_high_quality(profile))),
             "stage": stage_json(&g.stages, count),
         })),
         "speedup": {
@@ -784,9 +795,10 @@ fn parse_bench_args(args: &[String]) -> Result<(BenchOptions, Option<PathBuf>), 
                 match value.as_str() {
                     "fast" => options.profile = None,
                     "accurate" => options.profile = Some("accurate".to_string()),
+                    "ultra" => options.profile = Some("ultra".to_string()),
                     other => {
                         return Err(format!(
-                            "--profile expects fast|accurate, got {other}\n{USAGE}"
+                            "--profile expects fast|accurate|ultra, got {other}\n{USAGE}"
                         ));
                     }
                 }

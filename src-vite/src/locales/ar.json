@@ -886,7 +886,8 @@
       "scene_phase_clustering": "التجميع",
       "scene_phase_naming": "التسمية",
       "scenario_unnamed": "مشهد بلا اسم",
-      "scenario_no_cover": "لا غلاف"
+      "scenario_no_cover": "لا غلاف",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "إعادة تسمية",
@@ -2019,13 +2020,18 @@
         "failed": "فشلت عملية حزمة نماذج الوجوه.",
         "confirm_title": "تنزيل حزمة نماذج الوجوه",
         "confirm_message": "تُقدَّم الأوزان من إصدارات InsightFace الرسمية على GitHub. ترخيصها للبحث غير التجاري فقط؛ وبالتنزيل تقبل هذه الشروط. بعد التنزيل تُجرى عملية تحقق SHA-256 مثبتة قبل الاستخدام.",
-        "confirm_ok": "أوافق وأُنزّل"
+        "confirm_ok": "أوافق وأُنزّل",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "النموذج والخوارزمية المستخدمان",
       "model_algo_fast": "القياسي: كاشف SCRFD-500MF + تضمين MobileFaceNet (تشابه جيبي 512 بُعدًا) — نفس النماذج التي يرفقها Lap الأصلي.",
       "model_algo_acc": "دقة عالية: كاشف SCRFD-10GF + تضمين ArcFace ResNet50 — يُستخدم في «الفهرسة عالية الدقة»؛ نزّل الحزمة أولًا من «المكونات والنماذج».",
       "threshold_meaning": "العتبة هي نصف قطر الدمج في التجميع (المسافة الجيبية؛ الرقم بعد كل خيار): أقل = أكثر صرامة — أشخاص أكثر ودمج خاطئ أقل؛ أعلى = أكثر تساهلًا.",
-      "threshold_indep": "النموذج يقرر «من هو من»؛ والعتبة تقرر «كم تشابهًا يُعد الشخص نفسه». هما مستقلان: تبديل النموذج لا يغيّر عتبتك أبدًا."
+      "threshold_indep": "النموذج يقرر «من هو من»؛ والعتبة تقرر «كم تشابهًا يُعد الشخص نفسه». هما مستقلان: تبديل النموذج لا يغيّر عتبتك أبدًا.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "حول",

@@ -886,7 +886,8 @@
       "scene_phase_clustering": "Seskupování",
       "scene_phase_naming": "Pojmenování",
       "scenario_unnamed": "Nepojmenovaná scéna",
-      "scenario_no_cover": "Bez obálky"
+      "scenario_no_cover": "Bez obálky",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "Přejmenovat",
@@ -2019,13 +2020,18 @@
         "failed": "Operace s balíčkem modelů obličejů selhala.",
         "confirm_title": "Stáhnout balíček modelů obličejů",
         "confirm_message": "Váhy pocházejí z oficiálních vydání InsightFace na GitHub. Licence je pouze pro nekomerční výzkum; stažením tyto podmínky přijímáte. Po stažení se před použitím provádí ověření SHA-256.",
-        "confirm_ok": "Souhlasím a stáhnout"
+        "confirm_ok": "Souhlasím a stáhnout",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "Použitý model a algoritmus",
       "model_algo_fast": "Standard: detektor SCRFD-500MF + embedding MobileFaceNet (kosínusová podobnost, 512-dim.) — stejné modely, které přikládá původní Lap.",
       "model_algo_acc": "Vysoká přesnost: detektor SCRFD-10GF + embedding ArcFace ResNet50 — pro „Indexování s vysokou přesností“; nejdřív stáhněte balíček na „Komponenty a modely“.",
       "threshold_meaning": "Práh je poloměr slučování při klastru (kosínusová vzdálenost; číslo za každou volbou): nižší = přísněji — více osob, méně chybných sloučení; vyšší = volněji.",
-      "threshold_indep": "Model rozhoduje „kdo je kdo“; práh rozhoduje „jak velká podobnost znamená tutéž osobu“. Jsou nezávislé: změna modelu nikdy nemění váš práh."
+      "threshold_indep": "Model rozhoduje „kdo je kdo“; práh rozhoduje „jak velká podobnost znamená tutéž osobu“. Jsou nezávislé: změna modelu nikdy nemění váš práh.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "O aplikaci",

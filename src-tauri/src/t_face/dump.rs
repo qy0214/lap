@@ -51,7 +51,8 @@ pub struct DumpOptions {
     pub model_dir: Option<PathBuf>,
     /// Directory level at which the group folders live (1 = immediate children).
     pub depth: usize,
-    /// Model profile: "fast" (det_500m + MBF) or "accurate" (det_10g + R50).
+    /// Model profile: "fast" (det_500m + MBF), "accurate" (det_10g + R50),
+    /// or "ultra" (SCRFD-10GF + R100/glintr100).
     pub profile: Option<String>,
     /// Full-library mode: every image under the root is processed and the
     /// group label is the ancestor directory at `depth` level (the file's own
@@ -663,8 +664,8 @@ fn parse_args(args: &[String]) -> Result<(DumpOptions, Option<PathBuf>), String>
             }
             "--profile" => {
                 let value = next("--profile")?;
-                if value != "fast" && value != "accurate" {
-                    return Err(format!("--profile expects fast or accurate\n{USAGE}"));
+                if value != "fast" && value != "accurate" && value != "ultra" {
+                    return Err(format!("--profile expects fast, accurate or ultra\n{USAGE}"));
                 }
                 options.profile = Some(value);
             }

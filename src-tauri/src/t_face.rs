@@ -1033,13 +1033,13 @@ fn probe_order(adapters: &[GpuAdapter], max_devices: i32) -> Vec<i32> {
 /// decodes across cores (measured on a 20-core machine: 2 workers 2.4 img/s,
 /// 6 workers 8.4 img/s at the same quality). `LAP_FACE_GPU_WORKERS` overrides
 /// both (1..=8).
-fn face_gpu_worker_count(accurate: bool) -> usize {
+fn face_gpu_worker_count(high_quality: bool) -> usize {
     if let Ok(v) = std::env::var("LAP_FACE_GPU_WORKERS")
         && let Ok(n) = v.parse::<usize>()
     {
         return n.clamp(1, 8);
     }
-    if accurate {
+    if high_quality {
         6
     } else {
         2
@@ -1395,9 +1395,10 @@ impl FaceEngine {
     /// strict: if the provider cannot be initialized the call fails so the
     /// worker can fall back to CPU instead of silently running a CPU session.
     /// `profile`: None/"fast" = buffalo_s (det_500m + MobileFaceNet, default),
-    /// Some("accurate") = buffalo_l (det_10g + ArcFace R50). The detector path
-    /// already auto-prefers det_10g when present; the profile pins the
-    /// embedding model and is recorded on every face row.
+    /// Some("accurate") = buffalo_l (det_10g + ArcFace R50),
+    /// Some("ultra") = antelopev2 (SCRFD-10GF + ArcFace R100/glintr100).
+    /// The profile pins both the detector and embedding model and is recorded
+    /// on every face row.
     pub fn load_models_from_dir_with_ep(
         &mut self,
         model_dir: &std::path::Path,
@@ -1411,17 +1412,20 @@ impl FaceEngine {
             return Ok(());
         }
 
-        let accurate = profile == Some("accurate");
-        let detection_model_path = if accurate {
-            model_dir.join(t_common::DETECTION_MODEL_HQ)
-        } else {
-            detect_model_path(model_dir)
+        let profile = t_common::face_profile(profile);
+        let detection_model_path = match profile {
+            "ultra" => {
+                let ultra = model_dir.join(t_common::DETECTION_MODEL_ULTRA);
+                if ultra.exists() {
+                    ultra
+                } else {
+                    model_dir.join(t_common::DETECTION_MODEL_HQ)
+                }
+            }
+            "accurate" => model_dir.join(t_common::DETECTION_MODEL_HQ),
+            _ => detect_model_path(model_dir),
         };
-        let embedding_model_path = model_dir.join(if accurate {
-            t_common::EMBEDDING_MODEL_ACC
-        } else {
-            t_common::EMBEDDING_MODEL
-        });
+        let embedding_model_path = model_dir.join(t_common::profile_embedding_model(profile));
 
         if !detection_model_path.exists() {
             return Err(format!(
@@ -1451,23 +1455,6 @@ impl FaceEngine {
         self.detection_model = Some(load_session(&detection_model_path)?);
         self.embedding_model = Some(load_session(&embedding_model_path)?);
         Ok(())
-    }
-
-    /// Compatibility wrapper for callers that only distinguish CPU vs DirectML
-    /// (bench/eval keep using the CPU path).
-    pub fn load_models_from_dir_with_gpu(
-        &mut self,
-        model_dir: &std::path::Path,
-        intra_threads: usize,
-        enable_gpu: bool,
-        device_id: i32,
-    ) -> Result<(), String> {
-        let ep = if enable_gpu {
-            crate::t_ep::EpKind::DirectMl
-        } else {
-            crate::t_ep::EpKind::Cpu
-        };
-        self.load_models_from_dir_with_ep(model_dir, intra_threads, ep, device_id, None)
     }
 
     /// Detect faces implementation (from DynamicImage)
@@ -2203,22 +2190,16 @@ pub fn run_face_indexing(
     let status_token = status_token_struct.0.clone();
     let progress_token = progress_token_struct.0.clone();
 
-    // Model profile: "accurate" runs buffalo_l (det_10g + ArcFace R50);
-    // anything else runs buffalo_s (det_500m + MobileFaceNet). The profile
-    // decides the default clustering epsilon too: R50's genuine-pair
-    // similarity sits higher, so the accurate profile clusters tighter.
-    let accurate = model_profile.as_deref() == Some("accurate");
-    let worker_profile: &str = if accurate { "accurate" } else { "fast" };
-    let embedding_tag: &str = if accurate {
-        t_common::EMBEDDING_TAG_ACC
-    } else {
-        t_common::EMBEDDING_TAG_FAST
-    };
-    let profile_default_epsilon = if accurate {
-        t_common::DEFAULT_EPSILON_ACC
-    } else {
-        t_common::DEFAULT_EPSILON_FAST
-    };
+    // Model profile: "accurate" runs buffalo_l (det_10g + ArcFace R50),
+    // "ultra" runs antelopev2 (SCRFD-10GF + ArcFace R100/glintr100), anything
+    // else runs buffalo_s (det_500m + MobileFaceNet). The profile decides the
+    // default clustering epsilon too: R50/R100 genuine-pair similarity sits
+    // higher, so the high-quality profiles cluster tighter.
+    let profile = t_common::face_profile(model_profile.as_deref());
+    let worker_profile: &str = profile;
+    let high_quality = t_common::profile_is_high_quality(Some(profile));
+    let embedding_tag: &str = t_common::profile_embedding_tag(profile);
+    let profile_default_epsilon = t_common::profile_default_epsilon(profile);
 
     // Switching profiles changes the embedding space, so stale rows of the
     // other profile must go before anything else runs. Named people are
@@ -2228,8 +2209,7 @@ pub fn run_face_indexing(
     let stale_rows = crate::t_sqlite::Face::count_other_embedding_model(embedding_tag)?;
     if stale_rows > 0 {
         eprintln!(
-            "[face-index] profile switch: dropping {stale_rows} face rows tagged `{}`",
-            if accurate { "mbf" } else { "r50" }
+            "[face-index] profile switch: dropping {stale_rows} face rows not tagged `{embedding_tag}`"
         );
         crate::t_sqlite::Face::reset_all()?;
         let _ = app_handle.emit(
@@ -2406,15 +2386,27 @@ pub fn run_face_indexing(
             .resolve("models", tauri::path::BaseDirectory::Resource)
             .ok();
         // Distributed packages do not bundle the insightface weights (license:
-        // non-commercial research only, see `t_model_pack`). When the resource
-        // dir has no detector, fall back to the on-demand model pack dir.
+        // non-commercial research only, see `t_model_pack`). Pick whichever
+        // directory actually contains the detector + embedding model required
+        // by the selected profile; the on-demand pack dir is the fallback.
+        let profile_ready = |dir: &std::path::Path| -> bool {
+            let detector_ready = match profile {
+                "ultra" => {
+                    dir.join(t_common::DETECTION_MODEL_ULTRA).exists()
+                        || dir.join(t_common::DETECTION_MODEL_HQ).exists()
+                }
+                "accurate" => dir.join(t_common::DETECTION_MODEL_HQ).exists(),
+                _ => detect_model_path(dir).exists(),
+            };
+            detector_ready && dir.join(t_common::profile_embedding_model(profile)).exists()
+        };
         if model_dir
-            .as_ref()
-            .map(|dir| !dir.join(t_common::DETECTION_MODEL).exists())
+            .as_deref()
+            .map(|dir| !profile_ready(dir))
             .unwrap_or(true)
         {
             if let Ok(pack_dir) = crate::t_model_pack::install_dir() {
-                if pack_dir.join(t_common::DETECTION_MODEL).exists() {
+                if profile_ready(&pack_dir) {
                     model_dir = Some(pack_dir);
                 }
             }
@@ -2577,7 +2569,7 @@ pub fn run_face_indexing(
         if let Some(device) = gpu_device {
             eprintln!(
                 "[face-index] GPU mode: {} {:?} workers on device {device}",
-                face_gpu_worker_count(accurate),
+                face_gpu_worker_count(high_quality),
                 chosen_ep
             );
         }
@@ -2597,7 +2589,7 @@ pub fn run_face_indexing(
         });
 
         let worker_count = if gpu_device.is_some() {
-            face_gpu_worker_count(accurate)
+            face_gpu_worker_count(high_quality)
         } else {
             face_worker_count()
         };

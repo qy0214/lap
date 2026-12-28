@@ -886,7 +886,8 @@
       "scene_phase_clustering": "클러스터링 중",
       "scene_phase_naming": "자동 명명",
       "scenario_unnamed": "이름 없는 장면",
-      "scenario_no_cover": "표지 없음"
+      "scenario_no_cover": "표지 없음",
+      "index_faces_ultra": "Index faces (ultra-fine)"
     },
     "tag": {
       "rename": "이름 변경",
@@ -2019,13 +2020,18 @@
         "failed": "얼굴 모델 팩 작업이 실패했습니다.",
         "confirm_title": "얼굴 모델 팩 다운로드",
         "confirm_message": "가중치는 InsightFace 공식 GitHub 릴리스에서 제공되며 라이선스는 비영리 연구 전용입니다. 다운로드하면 약관에 동의하는 것입니다. 다운로드 후 사용 전에 SHA-256 검증을 수행합니다.",
-        "confirm_ok": "동의하고 다운로드"
+        "confirm_ok": "동의하고 다운로드",
+        "ultra_name": "Ultra-fine pack (antelopev2) — optional download",
+        "ultra_desc": "SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding. Accuracy-first, ~361 MB.",
+        "ultra_bench": "Benchmarks: ArcFace R100 (antelopev2) reports IJB-C TAR@FAR=1e-4 around 96–97.5% in the InsightFace guide; higher accuracy than R50, with slower download and indexing.",
+        "ultra_label": "Ultra-fine"
       },
       "model_algo_title": "사용되는 모델과 알고리즘",
       "model_algo_fast": "표준: SCRFD-500MF 검출 + MobileFaceNet 임베딩(512차원 코사인 유사도) — 상위 Lap 포함 모델과 동일.",
       "model_algo_acc": "고정밀: SCRFD-10GF 검출 + ArcFace ResNet50 임베딩 — '고정밀 인덱싱'에서 사용. 먼저 '구성 요소 및 모델'에서 고정밀 팩을 다운로드하세요.",
       "threshold_meaning": "임계값은 클러스터 병합 반경(코사인 거리, 옵션 뒤에数值 표시): 낮을수록 엄격 — 인물이 많아지고 잘못된 병합이 줄어듭니다. 높을수록 관대합니다.",
-      "threshold_indep": "모델은 '누가 누구인지'를, 임계값은 '얼마나 비슷해야 같은 사람인지'를 결정합니다. 두 설정은 독립적이며 모델을 바꿔도 임계값은 유지됩니다."
+      "threshold_indep": "모델은 '누가 누구인지'를, 임계값은 '얼마나 비슷해야 같은 사람인지'를 결정합니다. 두 설정은 독립적이며 모델을 바꿔도 임계값은 유지됩니다.",
+      "model_algo_ultra": "Ultra-fine: SCRFD-10GF detector + ArcFace ResNet100 (glintr100) embedding — used by the “Ultra-fine indexing” entry; download the ultra-fine pack on the Components & models page first."
     },
     "about": {
       "title": "정보",

@@ -971,7 +971,7 @@ fn load_scene_vectors(
                  FROM file_embeddings e
                  JOIN afiles a ON a.id = e.file_id
                  JOIN afolders b ON b.id = a.folder_id
-                 WHERE e.model = ?1 AND {}
+                 WHERE e.model = ?1 {}
                  ORDER BY a.id ASC",
                 visible_conditions()
             );
@@ -1604,6 +1604,33 @@ mod tests {
             params![id, bytes],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn enhanced_vectors_load_from_the_embedding_table() {
+        let conn = fixture();
+        conn.execute_batch(
+            "CREATE TABLE file_embeddings (model TEXT NOT NULL, file_id INTEGER NOT NULL, embeds BLOB NOT NULL, PRIMARY KEY (model, file_id));",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO afiles (id, folder_id) VALUES (1, 1)", [])
+            .unwrap();
+        let mut bytes = Vec::new();
+        for value in [0.6_f32, 0.8_f32] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        conn.execute(
+            "INSERT INTO file_embeddings (model, file_id, embeds) VALUES (?1, 1, ?2)",
+            params![crate::t_scene_pack::PACK_KEY, bytes],
+        )
+        .unwrap();
+        // The enhanced query must stay valid with the album visibility clause.
+        let groups = load_scene_vectors(&conn, SceneSource::Enhanced).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 1);
+        assert_eq!(groups[0][0].file_id, 1);
+        assert!((groups[0][0].vec[0] - 0.6).abs() < 1e-5);
+        assert!((groups[0][0].vec[1] - 0.8).abs() < 1e-5);
     }
 
     /// One-hot label space: label i is the unit vector e_i, so a photo vector

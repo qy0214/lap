@@ -1,7 +1,8 @@
 //! On-demand face model packs (InsightFace weights).
 //!
 //! Distributed packages deliberately do **not** bundle the InsightFace model
-//! weights (`det_500m` / `w600k_mbf` / `det_10g` / `w600k_r50`): the upstream
+//! weights (`det_500m` / `w600k_mbf` / `det_10g` / `w600k_r50` / `glintr100`):
+//! the upstream
 //! license for those weights is "non-commercial research purposes only",
 //! which conflicts with redistributing them inside a public GPL-3.0 release
 //! (see `docs/compliance-audit-2026-12-26.md` §4.1). Instead the app offers
@@ -23,6 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const PACK_FAST: &str = "fast";
 /// The accurate profile pack (buffalo_l): SCRFD-10GF detector + ArcFace R50.
 pub const PACK_ACCURATE: &str = "accurate";
+/// The ultra-fine profile pack (antelopev2): SCRFD-10GF detector + ArcFace R100.
+pub const PACK_ULTRA: &str = "ultra";
 
 /// Where the user can read the model license before consenting.
 pub const LICENSE_URL: &str = "https://github.com/deepinsight/insightface#license";
@@ -63,10 +66,27 @@ const PACK_ACCURATE_SPEC: PackSpec = PackSpec {
     files: &[("det_10g.onnx", "det_10g.onnx"), ("w600k_r50.onnx", "w600k_r50.onnx")],
 };
 
+/// Pinned from https://github.com/deepinsight/insightface/releases/download/v0.7/antelopev2.zip
+/// (360,662,982 bytes; verified 2026-12-29). The zip also ships auxiliary
+/// landmark/gender models we do not use; only glintr100 and the detector are
+/// extracted. `scrfd_10g_bnkps.onnx` is byte-identical to buffalo_l's det_10g.
+const PACK_ULTRA_SPEC: PackSpec = PackSpec {
+    key: PACK_ULTRA,
+    zip_name: "antelopev2.zip",
+    zip_url: "https://github.com/deepinsight/insightface/releases/download/v0.7/antelopev2.zip",
+    zip_sha256: "8e182f14fc6e80b3bfa375b33eb6cff7ee05d8ef7633e738d1c89021dcf0c5c5",
+    zip_size: 360_662_982,
+    files: &[
+        ("glintr100.onnx", "glintr100.onnx"),
+        ("scrfd_10g_bnkps.onnx", "scrfd_10g_bnkps.onnx"),
+    ],
+};
+
 fn spec(key: &str) -> Result<&'static PackSpec, String> {
     match key {
         PACK_FAST => Ok(&PACK_FAST_SPEC),
         PACK_ACCURATE => Ok(&PACK_ACCURATE_SPEC),
+        PACK_ULTRA => Ok(&PACK_ULTRA_SPEC),
         other => Err(format!("unknown face model pack: {other}")),
     }
 }
@@ -88,12 +108,13 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Install status of the two optional packs, as shown in the UI and checked
+/// Install status of the optional packs, as shown in the UI and checked
 /// before face indexing starts.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ModelPackStatus {
     pub fast_installed: bool,
     pub accurate_installed: bool,
+    pub ultra_installed: bool,
     pub install_dir: String,
     pub license_url: String,
 }
@@ -103,6 +124,8 @@ pub fn status() -> ModelPackStatus {
     ModelPackStatus {
         fast_installed: has_file(&dir, "det_500m.onnx") && has_file(&dir, "w600k_mbf.onnx"),
         accurate_installed: has_file(&dir, "det_10g.onnx") && has_file(&dir, "w600k_r50.onnx"),
+        ultra_installed: has_file(&dir, "glintr100.onnx")
+            && (has_file(&dir, "scrfd_10g_bnkps.onnx") || has_file(&dir, "det_10g.onnx")),
         install_dir: dir.display().to_string(),
         license_url: LICENSE_URL.to_string(),
     }
@@ -359,13 +382,15 @@ mod tests {
         assert!(spec("buffalo_m").is_err());
         assert!(spec("").is_err());
         assert!(spec("../fast").is_err());
+        assert!(spec(PACK_ULTRA).is_ok());
     }
 
     #[test]
     fn specs_pin_all_required_files() {
         assert_eq!(PACK_FAST_SPEC.files.len(), 2);
         assert_eq!(PACK_ACCURATE_SPEC.files.len(), 2);
-        for spec in [&PACK_FAST_SPEC, &PACK_ACCURATE_SPEC] {
+        assert_eq!(PACK_ULTRA_SPEC.files.len(), 2);
+        for spec in [&PACK_FAST_SPEC, &PACK_ACCURATE_SPEC, &PACK_ULTRA_SPEC] {
             assert_eq!(spec.zip_sha256.len(), 64, "{} must pin a full digest", spec.key);
             for (zip_entry, output) in spec.files {
                 assert!(zip_entry.ends_with(".onnx"));
