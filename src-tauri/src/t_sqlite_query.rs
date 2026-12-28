@@ -414,7 +414,12 @@ impl AFile {
         }
 
         if params.scene_id > 0 {
-            conditions.push("a.scene_id = ?".to_string());
+            // Scene membership lives in `scene_members`: a photo can belong
+            // to several scenes at once (multi-label scene classification).
+            conditions.push(
+                "EXISTS (SELECT 1 FROM scene_members m WHERE m.file_id = a.id AND m.scene_id = ?)"
+                    .to_string(),
+            );
             sql_params.push(Box::new(params.scene_id));
         }
 

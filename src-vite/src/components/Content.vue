@@ -200,7 +200,6 @@
         <PersonGrid
           v-if="personBrowseShowGrid && !isMapContentVisible"
           @open-person="handleOpenPersonFromGrid"
-          @open-scenario="handleOpenScenarioFromGrid"
           @merged="handleGridMerged"
           @undone="handleGridUndone"
         />
@@ -209,6 +208,7 @@
           :clusters="scenarioClusters"
           :loading="scenarioLoading"
           data-testid="scene-section-grid"
+          class="mt-12"
           @open-scenario="handleOpenScenarioFromGrid"
           @scene-menu="openSceneMenu"
         />

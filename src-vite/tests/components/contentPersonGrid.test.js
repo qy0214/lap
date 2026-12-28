@@ -128,7 +128,9 @@ vi.mock('@/common/api', () => ({
 
 import Content from '@/components/Content.vue';
 import PersonGrid from '@/components/PersonGrid.vue';
+import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import Breadcrumb from '@/components/Breadcrumb.vue';
+import { useSceneBrowse } from '@/composables/useSceneBrowse';
 import FilterPanel from '@/components/FilterPanel.vue';
 import TButton from '@/components/TButton.vue';
 import ToolbarSearch from '@/components/ToolbarSearch.vue';
@@ -213,6 +215,7 @@ describe('Content cluster grid', () => {
     libConfig.person = { id: null, name: null };
     config.main.sidebarIndex = SIDEBAR.PERSON;
     usePersonBrowse().reset();
+    useSceneBrowse().backToGrid();
   });
 
   it('shows the cluster grid instead of the file grid in the people section', async () => {
@@ -284,17 +287,22 @@ describe('Content cluster grid', () => {
     expect(breadcrumb.props('items')[0].label).toBe(en.sidebar.people);
   });
 
-  it('opens a scene cluster on the photo layer when clicked', async () => {
+  it('opens a scene cluster on the photo layer from the scenes section', async () => {
     const { wrapper } = mountContent();
     await flushPromises();
+    config.main.sidebarIndex = SIDEBAR.SCENE;
+    await nextTick();
+    await flushPromises();
 
-    wrapper.findComponent(PersonGrid).vm.$emit('open-scenario', { id: 3, name: '海滩', photo_count: 4 });
+    const scenarioGrid = wrapper.findComponent(ScenarioGrid);
+    expect(scenarioGrid.exists()).toBe(true);
+    scenarioGrid.vm.$emit('open-scenario', { id: 3, name: '海滩', photo_count: 4 });
     await nextTick();
     await flushPromises();
 
     // The grid must uncover the photo layer, or the click loads the scene
     // photos behind a grid that never goes away.
-    expect(wrapper.findComponent(PersonGrid).exists()).toBe(false);
+    expect(wrapper.findComponent(ScenarioGrid).exists()).toBe(false);
     expect(wrapper.findComponent(GridViewStub).exists()).toBe(true);
   });
 

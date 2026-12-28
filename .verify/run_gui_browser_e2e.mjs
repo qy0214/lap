@@ -47,9 +47,11 @@ try {
   };
 
   await page.addInitScript(() => {
-    // Seed the persisted config store so the People sidebar is open on load.
+    // Seed the persisted config store so the People sidebar is open on load;
+    // the ?scenes=1 URL selects the Scenes section (sidebar index 9).
+    const sidebarIndex = location.search.includes('scenes') ? 9 : 6;
     localStorage.setItem('configStore', JSON.stringify({
-      main: { sidebarIndex: 6 },
+      main: { sidebarIndex },
       leftPanel: { show: true, width: 320 },
       settings: { personSort: 0, face: { enabled: true } },
     }));
@@ -70,15 +72,15 @@ try {
         switch (cmd) {
           case 'get_config':
           case 'load_config':
-            return { main: { sidebarIndex: 6, locale: 'en' }, settings: { personSort: 0 }, libraries: [{ id: 'default', name: 'Default Library' }], current_library_id: 'default' };
+            return { main: { sidebarIndex, locale: 'en' }, settings: { personSort: 0 }, libraries: [{ id: 'default', name: 'Default Library' }], current_library_id: 'default' };
           case 'get_app_config':
-            return { current_library_id: 'default', libraries: [{ id: 'default', name: 'Default Library' }], locale: 'en', auto_write_xmp: false, thumbnail_cache_dir: null, main: { sidebarIndex: 6 }, leftPanel: { show: true, width: 320 }, settings: { personSort: 0 } };
+            return { current_library_id: 'default', libraries: [{ id: 'default', name: 'Default Library' }], locale: 'en', auto_write_xmp: false, thumbnail_cache_dir: null, main: { sidebarIndex }, leftPanel: { show: true, width: 320 }, settings: { personSort: 0 } };
           case 'is_database_corrupted':
             return false;
           case 'get_all_albums':
             return [{ id: 1, name: 'Photos', path: 'C:/photos', afolder_ids: [1] }];
           case 'get_current_library_state':
-            return { person: { id: null, name: null }, main: { sidebarIndex: 6 } };
+            return { person: { id: null, name: null }, main: { sidebarIndex } };
           case 'get_persons_page':
             return { persons, has_more: false, total: persons.length, visible_total: persons.length, selected_person_visible: true };
           case 'get_persons':
@@ -173,13 +175,36 @@ try {
   await jsClick('[data-testid="sphere-toggle"]');
   await page.waitForTimeout(250);
 
-  // C: scenario clustering view toggle.
-  await jsClick('[data-testid="scenario-toggle"]');
-  await page.waitForTimeout(350);
-  check('C scenario grid renders', (await page.locator('[data-testid="scenario-grid"]').count()) === 1);
-  await jsClick('[data-testid="scenario-toggle"]');
-  await page.waitForTimeout(300);
-  check('C back to cluster grid', (await page.locator('[data-testid^="cluster-cell-"]').count()) >= 2);
+  // C: the scene view lives only in its own sidebar section now. The people
+  // grid must not carry a scenario toggle or an embedded scene grid.
+  check('C people grid has no scenario toggle', (await page.locator('[data-testid="scenario-toggle"]').count()) === 0);
+  check('C people grid has no embedded scene grid', (await page.locator('[data-testid="scenario-grid"]').count()) === 0);
+
+  // The Scenes section renders its cluster grid clear of the content title
+  // bar: the first row used to sit half-hidden behind it.
+  await page.goto(`http://127.0.0.1:${port}/?scenes=1`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1500);
+  const sceneCells = page.locator('[data-testid^="scenario-cell-"]');
+  check('C scene section grid renders', (await sceneCells.count()) >= 1, `cells=${await sceneCells.count()}`);
+  const sceneLayout = await page.evaluate(() => {
+    const title = document.querySelector('.absolute.top-0.left-0.right-0.h-12');
+    const scroller = document.querySelector('[data-testid="scene-section-grid"]');
+    const cell = document.querySelector('[data-testid^="scenario-cell-"]');
+    if (!title || !scroller || !cell) return null;
+    return {
+      titleBottom: Math.round(title.getBoundingClientRect().bottom),
+      cellTop: Math.round(cell.getBoundingClientRect().top),
+      scrollerTop: Math.round(scroller.getBoundingClientRect().top),
+    };
+  });
+  check(
+    'C scene grid first row clears the title bar',
+    Boolean(sceneLayout) && sceneLayout.cellTop >= sceneLayout.titleBottom,
+    JSON.stringify(sceneLayout),
+  );
+  // Back to the people section for the drill-down checks below.
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1500);
 
   // Drill down into a cluster and back to the grid (last: the temp view may
   // collapse the left panel, which the sidebar-based checks above need).

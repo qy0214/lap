@@ -54,20 +54,16 @@ describe('C: scenario clustering view', () => {
     expect(mounted.emitted('scene-menu')[0][0]).toEqual(scenario);
   });
 
-  it('switches from the A grid to the C scenario view and back', async () => {
+  it('does not duplicate the scene view inside the people grid', async () => {
     mounted = shallowMount(PersonGrid, {
       global: { mocks: { $t: (key) => key } },
     });
     await flushPromises();
+    // Scenes have their own sidebar section, so the people grid carries no
+    // scenario toggle or embedded scene grid any more.
     expect(mounted.find('[data-testid="cluster-grid"]').exists()).toBe(true);
-
-    await mounted.find('[data-testid="scenario-toggle"]').trigger('click');
-    await flushPromises();
-    expect(getScenarioClusters).toHaveBeenCalled();
-    expect(mounted.findComponent(ScenarioGrid).exists()).toBe(true);
-    expect(mounted.find('[data-testid="cluster-grid"]').exists()).toBe(false);
-
-    await mounted.find('[data-testid="scenario-toggle"]').trigger('click');
-    expect(mounted.find('[data-testid="cluster-grid"]').exists()).toBe(true);
+    expect(mounted.find('[data-testid="scenario-toggle"]').exists()).toBe(false);
+    expect(mounted.findComponent(ScenarioGrid).exists()).toBe(false);
+    expect(getScenarioClusters).not.toHaveBeenCalled();
   });
 });

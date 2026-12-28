@@ -372,29 +372,41 @@ fn build_label_space(
     Ok(LabelSpace { vectors })
 }
 
-/// Zero-shot score summary for one photo.
+/// Zero-shot score summary for one photo. A photo can belong to several
+/// scenes at once — a black-and-white beach photo is both "黑白照片" and
+/// "海滩" — so every label that clears the acceptance bar is kept, not only
+/// the winner.
 struct PhotoLabel {
-    /// Index into `SCENE_LABEL_DEFS`.
+    /// Index into `SCENE_LABEL_DEFS`: the strongest label, the photo's
+    /// primary bucket.
     best: usize,
     /// Standard deviations the best label sits above the photo's own mean
     /// label score: a per-photo measure of how clearly one label wins.
     standout: f32,
+    /// Other labels that also clear the acceptance bar, strongest first.
+    extras: Vec<usize>,
 }
 
-/// A photo joins its best label only when that label stands out from the rest
-/// of the photo's own score distribution by this many standard deviations.
-/// Using the per-photo z-score keeps the decision independent of the encoder's
-/// absolute cosine scale; photos whose scores are flat match nothing in the
-/// taxonomy and stay unassigned instead of being forced into a wrong scene.
+/// A photo joins a label only when that label stands out from the rest of the
+/// photo's own score distribution by this many standard deviations. Using the
+/// per-photo z-score keeps the decision independent of the encoder's absolute
+/// cosine scale; photos whose scores are flat match nothing in the taxonomy
+/// and stay unassigned instead of being forced into a wrong scene.
 const SCENE_ACCEPT_Z: f32 = 2.5;
 
-fn photo_label(vector: &[f32], space: &LabelSpace) -> PhotoLabel {
-    let mut best = 0usize;
-    let mut best_score = f32::MIN;
+/// Upper bound on how many scenes one photo may join: membership is a
+/// semantic "also appears in", not every label that grazes the bar.
+const SCENE_MAX_LABELS: usize = 3;
+
+fn photo_label(vector: &[f32], space: &LabelSpace, accept_z: f32) -> PhotoLabel {
+    let mut scores: Vec<f32> = Vec::with_capacity(space.len());
     let mut sum = 0.0_f32;
     let mut sum_sq = 0.0_f32;
+    let mut best = 0usize;
+    let mut best_score = f32::MIN;
     for (index, label) in space.vectors.iter().enumerate() {
         let score = dot(vector, label);
+        scores.push(score);
         sum += score;
         sum_sq += score * score;
         if score > best_score {
@@ -405,16 +417,37 @@ fn photo_label(vector: &[f32], space: &LabelSpace) -> PhotoLabel {
     let count = space.len().max(1) as f32;
     let mean = sum / count;
     let variance = (sum_sq / count - mean * mean).max(0.0);
+    let std = variance.sqrt();
     let standout = if variance > f32::EPSILON {
-        (best_score - mean) / variance.sqrt()
+        (best_score - mean) / std
     } else {
         0.0
     };
-    PhotoLabel { best, standout }
+    let mut extras: Vec<usize> = Vec::new();
+    if standout >= accept_z && std > f32::EPSILON {
+        let mut order: Vec<usize> = (0..scores.len()).filter(|&index| index != best).collect();
+        order.sort_by(|&left, &right| scores[right].total_cmp(&scores[left]).then(left.cmp(&right)));
+        for index in order {
+            if extras.len() + 1 >= SCENE_MAX_LABELS {
+                break;
+            }
+            if (scores[index] - mean) / std >= accept_z {
+                extras.push(index);
+            } else {
+                // Sorted strongest first: nothing after this clears the bar.
+                break;
+            }
+        }
+    }
+    PhotoLabel {
+        best,
+        standout,
+        extras,
+    }
 }
 
 /// Score every photo against the label matrix (parallel over photo chunks).
-fn classify_photos(vectors: &[SceneVector], space: &LabelSpace) -> Vec<PhotoLabel> {
+fn classify_photos(vectors: &[SceneVector], space: &LabelSpace, accept_z: f32) -> Vec<PhotoLabel> {
     let n = vectors.len();
     let workers = std::thread::available_parallelism()
         .map(|value| value.get())
@@ -426,6 +459,7 @@ fn classify_photos(vectors: &[SceneVector], space: &LabelSpace) -> Vec<PhotoLabe
     scored.resize_with(n, || PhotoLabel {
         best: 0,
         standout: f32::MIN,
+        extras: Vec::new(),
     });
     std::thread::scope(|scope| {
         for (chunk_index, out) in scored.chunks_mut(chunk).enumerate() {
@@ -433,7 +467,7 @@ fn classify_photos(vectors: &[SceneVector], space: &LabelSpace) -> Vec<PhotoLabe
             let part = &vectors[start..start + out.len()];
             scope.spawn(move || {
                 for (slot, vector) in out.iter_mut().zip(part.iter()) {
-                    *slot = photo_label(&vector.vec, space);
+                    *slot = photo_label(&vector.vec, space, accept_z);
                 }
             });
         }
@@ -443,6 +477,14 @@ fn classify_photos(vectors: &[SceneVector], space: &LabelSpace) -> Vec<PhotoLabe
 
 /// `Phase` of the score that decides "does this photo belong to a label?":
 /// the photo's standout z-score.
+///
+/// The fraction is clamped into range before the conversion, so the float →
+/// index truncation is exact and the sign cannot be lost.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 fn percentile(sorted: &[f32], fraction: f32) -> f32 {
     if sorted.is_empty() {
         return 0.0;
@@ -593,8 +635,13 @@ fn split_to_budget(
 
 /// A machine cluster ready to persist: member file ids plus the auto name and
 /// the label it was built from.
+///
+/// `members` is the full membership list (a photo can be in several scenes);
+/// `primary_members` is the subset whose own best label is this scene, kept in
+/// `afiles.scene_id` as the legacy single-scene pointer.
 struct MachineCluster {
     members: Vec<i64>,
+    primary_members: Vec<i64>,
     name: Option<String>,
     label_key: Option<String>,
     label_score: Option<f32>,
@@ -672,11 +719,13 @@ fn name_leaves(
         }
         let (label_index, name) = chosen.unwrap_or((bucket, label_zh(bucket).to_string()));
         used.insert(name.clone());
+        let member_ids: Vec<i64> = members
+            .iter()
+            .filter_map(|&member| vectors.get(member).map(|vector| vector.file_id))
+            .collect();
         clusters.push(MachineCluster {
-            members: members
-                .iter()
-                .filter_map(|&member| vectors.get(member).map(|vector| vector.file_id))
-                .collect(),
+            primary_members: member_ids.clone(),
+            members: member_ids,
             name: Some(name),
             label_key: Some(label_key(label_index).to_string()),
             label_score: scores.get(label_index).copied(),
@@ -819,8 +868,8 @@ fn snapshot_reviewed(conn: &Connection) -> Result<ReviewedSnapshot, String> {
     let members: Vec<(i64, i64)> = {
         let mut stmt = conn
             .prepare(
-                "SELECT f.id, f.scene_id FROM afiles f
-                 JOIN scenes s ON s.id = f.scene_id
+                "SELECT m.file_id, m.scene_id FROM scene_members m
+                 JOIN scenes s ON s.id = m.scene_id
                  WHERE s.reviewed_at IS NOT NULL",
             )
             .map_err(|e| e.to_string())?;
@@ -830,6 +879,42 @@ fn snapshot_reviewed(conn: &Connection) -> Result<ReviewedSnapshot, String> {
             .map_err(|e| e.to_string())?
     };
     Ok(ReviewedSnapshot { scenes, members })
+}
+
+/// Insert one scene's membership rows into `scene_members`.
+fn insert_scene_members(conn: &Connection, scene_id: i64, members: &[i64]) -> Result<(), String> {
+    for chunk in members.chunks(400) {
+        let rows = vec!["(?, ?)"; chunk.len()].join(",");
+        let sql = format!("INSERT OR IGNORE INTO scene_members (scene_id, file_id) VALUES {rows}");
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(chunk.len() * 2);
+        for file_id in chunk {
+            params_vec.push(Box::new(scene_id));
+            params_vec.push(Box::new(*file_id));
+        }
+        conn.execute(&sql, rusqlite::params_from_iter(params_vec.iter().map(|b| b.as_ref())))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Point `afiles.scene_id` (the single-scene compatibility pointer) at
+/// `scene_id` for the given photos.
+fn set_primary_scene(conn: &Connection, scene_id: i64, members: &[i64]) -> Result<(), String> {
+    for chunk in members.chunks(500) {
+        let mut placeholders = Vec::with_capacity(chunk.len());
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(scene_id)];
+        for file_id in chunk {
+            placeholders.push("?");
+            params_vec.push(Box::new(*file_id));
+        }
+        let sql = format!(
+            "UPDATE afiles SET scene_id = ?1 WHERE id IN ({})",
+            placeholders.join(",")
+        );
+        conn.execute(&sql, rusqlite::params_from_iter(params_vec.iter().map(|b| b.as_ref())))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Persist machine clusters with the sticky-reviewed guarantee: reviewed
@@ -850,6 +935,7 @@ fn persist_scene_clusters(
 
     let reset = conn
         .execute("UPDATE afiles SET scene_id = NULL", [])
+        .and_then(|_| conn.execute("DELETE FROM scene_members", []))
         .and_then(|_| conn.execute("DELETE FROM scenes", []));
     if let Err(error) = reset {
         return Err(fail(conn, error.to_string()));
@@ -869,16 +955,25 @@ fn persist_scene_clusters(
             return Err(fail(conn, error.to_string()));
         }
     }
-    let mut assigned = 0usize;
+    // `assigned` counts distinct photos, not memberships: with multi-label
+    // scenes one photo can be in several scenes at once.
+    let mut assigned: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for (file_id, scene_id) in &reviewed.members {
-        let result = conn.execute(
-            "UPDATE afiles SET scene_id = ?1 WHERE id = ?2",
-            rusqlite::params![scene_id, file_id],
-        );
+        let result = conn
+            .execute(
+                "INSERT OR IGNORE INTO scene_members (scene_id, file_id) VALUES (?1, ?2)",
+                rusqlite::params![scene_id, file_id],
+            )
+            .and_then(|_| {
+                conn.execute(
+                    "UPDATE afiles SET scene_id = ?1 WHERE id = ?2",
+                    rusqlite::params![scene_id, file_id],
+                )
+            });
         if let Err(error) = result {
             return Err(fail(conn, error.to_string()));
         }
-        assigned += 1;
+        assigned.insert(*file_id);
     }
     // Machine clusters: de-duplicate auto names (naming already hands out
     // distinct qualifiers, this is the last line of defence), skip members
@@ -931,61 +1026,92 @@ fn persist_scene_clusters(
             Ok(_) => conn.last_insert_rowid(),
             Err(error) => return Err(fail(conn, error.to_string())),
         };
-        for chunk in members.chunks(500) {
-            let mut placeholders = Vec::with_capacity(chunk.len());
-            let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(scene_id)];
-            for file_id in chunk {
-                placeholders.push("?");
-                params_vec.push(Box::new(*file_id));
-            }
-            let sql = format!(
-                "UPDATE afiles SET scene_id = ?1 WHERE id IN ({})",
-                placeholders.join(",")
-            );
-            let result = conn.execute(
-                &sql,
-                rusqlite::params_from_iter(params_vec.iter().map(|b| b.as_ref())),
-            );
-            if let Err(error) = result {
-                return Err(fail(conn, error.to_string()));
-            }
-            assigned += chunk.len();
+        if let Err(error) = insert_scene_members(conn, scene_id, &members) {
+            return Err(fail(conn, error));
         }
+        let member_set: std::collections::HashSet<i64> = members.iter().copied().collect();
+        let primary: Vec<i64> = cluster
+            .primary_members
+            .iter()
+            .copied()
+            .filter(|file_id| member_set.contains(file_id))
+            .collect();
+        if let Err(error) = set_primary_scene(conn, scene_id, &primary) {
+            return Err(fail(conn, error));
+        }
+        assigned.extend(members.iter().copied());
     }
     if let Err(error) = conn.execute("COMMIT", []) {
         return Err(fail(conn, error.to_string()));
     }
-    Ok(assigned)
+    Ok(assigned.len())
 }
 
 /// Group one dimension's vectors into named scene clusters.
+///
+/// Every photo is classified once. Its strongest label forms the primary
+/// bucket; the labels that also clear the acceptance bar become secondary
+/// memberships after the buckets are split, joining the sub-scene whose
+/// centroid the photo resembles most. That is how one photo can appear in
+/// several scenes ("黑白照片" and "海滩") without changing the bucket a scene
+/// was built from.
 fn cluster_group(
     group: &[SceneVector],
     space: &LabelSpace,
     accept_z: f32,
 ) -> (Vec<MachineCluster>, usize, Vec<PhotoLabel>) {
-    let scored = classify_photos(group, space);
+    let scored = classify_photos(group, space, accept_z);
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
+    let mut secondary: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
     let mut unlabeled = 0usize;
     for (photo, label) in scored.iter().enumerate() {
-        if label.standout >= accept_z {
-            if let Some(bucket) = buckets.get_mut(label.best) {
-                bucket.push(photo);
-            }
-        } else {
+        if label.standout < accept_z {
             unlabeled += 1;
-        }
-    }
-    let budget = scene_size_budget(group.len());
-    let mut clusters: Vec<MachineCluster> = Vec::new();
-    for bucket in 0..space.len() {
-        if buckets[bucket].len() < 3 {
             continue;
         }
-        let members = std::mem::take(&mut buckets[bucket]);
+        if let Some(bucket) = buckets.get_mut(label.best) {
+            bucket.push(photo);
+        }
+        for &extra in &label.extras {
+            if let Some(target) = secondary.get_mut(extra) {
+                target.push(photo);
+            }
+        }
+    }
+    let dim = space.vectors.first().map_or(0, Vec::len);
+    let budget = scene_size_budget(group.len());
+    let mut clusters: Vec<MachineCluster> = Vec::new();
+    for (bucket, bucket_members) in buckets.iter_mut().enumerate() {
+        if bucket_members.len() < 3 {
+            continue;
+        }
+        let members = std::mem::take(bucket_members);
         let mut leaves: Vec<Vec<usize>> = Vec::new();
         split_to_budget(members, group, budget, 0, &mut leaves);
-        clusters.extend(name_leaves(bucket, leaves, group, space));
+        let centroids: Vec<Vec<f32>> = leaves
+            .iter()
+            .map(|leaf| centroid_of(leaf, group, dim))
+            .collect();
+        let mut bucket_clusters = name_leaves(bucket, leaves, group, space);
+        for &photo in &secondary[bucket] {
+            let vector = &group[photo].vec;
+            let mut best_leaf = 0usize;
+            let mut best_similarity = f32::MIN;
+            for (index, centroid) in centroids.iter().enumerate() {
+                let similarity = dot(vector, centroid);
+                if similarity > best_similarity {
+                    best_similarity = similarity;
+                    best_leaf = index;
+                }
+            }
+            if let Some(cluster) = bucket_clusters.get_mut(best_leaf) {
+                let file_id = group[photo].file_id;
+                if !cluster.members.contains(&file_id) {
+                    cluster.members.push(file_id);
+                }
+            }
+        }
+        clusters.extend(bucket_clusters);
     }
     (clusters, unlabeled, scored)
 }
@@ -1043,12 +1169,19 @@ pub fn recluster_scenes(
             let (clusters, unlabeled, scored) = cluster_group(group, &space, SCENE_ACCEPT_Z);
             let mut standouts: Vec<f32> = scored.iter().map(|label| label.standout).collect();
             standouts.sort_by(|left, right| left.total_cmp(right));
+            let multi_label = scored
+                .iter()
+                .filter(|label| label.standout >= SCENE_ACCEPT_Z && !label.extras.is_empty())
+                .count();
+            let memberships: usize = clusters.iter().map(|cluster| cluster.members.len()).sum();
             crate::t_log::info(
                 "scene",
                 &format!(
-                    "classified {} photos into {} scenes ({} unlabeled; standout z p10={:.2} p50={:.2} p90={:.2})",
+                    "classified {} photos into {} scenes ({} multi-label photos, {} memberships, {} unlabeled; standout z p10={:.2} p50={:.2} p90={:.2})",
                     group.len(),
                     clusters.len(),
+                    multi_label,
+                    memberships,
                     unlabeled,
                     percentile(&standouts, 0.10),
                     percentile(&standouts, 0.50),
@@ -1092,17 +1225,23 @@ pub fn get_scene_clusters_on_conn(conn: &Connection) -> Result<Vec<SceneCluster>
                      AND t.error_code = 0 AND t.thumb_data IS NOT NULL)";
     let sql = format!(
         "SELECT s.id, s.name, COALESCE(s.name_source, 1), s.reviewed_at,
-                (SELECT COUNT(*) FROM afiles a JOIN afolders b ON b.id = a.folder_id
-                 WHERE a.scene_id = s.id {visible}) AS photo_count,
+                (SELECT COUNT(*) FROM scene_members m
+                 JOIN afiles a ON a.id = m.file_id
+                 JOIN afolders b ON b.id = a.folder_id
+                 WHERE m.scene_id = s.id {visible}) AS photo_count,
                 COALESCE(
                     CASE WHEN s.cover_file_id IS NOT NULL AND {has_thumb_cover}
                          THEN s.cover_file_id END,
-                    (SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
-                     WHERE a.scene_id = s.id {visible} AND {has_thumb_member}
+                    (SELECT a.id FROM scene_members m
+                     JOIN afiles a ON a.id = m.file_id
+                     JOIN afolders b ON b.id = a.folder_id
+                     WHERE m.scene_id = s.id {visible} AND {has_thumb_member}
                      ORDER BY a.id ASC LIMIT 1),
                     s.cover_file_id,
-                    (SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
-                     WHERE a.scene_id = s.id {visible}
+                    (SELECT a.id FROM scene_members m
+                     JOIN afiles a ON a.id = m.file_id
+                     JOIN afolders b ON b.id = a.folder_id
+                     WHERE m.scene_id = s.id {visible}
                      ORDER BY a.id ASC LIMIT 1),
                     0) AS cover_file_id
          FROM scenes s
@@ -1179,6 +1318,9 @@ mod tests {
     use super::*;
     use rusqlite::params;
 
+    /// (id, name, reviewed_at, label_key) as read back from `scenes`.
+    type SceneRow = (i64, Option<String>, Option<i64>, Option<String>);
+
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -1191,7 +1333,8 @@ mod tests {
              CREATE TABLE albums (id INTEGER PRIMARY KEY, name TEXT, path TEXT, file_types INTEGER DEFAULT 7, small_image_filter INTEGER DEFAULT 0, excluded_folders TEXT DEFAULT '[]');
              CREATE TABLE afolders (id INTEGER PRIMARY KEY, album_id INTEGER, name TEXT, path TEXT, is_excluded_from_search INTEGER DEFAULT 0);
              CREATE TABLE afiles (id INTEGER PRIMARY KEY, folder_id INTEGER, name TEXT, taken_date INTEGER, file_type INTEGER DEFAULT 1, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, live_photo_video_id INTEGER, is_excluded_from_search INTEGER DEFAULT 0, metadata_pending INTEGER DEFAULT 0, is_offline INTEGER DEFAULT 0, duration REAL DEFAULT 0, embeds BLOB, scene_id INTEGER);
-             CREATE TABLE athumbs (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL UNIQUE, error_code INTEGER NOT NULL DEFAULT 0, thumb_data BLOB, thumb_size INTEGER);",
+             CREATE TABLE athumbs (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL UNIQUE, error_code INTEGER NOT NULL DEFAULT 0, thumb_data BLOB, thumb_size INTEGER);
+             CREATE TABLE scene_members (scene_id INTEGER NOT NULL, file_id INTEGER NOT NULL, PRIMARY KEY (scene_id, file_id));",
         )
         .unwrap();
         conn.execute("INSERT INTO albums (id, name, path) VALUES (1, 'lib', 'D:/lib')", [])
@@ -1235,6 +1378,12 @@ mod tests {
             .unwrap()
     }
 
+    /// Photo id for the nth synthetic photo (no dangerous `as` cast in the
+    /// gate-counted test target).
+    fn photo_id(index: usize) -> i64 {
+        i64::try_from(index).unwrap_or(0)
+    }
+
     fn scene_vector(file_id: i64, vec: Vec<f32>) -> SceneVector {
         let mut vec = vec;
         l2_normalize(&mut vec);
@@ -1250,7 +1399,7 @@ mod tests {
             assert!(names.insert(definition.zh), "duplicate name {}", definition.zh);
             assert!(!definition.base.is_empty());
             assert!(
-                definition.base.chars().all(|c| c.is_ascii()),
+                definition.base.is_ascii(),
                 "English base phrase expected for {}",
                 definition.key
             );
@@ -1281,14 +1430,110 @@ mod tests {
         let count = label_count();
         let mut clear = vec![0.0_f32; count];
         clear[7] = 0.9;
-        let winner = photo_label(&clear, &space);
+        let winner = photo_label(&clear, &space, SCENE_ACCEPT_Z);
         assert_eq!(winner.best, 7);
         assert!(winner.standout >= SCENE_ACCEPT_Z, "standout {}", winner.standout);
+        assert!(winner.extras.is_empty(), "one clear label has no secondary labels");
 
         // Flat scores: the same weight everywhere matches no single label.
         let flat = vec![1.0_f32; count];
-        let rejected = photo_label(&flat, &space);
+        let rejected = photo_label(&flat, &space, SCENE_ACCEPT_Z);
         assert!(rejected.standout < SCENE_ACCEPT_Z);
+        assert!(rejected.extras.is_empty());
+    }
+
+    /// A photo that strongly matches two labels is kept in both: the stronger
+    /// label is the primary bucket, the other is a secondary membership.
+    #[test]
+    fn a_photo_can_match_several_labels() {
+        let space = one_hot_space();
+        let count = label_count();
+        let cat = label_index("cat");
+        let black_white = label_index("black_white");
+        let beach = label_index("beach");
+        let mut vector = vec![0.0_f32; count];
+        vector[cat] = 0.7;
+        vector[black_white] = 0.7;
+        let scored = photo_label(&vector, &space, SCENE_ACCEPT_Z);
+        assert!(scored.standout >= SCENE_ACCEPT_Z);
+        assert!(scored.best == cat || scored.best == black_white);
+        assert_eq!(scored.extras.len(), 1, "the other label is a secondary match");
+        assert!(scored.extras.contains(if scored.best == cat { &black_white } else { &cat }));
+
+        // A single dominant label yields no extras, and a weak third label is
+        // dropped by the cap.
+        let mut three = vec![0.0_f32; count];
+        three[cat] = 0.8;
+        three[black_white] = 0.6;
+        three[beach] = 0.6;
+        let capped = photo_label(&three, &space, SCENE_ACCEPT_Z);
+        assert_eq!(capped.best, cat);
+        assert_eq!(capped.extras.len(), SCENE_MAX_LABELS - 1);
+        let mut one = vec![0.0_f32; count];
+        one[cat] = 1.0;
+        assert!(photo_label(&one, &space, SCENE_ACCEPT_Z).extras.is_empty());
+    }
+
+    /// Multi-label photos land in every matching bucket, not only their
+    /// primary one, and the same photo is never listed twice in one scene.
+    #[test]
+    fn multi_label_photos_join_every_matching_scene() {
+        let space = one_hot_space();
+        let count = label_count();
+        let cat = label_index("cat");
+        let black_white = label_index("black_white");
+        let mut group = Vec::new();
+        // 6 photos match both labels (primary cat, secondary black_white).
+        for index in 0..6usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[cat] = 0.7;
+            vec[black_white] = 0.7;
+            group.push(scene_vector(photo_id(index) + 1, vec));
+        }
+        // 6 photos only cat.
+        for index in 0..6usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[cat] = 0.8;
+            group.push(scene_vector(photo_id(index) + 101, vec));
+        }
+        // 6 photos only black_white.
+        for index in 0..6usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[black_white] = 0.8;
+            group.push(scene_vector(photo_id(index) + 201, vec));
+        }
+        let (clusters, unlabeled, _) = cluster_group(&group, &space, SCENE_ACCEPT_Z);
+        assert_eq!(unlabeled, 0);
+        let cat_cluster = clusters
+            .iter()
+            .find(|cluster| cluster.label_key.as_deref() == Some("cat"))
+            .expect("cat scene");
+        let bw_cluster = clusters
+            .iter()
+            .find(|cluster| cluster.label_key.as_deref() == Some("black_white"))
+            .expect("black and white scene");
+        assert_eq!(cat_cluster.members.len(), 12);
+        assert_eq!(bw_cluster.members.len(), 12);
+        assert_eq!(cat_cluster.primary_members.len(), 12);
+        assert_eq!(
+            bw_cluster.primary_members.len(),
+            6,
+            "only the black-and-white photos are primary there"
+        );
+        // The shared photos are in both scenes, each exactly once.
+        let shared: Vec<i64> = (1..=6).collect();
+        for file_id in &shared {
+            assert!(cat_cluster.members.contains(file_id));
+            assert!(bw_cluster.members.contains(file_id));
+            assert_eq!(
+                bw_cluster.members.iter().filter(|id| *id == file_id).count(),
+                1,
+                "no duplicate membership rows"
+            );
+        }
+        // Memberships exceed photos: that is the point of multi-label scenes.
+        let memberships: usize = clusters.iter().map(|cluster| cluster.members.len()).sum();
+        assert_eq!(memberships, 24);
     }
 
     #[test]
@@ -1306,7 +1551,7 @@ mod tests {
             let mut vec = vec![0.0_f32; count];
             vec[nude] = 0.85;
             vec[accent] = 0.15 + 0.01 * (index % 5) as f32;
-            group.push(scene_vector(index as i64 + 1, vec));
+            group.push(scene_vector(photo_id(index) + 1, vec));
         }
         // Budget 120 < 200 forces one bisection into two pieces of 100.
         let mut leaves: Vec<Vec<usize>> = Vec::new();
@@ -1339,7 +1584,7 @@ mod tests {
             let mut vec = vec![0.0_f32; count];
             vec[cat] = 0.9;
             vec[beach] = 0.02 * (index % 3) as f32;
-            group.push(scene_vector(index as i64 + 1, vec));
+            group.push(scene_vector(photo_id(index) + 1, vec));
         }
         let (clusters, unlabeled, _) = cluster_group(&group, &space, SCENE_ACCEPT_Z);
         assert_eq!(unlabeled, 0);
@@ -1358,7 +1603,7 @@ mod tests {
             let mut vec = vec![0.0_f32; count];
             vec[cat] = 0.9;
             vec[index % count] += 0.05;
-            group.push(scene_vector(index as i64 + 1, vec));
+            group.push(scene_vector(photo_id(index) + 1, vec));
         }
         let clusters = cluster_group(&group, &space, SCENE_ACCEPT_Z).0;
         assert_eq!(clusters.len(), 1);
@@ -1374,7 +1619,7 @@ mod tests {
         for index in 0..40usize {
             let mut vec = vec![0.01_f32; dim];
             vec[index % 2] += 1.0;
-            group.push(scene_vector(index as i64 + 1, vec));
+            group.push(scene_vector(photo_id(index) + 1, vec));
         }
         let members: Vec<usize> = (0..group.len()).collect();
         let first = bisect(&members, &group).unwrap();
@@ -1407,22 +1652,33 @@ mod tests {
             store(&conn, id, &vec);
             conn.execute("UPDATE afiles SET scene_id = 7 WHERE id = ?1", params![id])
                 .unwrap();
+            conn.execute(
+                "INSERT INTO scene_members (scene_id, file_id) VALUES (7, ?1)",
+                params![id],
+            )
+            .unwrap();
         }
         let reviewed = snapshot_reviewed(&conn).unwrap();
         assert_eq!(reviewed.scenes.len(), 1);
         assert_eq!(reviewed.members.len(), 3);
+        for id in 4..=6 {
+            let mut vec = vec![0.0_f32; 8];
+            vec[1] = 1.0;
+            store(&conn, id, &vec);
+        }
 
         // The machine proposes a cluster that contains a reviewed member; the
         // reviewed member must not be reassigned.
         let machine = vec![MachineCluster {
             members: vec![2, 4, 5, 6],
+            primary_members: vec![4, 5, 6],
             name: Some("海滩".to_string()),
             label_key: Some("beach".to_string()),
             label_score: Some(0.31),
         }];
         let assigned = persist_scene_clusters(&conn, &reviewed, &machine).unwrap();
         assert_eq!(assigned, 6, "3 reviewed members kept + machine members 4,5,6 assigned");
-        let scenes: Vec<(i64, Option<String>, Option<i64>, Option<String>)> = conn
+        let scenes: Vec<SceneRow> = conn
             .prepare("SELECT id, name, reviewed_at, label_key FROM scenes ORDER BY id")
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
@@ -1449,6 +1705,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored_label.as_deref(), Some("beach"));
+        let machine_members: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM scene_members WHERE scene_id = ?1",
+                [machine_row.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(machine_members, 3, "photo 2 stays in its reviewed scene only");
+        let primary_only: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM afiles WHERE scene_id = ?1",
+                [machine_row.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(primary_only, 3, "the legacy pointer lands on primary members");
     }
 
     #[test]
@@ -1458,12 +1730,14 @@ mod tests {
         let machine = vec![
             MachineCluster {
                 members: vec![1, 2, 3],
+                primary_members: vec![1, 2, 3],
                 name: Some("海滩".to_string()),
                 label_key: Some("beach".to_string()),
                 label_score: None,
             },
             MachineCluster {
                 members: vec![4, 5, 6],
+                primary_members: vec![4, 5, 6],
                 name: Some("海滩".to_string()),
                 label_key: Some("beach".to_string()),
                 label_score: None,
@@ -1498,15 +1772,21 @@ mod tests {
             let mut vec = vec![0.0_f32; 8];
             vec[0] = 1.0;
             store(&conn, id, &vec);
-            conn.execute("UPDATE afiles SET scene_id = 1 WHERE id = ?1", params![id])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO scene_members (scene_id, file_id) VALUES (1, ?1)",
+                params![id],
+            )
+            .unwrap();
         }
         for id in 5..=6 {
             let mut vec = vec![0.0_f32; 8];
             vec[1] = 1.0;
             store(&conn, id, &vec);
-            conn.execute("UPDATE afiles SET scene_id = 2 WHERE id = ?1", params![id])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO scene_members (scene_id, file_id) VALUES (2, ?1)",
+                params![id],
+            )
+            .unwrap();
         }
         let clusters = get_scene_clusters_on_conn(&conn).unwrap();
         assert_eq!(clusters.len(), 2);
@@ -1532,6 +1812,11 @@ mod tests {
         for id in 1..=3 {
             conn.execute(
                 "INSERT INTO afiles (id, folder_id, scene_id) VALUES (?1, 1, 1)",
+                params![id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scene_members (scene_id, file_id) VALUES (1, ?1)",
                 params![id],
             )
             .unwrap();

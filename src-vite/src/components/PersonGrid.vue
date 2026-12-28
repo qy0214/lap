@@ -1,5 +1,8 @@
 <template>
-  <div class="relative flex-1 flex flex-col overflow-hidden bg-base-200">
+  <!-- The content header (title + toolbar) is absolutely positioned over the
+       content area, so the grid clears it with mt-12 like the photo grid's
+       pt-12: without it the first row and the renderer switches sit behind it. -->
+  <div class="relative flex-1 flex flex-col overflow-hidden bg-base-200 mt-12">
     <!-- selection toolbar -->
     <div
       v-if="selectedIds.size || canUndo"
@@ -53,59 +56,11 @@
       >
         {{ viewMode === 'sphere' ? $t('menu.person.view_grid') : $t('menu.person.view_sphere') }}
       </button>
-      <button
-        v-if="scenarioMode"
-        data-testid="scenario-rebuild"
-        type="button"
-        class="btn btn-xs btn-ghost mr-1"
-        :disabled="sceneBusy"
-        @click="rebuildScenes()"
-      >
-        <span v-if="sceneBusy" class="loading loading-spinner loading-xs"></span>
-        {{ sceneBusy ? sceneProgressText : $t('menu.person.scene_rebuild') }}
-      </button>
-      <button
-        v-if="scenarioMode && sceneBusy"
-        data-testid="scene-cancel"
-        type="button"
-        class="btn btn-xs btn-ghost"
-        @click="cancelSceneIndex()"
-      >
-        {{ $t('msgbox.cancel') }}
-      </button>
-      <button
-        data-testid="scenario-toggle"
-        type="button"
-        class="btn btn-xs btn-ghost"
-        @click="toggleScenarios()"
-      >
-        {{ scenarioMode ? $t('menu.person.view_grid') : $t('menu.person.scenario_view') }}
-      </button>
     </div>
-
-    <!-- C: scenario clusters (decoupled from face identity) -->
-    <ScenarioGrid
-      v-if="scenarioMode"
-      :clusters="scenarioClusters"
-      :loading="scenarioLoading"
-      @open-scenario="(cluster: any) => emit('open-scenario', cluster)"
-      @scene-menu="(scene: any, event?: MouseEvent) => openSceneMenu(scene, event)"
-    />
-
-    <!-- scene context menu: rename / confirm -->
-    <SceneMenu
-      :menu="sceneMenu"
-      :renaming="renamingScene"
-      @close="closeSceneMenu"
-      @rename="startSceneRename"
-      @confirm="confirmCurrentScene"
-      @save-name="saveSceneName"
-      @cancel-rename="renamingScene = false"
-    />
 
     <!-- B renderer: 3D sphere; consumes the same clusters + selection + events -->
     <PersonSphere
-      v-if="!scenarioMode && viewMode === 'sphere'"
+      v-if="viewMode === 'sphere'"
       :clusters="clusters"
       :selected-ids="selectedIds"
       @open-person="openClusterById"
@@ -114,7 +69,7 @@
 
     <!-- cluster grid (A renderer) -->
     <div
-      v-else-if="!scenarioMode && viewMode !== 'sphere'"
+      v-else
       data-testid="cluster-grid"
       class="grow overflow-y-auto px-3 pb-6 pt-3"
       @scroll="handleScroll"
@@ -258,7 +213,6 @@ import { usePersonBrowse } from '@/composables/usePersonBrowse';
 import PersonMergeDialog from '@/components/PersonMergeDialog.vue';
 import MergeIntoDialog from '@/components/MergeIntoDialog.vue';
 import PersonSphere from '@/components/PersonSphere.vue';
-import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import {
   confirmPerson,
   getPersons,
@@ -266,19 +220,9 @@ import {
   hasPersonMergeUndo,
   mergePersonsBatch,
   undoLastPersonMerge,
-  getScenarioClusters,
-  reclusterScenes,
-  cancelSceneIndex,
-  renameScenario,
-  confirmScenario,
-  listenSceneProgress,
-  listenSceneFinished,
 } from '@/common/api';
 import { useToast } from '@/common/toast';
 import { getPersonThumbUrl } from '@/common/utils';
-import { useSceneMenuActions } from '@/composables/useSceneMenuActions';
-import SceneMenu from '@/components/SceneMenu.vue';
-import { i18n } from '@/common/i18n';
 
 type Cluster = {
   id: number;
@@ -297,14 +241,9 @@ const emit = defineEmits<{
     moved_faces: number;
   }): void;
   (event: 'undone', payload: { restored: number }): void;
-  (event: 'open-scenario', payload: any): void;
 }>();
 
 const toast = useToast();
-// The script-side translator uses the global i18n singleton: this component
-// renders deep inside a tree that already installed the plugin.
-const translate = (key: string, args?: Record<string, string | number>) =>
-  args ? i18n.global.t(key, args) : i18n.global.t(key);
 const { search, revision, invalidateClusters } = usePersonBrowse();
 
 const clusters = ref<Cluster[]>([]);
@@ -316,67 +255,6 @@ const selectedIds = ref<Set<number>>(new Set());
 // placeholder icon; tracked per person so the img is not retried forever.
 const thumbFailed = ref<Set<number>>(new Set());
 const viewMode = ref<'grid' | 'sphere'>('grid');
-const scenarioMode = ref(false);
-const scenarioClusters = ref<any[]>([]);
-const scenarioLoading = ref(false);
-// Scene rebuild progress (embedding backfill / clustering / naming).
-const sceneBusy = ref(false);
-const sceneProgressText = ref('');
-let unlistenSceneProgress: (() => void) | null = null;
-let unlistenSceneFinished: (() => void) | null = null;
-
-async function toggleScenarios() {
-  scenarioMode.value = !scenarioMode.value;
-  if (!scenarioMode.value) return;
-  await reloadScenarios();
-}
-
-async function reloadScenarios() {
-  scenarioLoading.value = true;
-  try {
-    scenarioClusters.value = (await getScenarioClusters()) || [];
-  } finally {
-    scenarioLoading.value = false;
-  }
-}
-
-const SCENE_PHASE_KEYS: Record<string, string> = {
-  embedding: 'menu.person.scene_phase_embedding',
-  clustering: 'menu.person.scene_phase_clustering',
-  naming: 'menu.person.scene_phase_naming',
-};
-
-function scenePhaseText(phase: string, current: number, total: number) {
-  const key = SCENE_PHASE_KEYS[phase] || 'menu.person.scene_phase_clustering';
-  return `${translate(key)} ${current}/${total}`;
-}
-
-async function rebuildScenes() {
-  if (sceneBusy.value) return;
-  sceneBusy.value = true;
-  try {
-    const result = await reclusterScenes();
-    const scenes = Number(result?.[0] ?? 0);
-    const photos = Number(result?.[1] ?? 0);
-    toast.success(translate('menu.person.scene_done', { scenes, photos }));
-    await reloadScenarios();
-  } catch (error) {
-    toast.error(`${translate('menu.person.scene_failed')}: ${error}`);
-  } finally {
-    sceneBusy.value = false;
-    sceneProgressText.value = '';
-  }
-}
-
-const {
-  sceneMenu,
-  renamingScene,
-  openSceneMenu,
-  startSceneRename,
-  saveSceneName,
-  confirmCurrentScene,
-  closeSceneMenu,
-} = useSceneMenuActions(reloadScenarios);
 const canUndo = ref(false);
 // The undo command pops the newest merge batch, so a second request while
 // the first one is still running would undo a second batch.
@@ -634,19 +512,6 @@ watch(
 onMounted(async () => {
   void loadClusters(true);
   void refreshUndoState();
-  unlistenSceneProgress = await listenSceneProgress((event: any) => {
-    const payload = event?.payload || {};
-    sceneBusy.value = true;
-    sceneProgressText.value = scenePhaseText(
-      String(payload.phase || ''),
-      Number(payload.current || 0),
-      Number(payload.total || 0),
-    );
-  });
-  unlistenSceneFinished = await listenSceneFinished(() => {
-    sceneBusy.value = false;
-    sceneProgressText.value = '';
-  });
 });
 
 onUnmounted(() => {
@@ -654,14 +519,6 @@ onUnmounted(() => {
   if (searchReloadTimer) {
     clearTimeout(searchReloadTimer);
     searchReloadTimer = null;
-  }
-  if (unlistenSceneProgress) {
-    unlistenSceneProgress();
-    unlistenSceneProgress = null;
-  }
-  if (unlistenSceneFinished) {
-    unlistenSceneFinished();
-    unlistenSceneFinished = null;
   }
 });
 </script>

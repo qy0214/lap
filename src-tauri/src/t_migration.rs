@@ -311,6 +311,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Scene labels: the taxonomy key and score a machine scene was built from",
             sql: "",
         },
+        Migration {
+            version: 43,
+            description: "Scene membership table so one photo can belong to several scenes",
+            sql: "",
+        },
     ]
 }
 
@@ -1121,6 +1126,24 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     conn.execute("ALTER TABLE scenes ADD COLUMN label_score REAL", [])
                         .map_err(|e| format!("Migration 42 failed adding label_score: {e}"))?;
                 }
+            } else if migration.version == 43 {
+                // Restartable: CREATE IF NOT EXISTS + INSERT OR IGNORE. The
+                // existing single-scene assignments become the first
+                // membership rows, so upgraded libraries keep their scenes
+                // (reviewed ones included) until the next re-cluster.
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS scene_members (
+                        scene_id INTEGER NOT NULL,
+                        file_id INTEGER NOT NULL,
+                        PRIMARY KEY (scene_id, file_id)
+                     );
+                     CREATE INDEX IF NOT EXISTS idx_scene_members_file ON scene_members(file_id);
+                     INSERT OR IGNORE INTO scene_members (scene_id, file_id)
+                        SELECT scene_id, id FROM afiles
+                        WHERE scene_id IS NOT NULL
+                          AND scene_id IN (SELECT id FROM scenes);",
+                )
+                .map_err(|e| format!("Migration 43 failed: {e}"))?;
             } else if !migration.sql.trim().is_empty() {
                 conn.execute_batch(migration.sql)
                     .map_err(|e| format!("Migration {} failed: {}", migration.version, e))?;
@@ -1261,11 +1284,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 43);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1330,7 +1353,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1347,7 +1370,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1364,7 +1387,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1383,7 +1406,7 @@ mod album_filter_migration_tests {
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_city, e_country_code FROM afiles", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap(), ("Kyoto".into(), "JP".into()));
         assert_eq!(conn.query_row("SELECT metadata_pending FROM afiles", [], |r| r.get::<_, i32>(0)).unwrap(), 0);
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 43);
     }
 
     fn simulate_existing_iptc_columns(conn: &Connection) {
@@ -1414,12 +1437,12 @@ mod album_filter_migration_tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(rows, vec![3, 4]);
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
         // A catalog without athumbs (old/minimal fixture) migrates without error.
         let minimal = Connection::open_in_memory().unwrap();
         minimal.execute_batch("CREATE TABLE afiles(id INTEGER PRIMARY KEY); PRAGMA user_version=31;").unwrap();
         check_and_migrate(&minimal).unwrap();
-        assert_eq!(minimal.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(minimal.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1442,7 +1465,7 @@ mod album_filter_migration_tests {
         .unwrap();
         check_and_migrate(&conn).unwrap();
         assert!(table_has_column(&conn, "person_merge_history", "batch_id").unwrap());
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
     }
 
     #[test]
@@ -1481,7 +1504,7 @@ mod album_filter_migration_tests {
             .query_row("SELECT reviewed_at FROM persons WHERE id = 1", [], |row| row.get(0))
             .unwrap();
         assert_eq!(reviewed, None, "existing persons stay unreviewed");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 43);
     }
 }
 

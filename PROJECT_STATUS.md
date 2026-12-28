@@ -457,3 +457,29 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **根因**：`2759703e` 给 sidebar watcher 加了 `{ immediate: true }`，回调里读 `tempViewMode`，但该 `const` 声明在文件后面；immediate 在 setup 期立即执行 → TDZ，生产构建里变量名被压成 `$`。
 - **修复**：`c783289c` 把 `tempViewMode` 声明移到 watcher 上方；前端 build + `test:all`(573) + 浏览器 e2e(13/13) 通过。
 - **重发**：MSI/setup.exe/绿色包重打并用 `cargo tauri signer sign -f <keyfile> --app-version 0.0.11` 重新签名（Node 版 tauri CLI 2.10.1 的 signer 会卡住，要用 cargo-tauri 2.12.0）；`latest.json` 重生成；资产 `--clobber` 上传到 v0.0.11，release 说明追加 hotfix 9；`git push origin main` 到 `c783289c`。
+
+### 9.16 v0.0.11 hotfix 10 重发（2026-12-29 00:45）
+
+- **第二个转圈根因修复已进安装包**：`0c56e9e9`（进入人物/情景簇网格时永不发 `startupReady`，遮罩不去）此前只在源码里，v0.0.11 的资产是 12-28 21:26 的旧包。
+- **重建与发布**：从 `0c56e9e9` 重打 `cargo tauri build --bundles msi,nsis`（带 `TAURI_SIGNING_PRIVATE_KEY`，自动签出 `.sig`，00:39 完成）→ `make_portable_windows.ps1 -Version 0.0.11` 重建绿色包（旧绿色包目录里 `Lap.exe` 被运行中的实例锁住，改在 `.verify/portable-stage` 打，只替换 zip）→ `make_latest_json.py` 重新生成 latest.json（notes 升到 hotfix 10）→ 全部资产 `--clobber` 上传、release 说明追加 hotfix 10。
+- **验证**：线上 latest.json 的 `version=0.0.11`、签名与新 `setup.exe.sig` 一致、`notes` 含 hotfix 10、资产 `updatedAt` 2026-12-28T16:41–16:45Z。
+
+### 9.17 v0.0.12 情景聚类分类化 + 多标签 + 人脸聚类细化（2026-12-29）
+
+**情景聚类 v2（`t_scenario.rs` 重写，用户口径：短中长期一起上、直接向长期极限靠拢）**
+- **标签分类替代相似度图**：旧管线（kNN → 去重 → 校准阈值 Chinese Whispers → 质心合并 → 66 类零样本命名）在拍摄密集的库上会连锁塌缩成一个占半库的巨簇，并让多个簇抢同一个标签只剩「人体艺术 2…16」。现改为对每张照片在分层词表上做零样本分类分桶：**13 个家族 / 约 180 个中文标签**（自然、城市、室内、美食、动物、人物、时尚、影调、活动、物品、屏幕、交通、艺术），每标签 4 个提示词做 prompt ensemble（3 英文模板 + 中文），文本向量经引擎缓存每进程只算一次（旧实现每簇重复编码）。
+- **拒识**：按每张照片自身 181 个标签得分的 z 值判定，`z ≥ 2.5` 才入桶，否则留空不硬塞；日志记录 z 分位。
+- **多标签跨场景**：同一照片可同时属于至多 3 个标签（所有过 z 阈值的标签都保留，最强者为「主桶」）；主桶拆分后，次要标签的成员归入该桶质心最相似的子情景。成员关系落新表 `scene_members(scene_id, file_id)`（迁移 43，回填旧 `afiles.scene_id` 并保持可重入）；`afiles.scene_id` 退化为「主情景」兼容指针。场景列表计数/封面与文件查询的 `sceneId` 过滤都改走 `scene_members`。
+- **超大桶递归拆分**：桶规模超过预算（`total/60` 夹在 600–2500）时用确定性球面 2-means 递归二分（深度 ≤ 6、每侧 ≥ 40），子情景用另一家族的限定词命名（「人体艺术 · 黑白照片」），兄弟情景永不同名；仍保留全局重名编号兜底。
+- **持久化**：迁移 42 给 `scenes` 加 `label_key` / `label_score`；reviewed/改名情景照旧原样保留（现从 `scene_members` 快照成员）。
+
+**人脸聚类细化（`t_cluster.rs` 新增 Stage 3）**
+- `refine_mixed_clusters`：对 ≥12 人的簇做确定性球面 2-means 二分，若两半质心相似度 ≤ `(阈值−0.15) clamp 0.30–0.50` 则接受拆分并递归（深度 ≤ 5），把被标签传播链式并进来的多个身份拆开；再把离本簇质心过远（< `(阈值−0.25) clamp 0.20–0.40`）的「游离人脸」先尝试并入更相似且达阈值的簇（遵守同照片/已命名人物守卫），否则留空。看眼前数据：最大人脸簇 10,935 人里 20% 成员到簇心相似度 < 0.3（其他簇 p1 ≥ 0.34），k=4 子质心两两相似度 0.06–0.36。
+- **GPU 相似度后端大库修复**（`t_cluster_sim.rs`）：120k 脸时候选 K 涨到 1280，而 CUDA 分块宽 1024，TopK 报 `Value of K outside range` 静默退回 CPU 全量路径。现在分块宽度 `max(内存目标, 1024, K)`（`block_width`），新增单测。
+
+**前端**
+- 人物区删除重复的「情景聚类」入口（scenario 切换/重建按钮、内嵌 ScenarioGrid 全部移除，`open-scenario` 事件只由情景分区发出；`scenarioGrid.test.js` / `contentPersonGrid.test.js` 同步）。
+- 情景分区网格首行被内容标题栏遮半截（实测单元格顶部 52px、标题栏底 88px）：`ScenarioGrid` 加 `mt-12`，`PersonGrid` 同样加 `mt-12`（顺带让原本压在标题栏下的「选择 / 3D 球体」按钮可见）；浏览器实测首格顶部 100px、标题栏底 88px，人物区按钮 92–116px。
+- 浏览器 e2e（`.verify/run_gui_browser_e2e.mjs`）改为校验人物区无情景切换 + 情景分区首行避让标题栏，15 项全过。
+
+**门禁（本轮收尾状态）**：Rust 串行 **659 passed / 0 failed / 15 ignored**、clippy `-D warnings` 0、unwrap 153 ≤ 154、cast 33/37/52 持平、前端 typecheck 0、组件 17 文件 / 94 用例、`test:all` 通过、浏览器 e2e 15 项、前端 build 通过。版本号升至 **0.0.12**（Cargo.toml / tauri.conf.json / package.json）。
