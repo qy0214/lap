@@ -14,17 +14,23 @@
 //!    stands out from the photo's own score distribution (z-score). Photos
 //!    that match nothing in the taxonomy stay unassigned instead of being
 //!    forced into a wrong scene.
-//! 3. **Recursive splitting of oversized buckets.** A label bucket larger than
-//!    the scene size budget is bisected (deterministic spherical 2-means) until
-//!    every piece is a coherent sub-scene. Each piece is named by its best
-//!    label, or else by the bucket label plus a qualifier label from another
-//!    family ("人体艺术 · 黑白照片"); sibling pieces never share a qualifier.
-//! 4. Sticky persistence: reviewed or renamed scenes survive re-clustering
+//! 3. **Multi-label membership.** A photo belongs to up to three labels
+//!    (`SCENE_MAX_LABELS`); its strongest one is its primary bucket, the
+//!    others are secondary memberships. Membership lives in `scene_members`,
+//!    so one photo can appear in several scenes ("黑白照片" and "海滩").
+//! 4. **Evidence-only names for big buckets.** A bucket is one scene named
+//!    after its label; a bucket larger than the size budget is subdivided by
+//!    the consensus of the members' own secondary labels — a label carried by
+//!    enough of the bucket's photos becomes `"主标签 · 次标签"`, everything
+//!    else stays in the bucket's base scene. Names are never guessed from a
+//!    centroid's raw cosine score (that invented names like "书籍" for body
+//!    shots): every sub-scene name is a label its photos really matched.
+//! 5. Sticky persistence: reviewed or renamed scenes survive re-clustering
 //!    verbatim, exactly like reviewed persons do.
 
 use rusqlite::Connection;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 
@@ -194,15 +200,15 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("stage_person", "people", "舞台人物", "a person on stage"),
     label("sport_person", "people", "运动人像", "a person doing sports"),
     // ---- fashion · 时尚写真 ----
-    label("glamour", "fashion", "写真佳人", "a glamour portrait photo of a woman"),
-    label("boudoir", "fashion", "私房写真", "a boudoir photography photo in lingerie"),
-    label("lingerie", "fashion", "内衣写真", "a lingerie photoshoot"),
-    label("bikini", "fashion", "泳装比基尼", "a woman in a bikini swimsuit"),
-    label("stockings", "fashion", "丝袜高跟", "a woman wearing stockings and high heels"),
+    label("glamour", "fashion", "魅力人像", "a glamour portrait photo of a woman"),
+    label("boudoir", "fashion", "居家写真", "a boudoir photography photo in lingerie"),
+    label("lingerie", "fashion", "贴身衣饰", "a lingerie photoshoot"),
+    label("bikini", "fashion", "夏日泳装", "a woman in a bikini swimsuit"),
+    label("stockings", "fashion", "长袜高跟", "a woman wearing stockings and high heels"),
     label("cosplay", "fashion", "角色扮演", "a cosplay costume photo"),
     label("uniform", "fashion", "制服职业", "a woman in a business suit or uniform"),
-    label("artistic_nude", "fashion", "人体艺术", "an artistic nude fine art photograph"),
-    label("fitness_body", "fashion", "健身身材", "a fitness body photo in a gym"),
+    label("artistic_nude", "fashion", "形体艺术", "an artistic nude fine art photograph"),
+    label("fitness_body", "fashion", "健身体态", "a fitness body photo in a gym"),
     label("street_fashion", "fashion", "时尚街拍", "a fashion street style photo"),
     label("studio_portrait", "fashion", "沙龙写真", "a studio portrait photoshoot"),
     label("editorial", "fashion", "时尚大片", "a fashion magazine editorial photo"),
@@ -210,7 +216,7 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("evening_gown", "fashion", "礼服", "a woman in an evening gown"),
     label("casual_wear", "fashion", "休闲穿搭", "a casual outfit photo"),
     label("traditional", "fashion", "传统服饰", "a traditional costume photo"),
-    label("feet", "fashion", "足部特写", "a close-up photo of feet"),
+    label("feet", "fashion", "足部细节", "a close-up photo of feet"),
     label("heels", "fashion", "高跟鞋", "a close-up photo of high heels"),
     // ---- style · 影调风格 ----
     label("black_white", "style", "黑白照片", "a black and white photograph"),
@@ -293,15 +299,21 @@ fn label_family(index: usize) -> &'static str {
 /// Prompt ensemble for one label. CLIP's zero-shot accuracy depends on the
 /// wording, and averaging a handful of templates is the standard prompt
 /// ensemble trick (Radford et al., 2021) that removes the bias of any single
-/// template. The Chinese template lets the multilingual text encoder score the
-/// label in its own language.
-fn label_prompts(definition: &SceneLabelDef) -> [String; 4] {
-    [
+/// template.
+///
+/// The Chinese template is only added when the active text encoder is the
+/// multilingual one: the bundled English CLIP tokenizer turns CJK text into
+/// noise tokens, which would poison a quarter of every label vector.
+fn label_prompts(definition: &SceneLabelDef, multilingual: bool) -> Vec<String> {
+    let mut prompts = vec![
         format!("a photo of {}", definition.base),
         format!("a photograph of {}", definition.base),
         format!("a high quality photo of {}", definition.base),
-        format!("一张{}的照片", definition.zh),
-    ]
+    ];
+    if multilingual {
+        prompts.push(format!("一张{}的照片", definition.zh));
+    }
+    prompts
 }
 
 // ---------------------------------------------------------------------------
@@ -316,14 +328,6 @@ struct LabelSpace {
 impl LabelSpace {
     fn len(&self) -> usize {
         self.vectors.len()
-    }
-
-    /// Cosine scores of one (normalized) photo vector against every label.
-    fn scores(&self, vector: &[f32]) -> Vec<f32> {
-        self.vectors
-            .iter()
-            .map(|label| dot(vector, label))
-            .collect()
     }
 }
 
@@ -346,11 +350,13 @@ fn build_label_space(
     engine: &mut crate::t_ai::AiEngine,
     dim: usize,
 ) -> Result<LabelSpace, String> {
+    let multilingual =
+        engine.text_model_kind() == crate::t_ai::ImageSearchTextModel::Multilingual;
     let mut vectors = Vec::with_capacity(label_count());
     for definition in SCENE_LABEL_DEFS {
         let mut sum = vec![0.0_f32; dim];
         let mut used = 0usize;
-        for text in label_prompts(definition) {
+        for text in label_prompts(definition, multilingual) {
             let (vector, norm) = engine.cached_text_vector(&text)?;
             if vector.len() != dim || norm <= f32::EPSILON {
                 continue;
@@ -494,143 +500,170 @@ fn percentile(sorted: &[f32], fraction: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Bucket splitting
+// Bucket subdivision (naming v2)
 // ---------------------------------------------------------------------------
 
-/// A label bucket larger than this is split into coherent sub-scenes. The
+/// A label bucket larger than this is subdivided into named sub-scenes. The
 /// budget scales with the library (about one sixtieth of the photos) and is
-/// clamped so tiny libraries still show whole buckets and huge ones do not
-/// turn into one card with 50,000 photos.
+/// clamped so tiny libraries keep whole buckets.
 fn scene_size_budget(total: usize) -> usize {
     (total / 60).clamp(600, 2500)
 }
 
-/// Hard stops for the recursive bisection.
-const SCENE_MAX_SPLIT_DEPTH: usize = 6;
-/// Buckets below this size are never split (not worth a second scene).
-const SCENE_MIN_SPLIT: usize = 160;
-/// A bisection whose smaller side has fewer members than this is refused: it
-/// would carve off a sliver instead of a coherent sub-scene.
-const SCENE_MIN_PIECE: usize = 40;
+/// Minimum percentage of a bucket's photos that must carry a secondary label
+/// before that label becomes a sub-scene of its own. Below this share the
+/// label is not a property of the bucket — naming a sub-scene after it would
+/// be a guess.
+const SCENE_SUBDIVIDE_PERCENT: usize = 15;
 
-fn centroid_of(members: &[usize], vectors: &[SceneVector], dim: usize) -> Vec<f32> {
+/// A scene inside one label bucket: the cluster row plus the secondary label
+/// that defines it (`None` is the bucket's base scene, named after its label).
+struct BucketScene {
+    cluster: MachineCluster,
+    qualifier: Option<usize>,
+}
+
+/// Unnormalized mean of the member vectors (used to score a candidate label
+/// against the scene's centroid).
+fn mean_vector(members: &[usize], vectors: &[SceneVector], dim: usize) -> Vec<f32> {
     let mut sum = vec![0.0_f32; dim];
+    let mut count = 0usize;
     for &member in members {
         if let Some(vector) = vectors.get(member) {
             for (slot, value) in sum.iter_mut().zip(vector.vec.iter()) {
                 *slot += value;
             }
+            count += 1;
         }
     }
-    l2_normalize(&mut sum);
+    if count > 0 {
+        for slot in &mut sum {
+            *slot /= count as f32;
+        }
+    }
     sum
 }
 
-fn cosine_to(vector: &[f32], direction: &[f32]) -> f32 {
-    dot(vector, direction)
-}
-
-/// Deterministic spherical 2-means on the members of one bucket.
+/// One label bucket -> one scene or several semantically named scenes.
 ///
-/// Seeding uses the diameter heuristic: the first seed is the member farthest
-/// from the bucket centroid, the second the member farthest from the first.
-/// Both seeds and every assignment step are order-stable, so re-running the
-/// clustering produces the same sub-scenes. Returns `None` when the bucket
-/// cannot be split into two non-empty parts.
-fn bisect(members: &[usize], vectors: &[SceneVector]) -> Option<(Vec<usize>, Vec<usize>)> {
-    if members.len() < 2 {
-        return None;
-    }
-    let dim = vectors.get(*members.first()?)?.vec.len();
-    let centroid = centroid_of(members, vectors, dim);
-    let mut first_seed = members.first().copied()?;
-    let mut lowest = f32::INFINITY;
-    for &member in members {
-        let similarity = cosine_to(&vectors[member].vec, &centroid);
-        if similarity < lowest {
-            lowest = similarity;
-            first_seed = member;
+/// A bucket within the size budget is one scene named after its label. A
+/// larger bucket is subdivided by consensus of the members' own *secondary*
+/// labels (the labels that also cleared the acceptance bar for each photo): a
+/// secondary label carried by at least `SCENE_SUBDIVIDE_SHARE` of the bucket's
+/// photos becomes a sub-scene `"主标签 · 次标签"`. Every photo in such a
+/// sub-scene really matched both labels, so the name cannot invent a property
+/// the photos do not have. Photos whose secondary labels stay below the share
+/// collect in the bucket's base scene named after the bucket label alone.
+fn subdivide_bucket(
+    bucket: usize,
+    members: &[usize],
+    scored: &[PhotoLabel],
+    vectors: &[SceneVector],
+    space: &LabelSpace,
+    budget: usize,
+) -> Vec<BucketScene> {
+    let dim = vectors.first().map_or(0, |vector| vector.vec.len());
+    let scene_of = |qualifier: Option<usize>, group_members: &[usize]| -> BucketScene {
+        let (label_index, name) = match qualifier {
+            Some(qualifier) => (
+                qualifier,
+                format!("{} · {}", label_zh(bucket), label_zh(qualifier)),
+            ),
+            None => (bucket, label_zh(bucket).to_string()),
+        };
+        let mean = mean_vector(group_members, vectors, dim);
+        let score = space
+            .vectors
+            .get(label_index)
+            .map(|vector| dot(&mean, vector));
+        let file_ids: Vec<i64> = group_members
+            .iter()
+            .filter_map(|&member| vectors.get(member).map(|vector| vector.file_id))
+            .collect();
+        BucketScene {
+            cluster: MachineCluster {
+                members: file_ids.clone(),
+                primary_members: file_ids,
+                name: Some(name),
+                label_key: Some(label_key(label_index).to_string()),
+                label_score: score,
+            },
+            qualifier,
         }
+    };
+
+    if members.len() <= budget {
+        return vec![scene_of(None, members)];
     }
-    let mut second_seed = members.first().copied()?;
-    let mut lowest = f32::INFINITY;
+
+    // How many of the bucket's photos carry each label as one of their own
+    // accepted secondary labels.
+    let mut counts = vec![0usize; space.len()];
     for &member in members {
-        let similarity = cosine_to(&vectors[member].vec, &vectors[first_seed].vec);
-        if similarity < lowest {
-            lowest = similarity;
-            second_seed = member;
-        }
-    }
-    if first_seed == second_seed {
-        return None;
-    }
-    let mut left_center = vectors[first_seed].vec.clone();
-    let mut right_center = vectors[second_seed].vec.clone();
-    let mut left: Vec<usize> = Vec::new();
-    let mut right: Vec<usize> = Vec::new();
-    let mut previous: Vec<bool> = Vec::new();
-    for _ in 0..8 {
-        left.clear();
-        right.clear();
-        let mut left_sum = vec![0.0_f32; dim];
-        let mut right_sum = vec![0.0_f32; dim];
-        let mut assignment: Vec<bool> = Vec::with_capacity(members.len());
-        for &member in members {
-            let vector = &vectors[member].vec;
-            let to_left = cosine_to(vector, &left_center) >= cosine_to(vector, &right_center);
-            assignment.push(to_left);
-            if to_left {
-                left.push(member);
-                for (slot, value) in left_sum.iter_mut().zip(vector.iter()) {
-                    *slot += value;
-                }
-            } else {
-                right.push(member);
-                for (slot, value) in right_sum.iter_mut().zip(vector.iter()) {
-                    *slot += value;
-                }
+        let Some(label) = scored.get(member) else {
+            continue;
+        };
+        for &extra in &label.extras {
+            if extra != bucket && extra < counts.len() {
+                counts[extra] += 1;
             }
         }
-        if left.is_empty() || right.is_empty() {
-            return None;
-        }
-        if !previous.is_empty() && assignment == previous {
-            break;
-        }
-        previous = assignment;
-        l2_normalize(&mut left_sum);
-        l2_normalize(&mut right_sum);
-        left_center = left_sum;
-        right_center = right_sum;
     }
-    Some((left, right))
-}
+    let threshold = members
+        .len()
+        .saturating_mul(SCENE_SUBDIVIDE_PERCENT)
+        .div_ceil(100);
+    let mut qualifying: Vec<usize> = (0..space.len())
+        .filter(|&label| label != bucket && counts[label] >= threshold && counts[label] >= 3)
+        .collect();
+    if qualifying.is_empty() {
+        return vec![scene_of(None, members)];
+    }
+    // Largest consensus first, label index as the deterministic tie-break.
+    // Cross-family qualifiers are preferred (a qualifier from another family
+    // describes the bucket better than a near-synonym of its own family);
+    // among equals the larger consensus wins, label index breaks ties.
+    let cross_family = |label: usize| label_family(label) != label_family(bucket);
+    qualifying.sort_by(|&left, &right| {
+        (!cross_family(left))
+            .cmp(&(!cross_family(right)))
+            .then(counts[right].cmp(&counts[left]))
+            .then(left.cmp(&right))
+    });
 
-/// Split a bucket into pieces no larger than `budget`, recursively and
-/// deterministically.
-fn split_to_budget(
-    members: Vec<usize>,
-    vectors: &[SceneVector],
-    budget: usize,
-    depth: usize,
-    out: &mut Vec<Vec<usize>>,
-) {
-    if members.len() <= budget
-        || depth >= SCENE_MAX_SPLIT_DEPTH
-        || members.len() < SCENE_MIN_SPLIT
-    {
-        out.push(members);
-        return;
-    }
-    match bisect(&members, vectors) {
-        Some((left, right))
-            if left.len() >= SCENE_MIN_PIECE && right.len() >= SCENE_MIN_PIECE =>
-        {
-            split_to_budget(left, vectors, budget, depth + 1, out);
-            split_to_budget(right, vectors, budget, depth + 1, out);
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut base: Vec<usize> = Vec::new();
+    for &member in members {
+        let chosen = scored.get(member).and_then(|label| {
+            label
+                .extras
+                .iter()
+                .copied()
+                .find(|extra| qualifying.contains(extra))
+        });
+        match chosen {
+            Some(qualifier) => groups.entry(qualifier).or_default().push(member),
+            None => base.push(member),
         }
-        _ => out.push(members),
     }
+
+    let mut scenes: Vec<BucketScene> = Vec::with_capacity(qualifying.len() + 1);
+    for &qualifier in &qualifying {
+        if let Some(group) = groups.remove(&qualifier) {
+            if group.len() >= 3 {
+                scenes.push(scene_of(Some(qualifier), &group));
+            } else {
+                base.extend(group);
+            }
+        }
+    }
+    if base.len() >= 3 {
+        scenes.push(scene_of(None, &base));
+    }
+    if scenes.is_empty() {
+        return vec![scene_of(None, members)];
+    }
+    scenes
 }
 
 /// A machine cluster ready to persist: member file ids plus the auto name and
@@ -647,92 +680,7 @@ struct MachineCluster {
     label_score: Option<f32>,
 }
 
-/// How much better than the bucket label another label must score on a split
-/// piece's centroid before the piece is named after that label directly.
-const SCENE_RENAME_MARGIN: f32 = 0.002;
 
-fn argmax(values: &[f32]) -> usize {
-    let mut best = 0usize;
-    let mut best_value = f32::MIN;
-    for (index, &value) in values.iter().enumerate() {
-        if value > best_value {
-            best_value = value;
-            best = index;
-        }
-    }
-    best
-}
-
-/// Name every piece of one bucket.
-///
-/// A bucket that was not split keeps its label name. A split piece is named by
-/// the strongest label that is not the bucket label when it clearly beats it,
-/// otherwise by the bucket label plus the best qualifier label from another
-/// family. Qualifiers are handed out largest piece first and never reused, so
-/// siblings always carry different names.
-fn name_leaves(
-    bucket: usize,
-    leaves: Vec<Vec<usize>>,
-    vectors: &[SceneVector],
-    space: &LabelSpace,
-) -> Vec<MachineCluster> {
-    let dim = space.vectors.first().map_or(0, Vec::len);
-    let single = leaves.len() == 1;
-    let mut order: Vec<usize> = (0..leaves.len()).collect();
-    order.sort_by_key(|&index| std::cmp::Reverse(leaves[index].len()));
-    let mut used: HashSet<String> = HashSet::new();
-    let mut clusters = Vec::with_capacity(leaves.len());
-    for leaf_index in order {
-        let members = &leaves[leaf_index];
-        let centroid = centroid_of(members, vectors, dim);
-        let scores = space.scores(&centroid);
-        let parent_score = scores.get(bucket).copied().unwrap_or(0.0);
-        let mut chosen: Option<(usize, String)> = None;
-        if single {
-            chosen = Some((bucket, label_zh(bucket).to_string()));
-        }
-        if chosen.is_none() {
-            let best = argmax(&scores);
-            if best != bucket {
-                let name = label_zh(best).to_string();
-                if scores[best] >= parent_score + SCENE_RENAME_MARGIN && !used.contains(&name) {
-                    chosen = Some((best, name));
-                }
-            }
-        }
-        if chosen.is_none() {
-            let mut candidates: Vec<usize> = (0..space.len())
-                .filter(|&index| label_family(index) != label_family(bucket))
-                .collect();
-            candidates.sort_by(|&left, &right| {
-                scores[right]
-                    .total_cmp(&scores[left])
-                    .then(left.cmp(&right))
-            });
-            for index in candidates {
-                let name = format!("{} · {}", label_zh(bucket), label_zh(index));
-                if !used.contains(&name) {
-                    chosen = Some((index, name));
-                    break;
-                }
-            }
-        }
-        let (label_index, name) = chosen.unwrap_or((bucket, label_zh(bucket).to_string()));
-        used.insert(name.clone());
-        let member_ids: Vec<i64> = members
-            .iter()
-            .filter_map(|&member| vectors.get(member).map(|vector| vector.file_id))
-            .collect();
-        clusters.push(MachineCluster {
-            primary_members: member_ids.clone(),
-            members: member_ids,
-            name: Some(name),
-            label_key: Some(label_key(label_index).to_string()),
-            label_score: scores.get(label_index).copied(),
-        });
-    }
-    clusters
-}
 
 // ---------------------------------------------------------------------------
 // Vectors, persistence and commands
@@ -817,7 +765,7 @@ fn load_scene_vectors(conn: &Connection) -> Result<Vec<Vec<SceneVector>>, String
 
     let mut by_dim: HashMap<usize, Vec<SceneVector>> = HashMap::new();
     for (file_id, blob) in rows {
-        if blob.len() % 4 != 0 {
+        if !blob.len().is_multiple_of(4) {
             continue;
         }
         let mut vec: Vec<f32> = blob
@@ -1051,10 +999,11 @@ fn persist_scene_clusters(
 ///
 /// Every photo is classified once. Its strongest label forms the primary
 /// bucket; the labels that also clear the acceptance bar become secondary
-/// memberships after the buckets are split, joining the sub-scene whose
-/// centroid the photo resembles most. That is how one photo can appear in
-/// several scenes ("黑白照片" and "海滩") without changing the bucket a scene
-/// was built from.
+/// memberships. A bucket is one scene named after its label, unless it
+/// outgrows the size budget: then it is subdivided by the consensus of its
+/// members' own secondary labels (`subdivide_bucket`). Secondary-label
+/// photos (their own label set contains this bucket's label) join the
+/// matching sub-scene, or the bucket's base scene when nothing matches.
 fn cluster_group(
     group: &[SceneVector],
     space: &LabelSpace,
@@ -1078,7 +1027,6 @@ fn cluster_group(
             }
         }
     }
-    let dim = space.vectors.first().map_or(0, Vec::len);
     let budget = scene_size_budget(group.len());
     let mut clusters: Vec<MachineCluster> = Vec::new();
     for (bucket, bucket_members) in buckets.iter_mut().enumerate() {
@@ -1086,32 +1034,26 @@ fn cluster_group(
             continue;
         }
         let members = std::mem::take(bucket_members);
-        let mut leaves: Vec<Vec<usize>> = Vec::new();
-        split_to_budget(members, group, budget, 0, &mut leaves);
-        let centroids: Vec<Vec<f32>> = leaves
-            .iter()
-            .map(|leaf| centroid_of(leaf, group, dim))
-            .collect();
-        let mut bucket_clusters = name_leaves(bucket, leaves, group, space);
+        let mut scenes = subdivide_bucket(bucket, &members, &scored, group, space, budget);
+        let base_index = scenes.iter().position(|scene| scene.qualifier.is_none());
         for &photo in &secondary[bucket] {
-            let vector = &group[photo].vec;
-            let mut best_leaf = 0usize;
-            let mut best_similarity = f32::MIN;
-            for (index, centroid) in centroids.iter().enumerate() {
-                let similarity = dot(vector, centroid);
-                if similarity > best_similarity {
-                    best_similarity = similarity;
-                    best_leaf = index;
-                }
-            }
-            if let Some(cluster) = bucket_clusters.get_mut(best_leaf) {
+            let extras = &scored[photo].extras;
+            let target = scenes
+                .iter()
+                .position(|scene| {
+                    scene
+                        .qualifier
+                        .is_some_and(|qualifier| extras.contains(&qualifier))
+                })
+                .or(base_index);
+            if let Some(target) = target {
                 let file_id = group[photo].file_id;
-                if !cluster.members.contains(&file_id) {
-                    cluster.members.push(file_id);
+                if !scenes[target].cluster.members.contains(&file_id) {
+                    scenes[target].cluster.members.push(file_id);
                 }
             }
         }
-        clusters.extend(bucket_clusters);
+        clusters.extend(scenes.into_iter().map(|scene| scene.cluster));
     }
     (clusters, unlabeled, scored)
 }
@@ -1317,6 +1259,7 @@ pub fn confirm_scene(scene_id: i64) -> Result<(), String> {
 mod tests {
     use super::*;
     use rusqlite::params;
+    use std::collections::HashSet;
 
     /// (id, name, reviewed_at, label_key) as read back from `scenes`.
     type SceneRow = (i64, Option<String>, Option<i64>, Option<String>);
@@ -1416,12 +1359,18 @@ mod tests {
     }
 
     #[test]
-    fn prompt_ensemble_covers_english_and_chinese() {
+    fn prompt_ensemble_is_english_only_unless_multilingual() {
         let definition = &SCENE_LABEL_DEFS[0];
-        let prompts = label_prompts(definition);
-        assert!(prompts[0].starts_with("a photo of "));
-        assert!(prompts.iter().all(|prompt| !prompt.is_empty()));
-        assert!(prompts[3].contains(definition.zh));
+        // The bundled English CLIP tokenizer turns CJK text into noise, so the
+        // Chinese template must stay out of its label vectors.
+        let english = label_prompts(definition, false);
+        assert_eq!(english.len(), 3);
+        assert!(english[0].starts_with("a photo of "));
+        assert!(english.iter().all(|prompt| !prompt.is_empty() && prompt.is_ascii()));
+        // The multilingual encoder gets the Chinese template as well.
+        let multilingual = label_prompts(definition, true);
+        assert_eq!(multilingual.len(), 4);
+        assert!(multilingual[3].contains(definition.zh));
     }
 
     #[test]
@@ -1536,39 +1485,122 @@ mod tests {
         assert_eq!(memberships, 24);
     }
 
+    /// An oversized bucket is subdivided by the consensus of the members' own
+    /// secondary labels: a label carried by >= 15% of the bucket becomes a
+    /// scene of its own named after both labels; below the share the bucket
+    /// stays one scene, so no name is invented from weak evidence.
     #[test]
-    fn oversized_buckets_split_and_siblings_get_distinct_qualifiers() {
+    fn oversized_buckets_subdivide_by_secondary_label_consensus() {
         let space = one_hot_space();
         let count = label_count();
-        let nude = label_index("artistic_nude");
-        let beach = label_index("beach");
+        let cat = label_index("cat");
+        let dog = label_index("dog");
         let black_white = label_index("black_white");
-        // 200 photos: all clearly "人体艺术", half with a beach direction and
-        // half with a black-and-white direction in the residual.
         let mut group = Vec::new();
+        // cat bucket (700 photos): 200 also carry black-and-white (29%).
         for index in 0..200usize {
-            let accent = if index < 100 { beach } else { black_white };
             let mut vec = vec![0.0_f32; count];
-            vec[nude] = 0.85;
-            vec[accent] = 0.15 + 0.01 * (index % 5) as f32;
+            vec[cat] = 0.7;
+            vec[black_white] = 0.7;
             group.push(scene_vector(photo_id(index) + 1, vec));
         }
-        // Budget 120 < 200 forces one bisection into two pieces of 100.
-        let mut leaves: Vec<Vec<usize>> = Vec::new();
-        split_to_budget((0..group.len()).collect(), &group, 120, 0, &mut leaves);
-        assert_eq!(leaves.len(), 2, "an oversized bucket splits in two");
-        let named = name_leaves(nude, leaves, &group, &space);
-        assert_eq!(named.len(), 2);
-        let names: HashSet<String> = named
+        for index in 0..500usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[cat] = 0.9;
+            group.push(scene_vector(photo_id(index) + 1001, vec));
+        }
+        // dog bucket (700 photos): only 50 carry black-and-white (7% < 15%).
+        for index in 0..50usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[dog] = 0.7;
+            vec[black_white] = 0.7;
+            group.push(scene_vector(photo_id(index) + 2001, vec));
+        }
+        for index in 0..650usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[dog] = 0.9;
+            group.push(scene_vector(photo_id(index) + 3001, vec));
+        }
+        let (clusters, unlabeled, _) = cluster_group(&group, &space, SCENE_ACCEPT_Z);
+        assert_eq!(unlabeled, 0);
+        let names: Vec<&str> = clusters.iter().filter_map(|c| c.name.as_deref()).collect();
+        assert!(names.contains(&"猫"), "{names:?}");
+        assert!(names.contains(&"猫 · 黑白照片"), "{names:?}");
+        assert!(names.contains(&"狗"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name.starts_with("狗 ·")),
+            "7% is below the share, so the dog bucket keeps its plain name: {names:?}"
+        );
+        let cat_sub = clusters
             .iter()
-            .filter_map(|cluster| cluster.name.clone())
-            .collect();
-        assert_eq!(names.len(), 2, "sibling qualifiers must differ: {names:?}");
-        assert!(names.iter().all(|name| name.contains("人体艺术")));
-        assert!(names.iter().any(|name| name.contains("海滩") || name.contains("黑白照片")));
-        // Every member is persisted exactly once.
-        let total: usize = named.iter().map(|cluster| cluster.members.len()).sum();
-        assert_eq!(total, 200);
+            .find(|cluster| cluster.name.as_deref() == Some("猫 · 黑白照片"))
+            .unwrap();
+        assert_eq!(cat_sub.members.len(), 200);
+        assert_eq!(cat_sub.label_key.as_deref(), Some("black_white"));
+        let cat_base = clusters
+            .iter()
+            .find(|cluster| cluster.name.as_deref() == Some("猫"))
+            .unwrap();
+        assert_eq!(cat_base.members.len(), 500);
+        let dog_base = clusters
+            .iter()
+            .find(|cluster| cluster.name.as_deref() == Some("狗"))
+            .unwrap();
+        assert_eq!(dog_base.members.len(), 700);
+    }
+
+    /// A secondary-label photo joins the matching sub-scene of the other
+    /// bucket when its own label set carries that qualifier, and the base
+    /// scene otherwise.
+    #[test]
+    fn secondary_members_join_a_matching_subscene() {
+        let space = one_hot_space();
+        let count = label_count();
+        let beach = label_index("beach");
+        let car = label_index("car");
+        let black_white = label_index("black_white");
+        let mut group = Vec::new();
+        // beach bucket (700 photos): 150 also carry black-and-white (21%).
+        for index in 0..150usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[beach] = 0.7;
+            vec[black_white] = 0.7;
+            group.push(scene_vector(photo_id(index) + 1, vec));
+        }
+        for index in 0..550usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[beach] = 0.9;
+            group.push(scene_vector(photo_id(index) + 1001, vec));
+        }
+        // 3 car photos whose own label set also contains beach and
+        // black-and-white: they must land in the "海滩 · 黑白照片" sub-scene.
+        for index in 0..3usize {
+            let mut vec = vec![0.0_f32; count];
+            vec[car] = 0.74;
+            vec[beach] = 0.70;
+            vec[black_white] = 0.70;
+            group.push(scene_vector(photo_id(index) + 5001, vec));
+        }
+        let (clusters, unlabeled, _) = cluster_group(&group, &space, SCENE_ACCEPT_Z);
+        assert_eq!(unlabeled, 0);
+        let sub = clusters
+            .iter()
+            .find(|cluster| cluster.name.as_deref() == Some("海滩 · 黑白照片"))
+            .unwrap();
+        assert_eq!(sub.members.len(), 153, "150 primary + 3 secondary members");
+        let base = clusters
+            .iter()
+            .find(|cluster| cluster.name.as_deref() == Some("海滩"))
+            .unwrap();
+        assert_eq!(base.members.len(), 550);
+        let car_scene = clusters
+            .iter()
+            .find(|cluster| cluster.name.as_deref() == Some("汽车"))
+            .unwrap();
+        assert_eq!(car_scene.members.len(), 3);
+        for index in 0..3usize {
+            assert!(sub.members.contains(&(photo_id(index) + 5001)));
+        }
     }
 
     /// A bucket that fits the budget is one scene, and `cluster_group`
@@ -1610,23 +1642,6 @@ mod tests {
         assert_eq!(clusters[0].name.as_deref(), Some("猫"));
         assert_eq!(clusters[0].label_key.as_deref(), Some("cat"));
         assert_eq!(clusters[0].members.len(), 42);
-    }
-
-    #[test]
-    fn bisect_is_deterministic_and_never_empty() {
-        let dim = 8usize;
-        let mut group = Vec::new();
-        for index in 0..40usize {
-            let mut vec = vec![0.01_f32; dim];
-            vec[index % 2] += 1.0;
-            group.push(scene_vector(photo_id(index) + 1, vec));
-        }
-        let members: Vec<usize> = (0..group.len()).collect();
-        let first = bisect(&members, &group).unwrap();
-        let second = bisect(&members, &group).unwrap();
-        assert_eq!(first, second, "bisection must be deterministic");
-        assert_eq!(first.0.len() + first.1.len(), 40);
-        assert!(!first.0.is_empty() && !first.1.is_empty());
     }
 
     #[test]
@@ -1835,5 +1850,306 @@ mod tests {
             .unwrap();
         let clusters = get_scene_clusters_on_conn(&conn).unwrap();
         assert_eq!(clusters[0].cover_file_id, 1);
+    }
+}
+
+/// Engineering probe for the scene-naming rework: prints, for the largest
+/// scenes of a real library, which labels have the highest **excess**
+/// (mean cosine inside the scene minus mean cosine over the whole library)
+/// and where the label the old raw-cosine rule picked ranks. No assertions:
+/// the numbers are ephemeral observations, never a baseline.
+///
+/// Run with the library closed (read-only open):
+///   $env:LAP_SCENE_PROBE='1'; cargo test --lib naming_probe -- --ignored --nocapture
+#[cfg(test)]
+mod naming_probe {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn encode_text(
+        tokenizer: &tokenizers::Tokenizer,
+        session: &mut ort::session::Session,
+        text: &str,
+    ) -> Vec<f32> {
+        let encoding = tokenizer.encode(text, true).expect("tokenize");
+        let ids = encoding.get_ids();
+        let mask = encoding.get_attention_mask();
+        let ids_array = ndarray::Array::from_shape_vec(
+            (1, ids.len()),
+            ids.iter().map(|&x| i64::from(x)).collect(),
+        )
+        .unwrap();
+        let mask_array = ndarray::Array::from_shape_vec(
+            (1, mask.len()),
+            mask.iter().map(|&x| i64::from(x)).collect(),
+        )
+        .unwrap();
+        let ids_value = ort::value::Value::from_array(ids_array).unwrap();
+        let mask_value = ort::value::Value::from_array(mask_array).unwrap();
+        let uses_mask = session.inputs.iter().any(|input| input.name == "attention_mask");
+        let outputs = if uses_mask {
+            session
+                .run(ort::inputs!["input_ids" => ids_value, "attention_mask" => mask_value])
+                .unwrap()
+        } else {
+            session.run(ort::inputs!["input_ids" => ids_value]).unwrap()
+        };
+        if let Some(value) = outputs.get("pooler_output").or_else(|| outputs.get("text_embeds")) {
+            let (_, data) = value.try_extract_tensor::<f32>().unwrap();
+            return data.to_vec();
+        }
+        if let Some(value) = outputs.get("last_hidden_state") {
+            let (shape, data) = value.try_extract_tensor::<f32>().unwrap();
+            let hidden = usize::try_from(shape.last().copied().unwrap_or(512)).unwrap_or(512);
+            return data[..hidden].to_vec();
+        }
+        let value = &outputs[0];
+        let (shape, data) = value.try_extract_tensor::<f32>().unwrap();
+        let hidden = usize::try_from(shape.last().copied().unwrap_or(512)).unwrap_or(512);
+        data[..hidden].to_vec()
+    }
+
+    fn embedding_of(blob: &[u8], dim: usize) -> Option<Vec<f32>> {
+        if blob.is_empty() || !blob.len().is_multiple_of(4) {
+            return None;
+        }
+        let mut vector: Vec<f32> = blob
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        if vector.len() != dim {
+            return None;
+        }
+        l2_normalize(&mut vector);
+        Some(vector)
+    }
+
+    #[test]
+    #[ignore = "engineering probe; needs LAP_SCENE_PROBE=1 and a local library"]
+    fn scene_naming_excess_probe() {
+        if std::env::var("LAP_SCENE_PROBE").as_deref() != Ok("1") {
+            return;
+        }
+        let root = PathBuf::from(
+            std::env::var("LAP_SCENE_PROBE_DIR").unwrap_or_else(|_| {
+                format!(
+                    r"{}\com.julyx10.lap",
+                    std::env::var("LOCALAPPDATA").unwrap_or_default()
+                )
+            }),
+        );
+        let model_dir = root.join("models").join("multilingual");
+        let tokenizer = tokenizers::Tokenizer::from_file(model_dir.join("tokenizer.json"))
+            .expect("tokenizer");
+        crate::t_ort::ensure().expect("ort");
+        let mut session = ort::session::Session::builder()
+            .unwrap()
+            .with_intra_threads(6)
+            .unwrap()
+            .commit_from_file(model_dir.join("text_model.onnx"))
+            .expect("text model");
+
+        // Label matrix with the production prompt ensemble.
+        let mut label_vectors: Vec<Vec<f32>> = Vec::with_capacity(SCENE_LABEL_DEFS.len());
+        for definition in SCENE_LABEL_DEFS {
+            let mut sum: Vec<f32> = Vec::new();
+            for text in label_prompts(definition, true) {
+                let mut vector = encode_text(&tokenizer, &mut session, &text);
+                l2_normalize(&mut vector);
+                if sum.is_empty() {
+                    sum = vec![0.0; vector.len()];
+                }
+                if vector.len() == sum.len() {
+                    for (slot, value) in sum.iter_mut().zip(vector.iter()) {
+                        *slot += value;
+                    }
+                }
+            }
+            l2_normalize(&mut sum);
+            label_vectors.push(sum);
+        }
+        let dim = label_vectors[0].len();
+        eprintln!("labels: {} dim {}", label_vectors.len(), dim);
+
+        let db_path = std::env::var("LAP_SCENE_PROBE_DB")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| root.join("libraries").join("default.db"));
+        let conn = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("db");
+        conn.busy_timeout(std::time::Duration::from_secs(5)).ok();
+
+        // Global mean embedding over a deterministic stride sample.
+        let mut global_sum = vec![0.0_f32; dim];
+        let mut global_count = 0usize;
+        {
+            let mut stmt = conn
+                .prepare("SELECT embeds FROM afiles WHERE embeds IS NOT NULL")
+                .unwrap();
+            let mut rows = stmt.query([]).unwrap();
+            let mut seen = 0usize;
+            while let Some(row) = rows.next().unwrap() {
+                seen += 1;
+                if !seen.is_multiple_of(11) {
+                    continue;
+                }
+                let blob: Vec<u8> = row.get(0).unwrap();
+                if let Some(vector) = embedding_of(&blob, dim) {
+                    for (slot, value) in global_sum.iter_mut().zip(vector.iter()) {
+                        *slot += value;
+                    }
+                    global_count += 1;
+                    if global_count >= 12_000 {
+                        break;
+                    }
+                }
+            }
+        }
+        let global_mean: Vec<f32> = global_sum
+            .iter()
+            .map(|value| value / global_count.max(1) as f32)
+            .collect();
+        let global_norm = global_mean.iter().map(|value| value * value).sum::<f32>().sqrt();
+        eprintln!("global sample: {global_count} photos (mean vector norm {global_norm:.3})");
+
+        let zh_to_index: std::collections::HashMap<&str, usize> = SCENE_LABEL_DEFS
+            .iter()
+            .enumerate()
+            .map(|(index, definition)| (definition.zh, index))
+            .collect();
+        let key_to_index: std::collections::HashMap<&str, usize> = SCENE_LABEL_DEFS
+            .iter()
+            .enumerate()
+            .map(|(index, definition)| (definition.key, index))
+            .collect();
+
+        let scenes: Vec<(i64, String, Option<String>, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.name, s.label_key,
+                            (SELECT COUNT(*) FROM scene_members m WHERE m.scene_id = s.id) AS c
+                     FROM scenes s ORDER BY c DESC LIMIT 45",
+                )
+                .unwrap();
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        struct SceneProbe {
+            name: String,
+            head: Option<usize>,
+            label_key: Option<String>,
+            size: i64,
+            count: usize,
+            leaf_mean: Vec<f32>,
+        }
+        let mut probes: Vec<SceneProbe> = Vec::new();
+        for (scene_id, name, label_key, size) in scenes {
+            let head_zh = name.split(" · ").next().unwrap_or(&name).to_string();
+            let head = zh_to_index.get(head_zh.as_str()).copied();
+            let mut sum = vec![0.0_f32; dim];
+            let mut count = 0usize;
+            {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT a.embeds FROM scene_members m JOIN afiles a ON a.id = m.file_id
+                         WHERE m.scene_id = ?1 AND a.embeds IS NOT NULL LIMIT 1500",
+                    )
+                    .unwrap();
+                let mut rows = stmt.query([scene_id]).unwrap();
+                while let Some(row) = rows.next().unwrap() {
+                    let blob: Vec<u8> = row.get(0).unwrap();
+                    if let Some(vector) = embedding_of(&blob, dim) {
+                        for (slot, value) in sum.iter_mut().zip(vector.iter()) {
+                            *slot += value;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let leaf_mean: Vec<f32> = sum.iter().map(|value| value / count as f32).collect();
+            probes.push(SceneProbe {
+                name,
+                head,
+                label_key,
+                size,
+                count,
+                leaf_mean,
+            });
+        }
+
+        // Bucket mean = sample-count weighted mean of the leaves' means.
+        let mut bucket_sums: HashMap<String, (Vec<f32>, usize)> = HashMap::new();
+        for probe in &probes {
+            let bucket = probe.name.split(" · ").next().unwrap_or(&probe.name).to_string();
+            let entry = bucket_sums
+                .entry(bucket)
+                .or_insert_with(|| (vec![0.0_f32; dim], 0usize));
+            for (slot, value) in entry.0.iter_mut().zip(probe.leaf_mean.iter()) {
+                *slot += value * probe.count as f32;
+            }
+            entry.1 += probe.count;
+        }
+
+        for probe in &probes {
+            let head_family = probe.head.map(label_family).unwrap_or("");
+            let leaf_scores: Vec<f32> = label_vectors
+                .iter()
+                .map(|label| dot(&probe.leaf_mean, label))
+                .collect();
+            let bucket = probe.name.split(" · ").next().unwrap_or(&probe.name);
+            let (bucket_sum, bucket_count) = bucket_sums
+                .get(bucket)
+                .map(|(sum, count)| (sum, *count))
+                .unwrap_or((&probe.leaf_mean, 1));
+            let bucket_mean: Vec<f32> = bucket_sum
+                .iter()
+                .map(|value| value / bucket_count.max(1) as f32)
+                .collect();
+            let bucket_scores: Vec<f32> = label_vectors
+                .iter()
+                .map(|label| dot(&bucket_mean, label))
+                .collect();
+            let delta: Vec<f32> = leaf_scores
+                .iter()
+                .zip(bucket_scores.iter())
+                .map(|(leaf, bucket)| leaf - bucket)
+                .collect();
+            let mut order: Vec<usize> = (0..delta.len())
+                .filter(|&index| Some(index) != probe.head && label_family(index) != head_family)
+                .collect();
+            order.sort_by(|&a, &b| delta[b].total_cmp(&delta[a]));
+            let top: Vec<String> = order
+                .iter()
+                .take(6)
+                .map(|&index| format!("{}:{:+.3}", label_zh(index), delta[index]))
+                .collect();
+            let current = probe
+                .label_key
+                .as_deref()
+                .and_then(|key| key_to_index.get(key).copied())
+                .map(|index| {
+                    let rank = order
+                        .iter()
+                        .position(|&slot| slot == index)
+                        .map_or(0, |position| i64::try_from(position + 1).unwrap_or(i64::MAX));
+                    format!("{}:rank={} delta={:+.3}", label_zh(index), rank, delta[index])
+                })
+                .unwrap_or_else(|| "-".to_string());
+            eprintln!(
+                "{:5} {:20} cur[{current}] delta_top[{}]",
+                probe.size,
+                probe.name,
+                top.join(" ")
+            );
+        }
     }
 }
