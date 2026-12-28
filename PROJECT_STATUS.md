@@ -450,3 +450,10 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
   - 实测缩放解码（`im.draft` + `thumbnail(512)`）：**>80 MP 约 403 ms/张，3–8 MP 约 12 ms/张**（33 倍）。
   - 结论：`avg_thumb` 上升是**扫描推进到超高分辨率目录**的内容效应，不是泄漏或退化；`permit_wait` 同步上升是任务变长后排队所致。
   - 可选的后续优化：对超过阈值像素量的源图走"生成阶段直接用更粗的缩放档"（libjpeg 仍需全量熵解码，收益有限）或把这类目录排在后台低优先级；当前不违反任何门禁，仅记录结论。
+
+### 9.15 v0.0.11 hotfix 9 启动转圈修复（2026-12-28 21:30）
+- **现象**：装 19:31 打的 0.0.11 后打开一直转圈，主内容区不出现。
+- **日志证据**（`%LOCALAPPDATA%\com.julyx10.lap\logs\lap.log`）：`[ERROR] [frontend:main:vue] Cannot access '$' before initialization`，栈顶 `Content-*.js setup`。
+- **根因**：`2759703e` 给 sidebar watcher 加了 `{ immediate: true }`，回调里读 `tempViewMode`，但该 `const` 声明在文件后面；immediate 在 setup 期立即执行 → TDZ，生产构建里变量名被压成 `$`。
+- **修复**：`c783289c` 把 `tempViewMode` 声明移到 watcher 上方；前端 build + `test:all`(573) + 浏览器 e2e(13/13) 通过。
+- **重发**：MSI/setup.exe/绿色包重打并用 `cargo tauri signer sign -f <keyfile> --app-version 0.0.11` 重新签名（Node 版 tauri CLI 2.10.1 的 signer 会卡住，要用 cargo-tauri 2.12.0）；`latest.json` 重生成；资产 `--clobber` 上传到 v0.0.11，release 说明追加 hotfix 9；`git push origin main` 到 `c783289c`。
