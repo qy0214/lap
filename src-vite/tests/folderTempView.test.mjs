@@ -77,19 +77,20 @@ test('returning during loading invalidates pending queries and clears the pendin
   const refs = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, ref(value)]));
   // The exit path hands the browse level back, so the harness needs the
   // module-scope variable it reads. `null` means no person view is running.
-  const harness = new Function(...Object.keys(refs), 'personBrowseLevelBeforeTempView', `
+  const harness = new Function(...Object.keys(refs), 'personBrowseLevelBeforeTempView', 'sceneLevelBeforeTempView', `
     let currentContentRequestId = 10, pendingFocusedFileId = 42;
     const groupMetaMap = new Map(), fileIdToGroupId = new Map();
     const clearSelectionForFileListUpdate = () => {}, invalidateThumbnailRequests = () => {};
     const preserveLoadedThumbnails = files => files;
     const setTimeout = () => {}, updateSelectedImage = () => {};
     const isRealFileItem = () => true, getFileListThumb = () => {};
+    const sceneBrowse = { backToGrid: () => {}, openPhotos: () => {} };
     ${exitCode}
     return { exitTempViewMode, pending: () => pendingFocusedFileId,
       complete: () => { if (currentContentRequestId === 10) {
         fileList.value = [{ id: 42 }]; contentTitle.value = 'Stale folder';
       } } };
-  `)(...Object.values(refs), null);
+  `)(...Object.values(refs), null, null);
   harness.exitTempViewMode();
   await Promise.resolve().then(harness.complete);
   assert.deepEqual(refs.fileList.value, original.fileList);

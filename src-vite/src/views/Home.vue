@@ -234,6 +234,7 @@ const Tag = defineAsyncComponent(() => import('@/components/Tag.vue'));
 const Calendar = defineAsyncComponent(() => import('@/components/Calendar.vue'));
 const Location = defineAsyncComponent(() => import('@/components/Location.vue'));
 const Person = defineAsyncComponent(() => import('@/components/Person.vue'));
+const Scene = defineAsyncComponent(() => import('@/components/Scene.vue'));
 const Camera = defineAsyncComponent(() => import('@/components/Camera.vue'));
 
 import TitleBar from '@/components/TitleBar.vue';
@@ -252,6 +253,7 @@ import {
   IconTag,
   IconLocation,
   IconPerson,
+  IconSparkles,
   IconCamera,
   IconSearch,
   IconSettings,
@@ -462,6 +464,7 @@ const buttons = computed(() =>  [
   { index: SIDEBAR.CALENDAR, icon: IconCalendar, component: Calendar, text: localeMsg.value.sidebar.calendar },
   { index: SIDEBAR.TAG, icon: IconTag, component: Tag, text: localeMsg.value.sidebar.tag },
   { index: SIDEBAR.PERSON, icon: IconPerson, component: Person, text: localeMsg.value.sidebar.people, hidden: !config.settings.face.enabled },
+  { index: SIDEBAR.SCENE, icon: IconSparkles, component: Scene, text: localeMsg.value.sidebar.scenes, hidden: !config.settings.face.enabled },
   { index: SIDEBAR.LOCATION, icon: IconLocation, component: Location, text: localeMsg.value.sidebar.location },
   { index: SIDEBAR.CAMERA, icon: IconCamera, component: Camera, text: localeMsg.value.sidebar.camera },
 ]);
@@ -482,7 +485,7 @@ const visibleButtons = computed(() =>
 );
 
 watch(() => config.settings.face.enabled, (enabled) => {
-  if (!enabled && config.main.sidebarIndex === SIDEBAR.PERSON) {
+  if (!enabled && [SIDEBAR.PERSON, SIDEBAR.SCENE].includes(config.main.sidebarIndex)) {
     config.main.sidebarIndex = SIDEBAR.ALBUM;
   }
 });

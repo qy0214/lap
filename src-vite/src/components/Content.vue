@@ -69,7 +69,7 @@
 
         <!-- The cluster grid shows no file list, so the file controls would
              operate on a list that is not on screen. -->
-        <template v-if="!personBrowseShowGrid">
+        <template v-if="!personBrowseShowGrid && !sceneBrowseShowGrid">
           <ToolbarSearch ref="toolbarSearchRef" v-model="libConfig.search.searchText" :scope="contentTitle || $t('library.all_files')" :disabled="isScanStreamingMode" />
           <FilterPanel :type="activeFileTypeMask" :types="fileTypeOptions" :disabled="isBrowserFilterDisabled"
             :result-count="browserFilterMatched" :baseline="browserFilterBaseline"
@@ -81,7 +81,7 @@
 
         <!-- select and layout section -->
         <div class="flex flex-row items-center">
-          <template v-if="!personBrowseShowGrid">
+          <template v-if="!personBrowseShowGrid && !sceneBrowseShowGrid">
             <IconSeparator class="t-icon-size text-base-content/15" />
             
             <!-- grid size slider -->
@@ -139,7 +139,7 @@
             @click="toggleMapView"
           />
 
-          <template v-if="!personBrowseShowGrid">
+          <template v-if="!personBrowseShowGrid && !sceneBrowseShowGrid">
             <IconSeparator class="t-icon-size text-base-content/15" />
             <!-- toggle select mode -->
             <TButton
@@ -204,7 +204,24 @@
           @merged="handleGridMerged"
           @undone="handleGridUndone"
         />
-        <div v-if="!isMapContentVisible && !personBrowseShowGrid" ref="gridViewDiv"
+        <ScenarioGrid
+          v-if="sceneBrowseShowGrid && !isMapContentVisible"
+          :clusters="scenarioClusters"
+          :loading="scenarioLoading"
+          data-testid="scene-section-grid"
+          @open-scenario="handleOpenScenarioFromGrid"
+          @scene-menu="openSceneMenu"
+        />
+        <SceneMenu
+          :menu="sceneMenu"
+          :renaming="renamingScene"
+          @close="closeSceneMenu"
+          @rename="startSceneRename"
+          @confirm="confirmCurrentScene"
+          @save-name="saveSceneName"
+          @cancel-rename="renamingScene = false"
+        />
+        <div v-if="!isMapContentVisible && !personBrowseShowGrid && !sceneBrowseShowGrid" ref="gridViewDiv"
           :class="[
             'flex-1 flex',
             gridViewLayoutClass,
@@ -816,6 +833,10 @@ import { useI18n } from 'vue-i18n';
 import { useToast } from '@/common/toast';
 import { useUIStore } from '@/stores/uiStore';
 import { usePersonBrowse } from '@/composables/usePersonBrowse';
+import { useSceneBrowse } from '@/composables/useSceneBrowse';
+import { useSceneMenuActions } from '@/composables/useSceneMenuActions';
+import ScenarioGrid from '@/components/ScenarioGrid.vue';
+import SceneMenu from '@/components/SceneMenu.vue';
 import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
          getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
          moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileThumbs, getFileInfo,
@@ -824,7 +845,7 @@ import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQuer
          updateFileInfo, refreshFileInfo, changeVideoThumbnail, getSupportedFormatExtensions, importFiles, importUrl, importFileBytes, getDragPayload, importClipboard, addFileToDb, checkFileExists, checkFileAccessibility, isCloudOnlyFile, selectFolder, getFacesForFile, listenFaceIndexProgress,
          openFilesWithApp, getAppConfig, setLastSelectedItemIndex,
          dedupDelete, getQueryFilePosition as apiGetQueryFilePosition, getFolderSearchExcluded,
-         listCollections, createCollection, addFilesToCollection, removeFilesFromCollection, getFileCollections, getCollectionCountAndSum as apiGetCollectionCountAndSum, getCollectionFiles as apiGetCollectionFiles, getCollectionGroupedQueryRows as apiGetCollectionGroupedQueryRows, getCollectionGroupFileIds as apiGetCollectionGroupFileIds, getCollectionQueryFileIds as apiGetCollectionQueryFileIds, isDirectoryAccessible, checkAlbumAccessibility, addTagToFile, saveXmpMetadata, readXmpMetadata } from '@/common/api';
+         listCollections, createCollection, addFilesToCollection, removeFilesFromCollection, getFileCollections, getCollectionCountAndSum as apiGetCollectionCountAndSum, getCollectionFiles as apiGetCollectionFiles, getCollectionGroupedQueryRows as apiGetCollectionGroupedQueryRows, getCollectionGroupFileIds as apiGetCollectionGroupFileIds, getCollectionQueryFileIds as apiGetCollectionQueryFileIds, isDirectoryAccessible, checkAlbumAccessibility, addTagToFile, saveXmpMetadata, readXmpMetadata, getScenarioClusters } from '@/common/api';
 import { sameTagFilter } from '@/common/tagFilter';
 import { subtreeIds, tagBreadcrumbChain, tagBreadcrumbSegments, formatTagBreadcrumb } from '@/common/tagTree';
 import { config, libConfig } from '@/common/config';
@@ -987,6 +1008,46 @@ const personBrowse = usePersonBrowse();
 // A ref inside a plain object is not unwrapped in a template, so the level
 // and the grid flag get their own bindings.
 const { level: personBrowseLevel, showGrid: personBrowseShowGrid } = personBrowse;
+
+// The scenes section mirrors the people section: a cluster grid level and a
+// photos-of-one-scene level, with its own back path.
+const sceneBrowse = useSceneBrowse();
+const { level: sceneBrowseLevel, showGrid: sceneBrowseShowGrid } = sceneBrowse;
+const scenarioClusters = ref<any[]>([]);
+const scenarioLoading = ref(false);
+
+async function loadScenarioClusters() {
+  if (scenarioLoading.value) return;
+  scenarioLoading.value = true;
+  try {
+    scenarioClusters.value = (await getScenarioClusters()) || [];
+  } finally {
+    scenarioLoading.value = false;
+  }
+}
+
+const {
+  sceneMenu,
+  renamingScene,
+  openSceneMenu,
+  startSceneRename,
+  saveSceneName,
+  confirmCurrentScene,
+  closeSceneMenu,
+} = useSceneMenuActions(loadScenarioClusters);
+
+watch(
+  () => config.main.sidebarIndex,
+  (index) => {
+    if (index === SIDEBAR.SCENE) void loadScenarioClusters();
+  },
+);
+watch(
+  () => sceneBrowse.revision.value,
+  () => {
+    if (config.main.sidebarIndex === SIDEBAR.SCENE) void loadScenarioClusters();
+  },
+);
 
 const contentTitle = ref("");
 const activeTagBreadcrumbs = ref<Array<{ id: number; name: string }>>([]);
@@ -9954,6 +10015,7 @@ async function enterPersonSearchMode(file: any) {
 // The browse level is session state, so the temporary person view hands the
 // level back when it ends. `null` means no person view is running.
 let personBrowseLevelBeforeTempView: 'grid' | 'photos' | null = null;
+let sceneLevelBeforeTempView: 'grid' | 'photos' | null = null;
 
 // Open a temporary view of all photos of a specific person. Used by both
 // "find this person" and clicking a person name in the file info panel.
@@ -10023,9 +10085,14 @@ function handleOpenScenarioFromGrid(cluster: any) {
   }
   tempViewMode.value = 'scenario';
   showQuickView.value = false;
-  // The cluster grid covers the content area while the browse level is
-  // "grid"; move to the photo layer like the person flow does, or the loaded
-  // scene photos stay hidden behind the grid that was just clicked.
+  // The cluster grid covers the content area while its browse level is
+  // "grid"; move to the photo layer, or the loaded scene photos stay hidden
+  // behind the grid that was just clicked. The section decides which browse
+  // state owns the layer, and the exit path hands it back.
+  if (config.main.sidebarIndex === SIDEBAR.SCENE) {
+    sceneLevelBeforeTempView = sceneBrowseLevel.value;
+    sceneBrowse.openPhotos();
+  }
   personBrowseLevelBeforeTempView = personBrowseLevel.value;
   personBrowse.level.value = 'photos';
   contentTitle.value = cluster.name || '';
@@ -10157,10 +10224,19 @@ function exitTempViewMode() {
   backupState.value = null;
 
   // The person view moved the browse level to the photo layer, so it hands
-  // the level back now that the temporary view is gone.
+  // the level back now that the temporary view is gone. Same for the scenes
+  // section when its grid opened a scene.
   if (personBrowseLevelBeforeTempView !== null) {
     personBrowse.level.value = personBrowseLevelBeforeTempView;
     personBrowseLevelBeforeTempView = null;
+  }
+  if (sceneLevelBeforeTempView !== null) {
+    if (sceneLevelBeforeTempView === 'grid') {
+      sceneBrowse.backToGrid();
+    } else {
+      sceneBrowse.openPhotos();
+    }
+    sceneLevelBeforeTempView = null;
   }
 
   // 3. Restore Scroll Position (need to wait for Vue to re-render the list)

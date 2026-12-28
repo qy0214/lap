@@ -93,38 +93,19 @@
     />
 
     <!-- scene context menu: rename / confirm -->
-    <div v-if="sceneMenu" class="fixed inset-0 z-50" @click.self="sceneMenu = null">
-      <div
-        class="absolute bg-base-100 rounded-box shadow-xl border border-base-content/10 p-1.5 flex flex-col gap-0.5 min-w-40"
-        :style="{ left: sceneMenu.x + 'px', top: sceneMenu.y + 'px' }"
-      >
-        <template v-if="!renamingScene">
-          <button class="btn btn-xs btn-ghost justify-start" @click="startSceneRename">
-            {{ $t('menu.person.scene_rename') }}
-          </button>
-          <button class="btn btn-xs btn-ghost justify-start" @click="confirmCurrentScene">
-            {{ $t('menu.person.cluster_confirmed') }}
-          </button>
-        </template>
-        <template v-else>
-          <input
-            v-model="sceneNameDraft"
-            data-testid="scene-rename-input"
-            class="input input-xs input-bordered w-44"
-            :placeholder="$t('menu.person.scene_name_label')"
-            @keyup.enter="saveSceneName"
-          />
-          <div class="flex gap-1 justify-end mt-1">
-            <button class="btn btn-xs btn-ghost" @click="renamingScene = false">{{ $t('msgbox.cancel') }}</button>
-            <button class="btn btn-xs btn-primary" data-testid="scene-rename-save" @click="saveSceneName">{{ $t('msgbox.confirm') }}</button>
-          </div>
-        </template>
-      </div>
-    </div>
+    <SceneMenu
+      :menu="sceneMenu"
+      :renaming="renamingScene"
+      @close="closeSceneMenu"
+      @rename="startSceneRename"
+      @confirm="confirmCurrentScene"
+      @save-name="saveSceneName"
+      @cancel-rename="renamingScene = false"
+    />
 
     <!-- B renderer: 3D sphere; consumes the same clusters + selection + events -->
     <PersonSphere
-      v-else-if="viewMode === 'sphere'"
+      v-if="!scenarioMode && viewMode === 'sphere'"
       :clusters="clusters"
       :selected-ids="selectedIds"
       @open-person="openClusterById"
@@ -133,7 +114,7 @@
 
     <!-- cluster grid (A renderer) -->
     <div
-      v-else-if="!scenarioMode"
+      v-else-if="!scenarioMode && viewMode !== 'sphere'"
       data-testid="cluster-grid"
       class="grow overflow-y-auto px-3 pb-6 pt-3"
       @scroll="handleScroll"
@@ -295,6 +276,8 @@ import {
 } from '@/common/api';
 import { useToast } from '@/common/toast';
 import { getPersonThumbUrl } from '@/common/utils';
+import { useSceneMenuActions } from '@/composables/useSceneMenuActions';
+import SceneMenu from '@/components/SceneMenu.vue';
 import { i18n } from '@/common/i18n';
 
 type Cluster = {
@@ -339,9 +322,6 @@ const scenarioLoading = ref(false);
 // Scene rebuild progress (embedding backfill / clustering / naming).
 const sceneBusy = ref(false);
 const sceneProgressText = ref('');
-const sceneMenu = ref<{ x: number; y: number; scene: any } | null>(null);
-const renamingScene = ref(false);
-const sceneNameDraft = ref('');
 let unlistenSceneProgress: (() => void) | null = null;
 let unlistenSceneFinished: (() => void) | null = null;
 
@@ -388,47 +368,15 @@ async function rebuildScenes() {
   }
 }
 
-function openSceneMenu(scene: any, event?: MouseEvent) {
-  const pos = event
-    ? { x: event.clientX, y: event.clientY }
-    : { x: window.innerWidth / 2 - 100, y: window.innerHeight / 2 - 60 };
-  sceneMenu.value = { ...pos, scene };
-  renamingScene.value = false;
-}
-
-function startSceneRename() {
-  if (!sceneMenu.value) return;
-  sceneNameDraft.value = String(sceneMenu.value.scene?.name || '');
-  renamingScene.value = true;
-}
-
-async function saveSceneName() {
-  if (!sceneMenu.value) return;
-  const sceneId = Number(sceneMenu.value.scene?.id || 0);
-  const name = sceneNameDraft.value.trim();
-  if (!sceneId || !name) return;
-  try {
-    await renameScenario(sceneId, name);
-    sceneMenu.value = null;
-    await reloadScenarios();
-  } catch (error) {
-    toast.error(String(error));
-  }
-}
-
-async function confirmCurrentScene() {
-  if (!sceneMenu.value) return;
-  const sceneId = Number(sceneMenu.value.scene?.id || 0);
-  if (!sceneId) return;
-  try {
-    await confirmScenario(sceneId);
-    toast.success(translate('menu.person.cluster_confirmed'));
-    sceneMenu.value = null;
-    await reloadScenarios();
-  } catch (error) {
-    toast.error(String(error));
-  }
-}
+const {
+  sceneMenu,
+  renamingScene,
+  openSceneMenu,
+  startSceneRename,
+  saveSceneName,
+  confirmCurrentScene,
+  closeSceneMenu,
+} = useSceneMenuActions(reloadScenarios);
 const canUndo = ref(false);
 // The undo command pops the newest merge batch, so a second request while
 // the first one is still running would undo a second batch.

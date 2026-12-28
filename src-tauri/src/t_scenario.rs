@@ -379,8 +379,113 @@ fn cluster_group(vectors: &[SceneVector], threshold: f32, k: usize, min_size: us
         .into_values()
         .filter(|members| members.len() >= min_size)
         .collect();
+    clusters = merge_on_centroids(clusters, vectors, dim, engine.as_mut(), threshold);
     clusters.sort_by_key(|members| std::cmp::Reverse(members.len()));
     clusters
+}
+
+/// Chinese Whispers fragments one photo genre into several clusters on a
+/// diverse library (a sparse kNN graph splits near-duplicate content), and
+/// the user then sees the same scene kind many times. Aggregate once more on
+/// cluster centroids: two clusters whose mean embeddings are nearly identical
+/// are the same genre — merge them via union-find over centroid kNN.
+fn merge_on_centroids(
+    clusters: Vec<Vec<i64>>,
+    vectors: &[SceneVector],
+    dim: usize,
+    engine: &mut dyn crate::t_cluster_sim::SimEngine,
+    threshold: f32,
+) -> Vec<Vec<i64>> {
+    if clusters.len() < 2 {
+        return clusters;
+    }
+    let merge_threshold = (threshold + 0.08).clamp(0.80, 0.94);
+    let by_id: HashMap<i64, &[f32]> = vectors
+        .iter()
+        .map(|vector| (vector.file_id, vector.vec.as_slice()))
+        .collect();
+    let mut centroids: Vec<Vec<f32>> = Vec::with_capacity(clusters.len());
+    for members in &clusters {
+        let mut centroid = vec![0.0_f32; dim];
+        let mut count = 0usize;
+        for file_id in members {
+            if let Some(vec) = by_id.get(file_id) {
+                for (c, value) in vec.iter().enumerate() {
+                    centroid[c] += value;
+                }
+                count += 1;
+            }
+        }
+        if count > 0 {
+            for value in &mut centroid {
+                *value /= count as f32;
+            }
+        }
+        l2_normalize(&mut centroid);
+        centroids.push(centroid);
+    }
+
+    let count = centroids.len();
+    let mut base = Vec::with_capacity(count * dim);
+    for c in 0..dim {
+        for centroid in &centroids {
+            base.push(centroid[c]);
+        }
+    }
+    let mut queries = Vec::with_capacity(count * dim);
+    for centroid in &centroids {
+        queries.extend_from_slice(centroid);
+    }
+    let width = 9.min(count);
+    if width < 2 {
+        return clusters;
+    }
+    let result = match engine.topk(&queries, dim, &base, count, width) {
+        Ok(result) => result,
+        Err(error) => {
+            crate::t_log::warn("scene", &format!("centroid merge backend failed: {error}"));
+            return clusters;
+        }
+    };
+
+    // Union-find over near-identical centroid pairs.
+    let mut parent: Vec<usize> = (0..count).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for row in 0..count {
+        for slot in 0..width {
+            let col = result.indices[row * width + slot];
+            if col == row {
+                continue;
+            }
+            if result.values[row * width + slot] >= merge_threshold {
+                let (a, b) = (find(&mut parent, row), find(&mut parent, col));
+                if a != b {
+                    parent[a.min(b)] = a.max(b);
+                }
+            }
+        }
+    }
+
+    let mut by_root: HashMap<usize, Vec<i64>> = HashMap::new();
+    for (idx, members) in clusters.into_iter().enumerate() {
+        by_root.entry(find(&mut parent, idx)).or_default().extend(members);
+    }
+    let merged_count = by_root.len();
+    let merged: Vec<Vec<i64>> = by_root.into_values().collect();
+    let dropped = count - merged_count;
+    if dropped > 0 {
+        crate::t_log::info(
+            "scene",
+            &format!("centroid merge folded {dropped} over-split clusters"),
+        );
+    }
+    merged
 }
 
 /// Score a cluster centroid against the candidate labels and return the best
@@ -928,6 +1033,35 @@ mod tests {
         assert_eq!(clusters[0].cover_file_id, 1);
         assert!(!clusters[0].reviewed);
         assert_eq!(clusters[1].photo_count, 2);
+    }
+
+    /// Two clusters whose centroids are nearly identical are the same photo
+    /// genre and must fold into one; a genuinely different cluster stays.
+    #[test]
+    fn centroid_merge_folds_near_identical_clusters() {
+        let dim = 16;
+        let a = normalized(10, dim);
+        let b = normalized(999_999, dim);
+        let c = normalized(12, dim);
+        let mut c2: Vec<f32> = c.iter().map(|value| value + 0.01).collect();
+        l2_normalize(&mut c2);
+        let vectors: Vec<SceneVector> = vec![
+            SceneVector { file_id: 1, vec: a },
+            SceneVector { file_id: 2, vec: b },
+            SceneVector { file_id: 3, vec: c },
+            SceneVector { file_id: 4, vec: c2 },
+        ];
+        let mut engine = crate::t_cluster_sim::build_engine(None, dim);
+        let merged = merge_on_centroids(
+            vec![vec![1], vec![2], vec![3], vec![4]],
+            &vectors,
+            dim,
+            engine.as_mut(),
+            0.80,
+        );
+        assert_eq!(merged.len(), 3, "c and c2 must merge: {merged:?}");
+        let pair = merged.iter().find(|members| members.len() == 2).unwrap();
+        assert!(pair.contains(&3) && pair.contains(&4));
     }
 
     /// The cover prefers a member whose thumbnail already exists: a cover
