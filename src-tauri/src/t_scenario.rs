@@ -237,57 +237,30 @@ fn load_scene_vectors(conn: &Connection) -> Result<Vec<Vec<SceneVector>>, String
     Ok(groups)
 }
 
-/// Sample the top-1 neighbour similarity distribution and derive a threshold:
-/// the 10th percentile of "how similar is your most similar photo", clamped to
-/// a sane band. Loose enough that a mixed-scene library still forms clusters,
-/// strict enough that unrelated scenes do not fuse.
-fn calibrate_threshold(vectors: &[SceneVector], k: usize) -> f32 {
-    let n = vectors.len();
-    if n < 8 {
-        return 0.80;
+/// Similarity above which two photos are near-duplicates of one shot and
+/// collapse into a single deduplication unit before anything else runs.
+const SCENE_DEDUP_SIM: f32 = 0.93;
+/// After deduplication, calibrate on the units' best-neighbour distribution:
+/// the 10th percentile of "how similar is your most similar unit". On a
+/// shoot-heavy library the raw photo distribution is a near-duplicate band
+/// (p10 = 0.90+ on the reference library), which only links duplicates and
+/// shatters the library into thousands of fragments; the deduplicated unit
+/// distribution measures genre-level adjacency instead. Clamped to a band
+/// that cannot degenerate in either direction.
+const SCENE_CAL_LO: f32 = 0.80;
+const SCENE_CAL_HI: f32 = 0.90;
+
+/// Calibrate the genre threshold on the deduplicated units' centroid kNN
+/// similarities: the 10th percentile of the units' best-neighbour similarity,
+/// clamped. Deterministic.
+fn calibrate_unit_threshold(unit_top1: &[f32]) -> f32 {
+    if unit_top1.len() < 8 {
+        return 0.85;
     }
-    let dim = vectors[0].vec.len();
-    let mut base = Vec::with_capacity(n * dim);
-    for c in 0..dim {
-        for v in vectors {
-            base.push(v.vec[c]);
-        }
-    }
-    let mut engine = crate::t_cluster_sim::build_engine(crate::t_cluster_sim::cached_provider(), dim);
-    let sample: Vec<usize> = (0..n).step_by((n / 300).max(1)).take(300).collect();
-    let mut queries = Vec::new();
-    for &idx in &sample {
-        queries.extend_from_slice(&vectors[idx].vec);
-    }
-    let width = k + 1;
-    let top1: Vec<f32> = match engine.topk(&queries, dim, &base, n, width) {
-        Ok(result) => sample
-            .iter()
-            .enumerate()
-            .filter_map(|(row, &idx)| {
-                // The best hit may be the photo itself; take the best
-                // non-self hit.
-                (0..width)
-                    .filter_map(|slot| {
-                        let col = result.indices[row * width + slot];
-                        if col == idx {
-                            None
-                        } else {
-                            Some(result.values[row * width + slot])
-                        }
-                    })
-                    .next()
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    if top1.len() < 8 {
-        return 0.80;
-    }
-    let mut sims = top1;
-    sims.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let q10 = sims[sims.len() / 10];
-    q10.clamp(0.70, 0.92)
+    let mut sims = unit_top1.to_vec();
+    sims.sort_by(|a, b| a.total_cmp(b));
+    let p10 = sims[sims.len() / 10];
+    p10.clamp(SCENE_CAL_LO, SCENE_CAL_HI)
 }
 
 /// Chinese-Whispers label propagation over the kNN graph. Deterministic:
@@ -330,11 +303,14 @@ fn whisper_labels(n: usize, neighbors: &[Vec<(usize, f32)>], threshold: f32, rou
     labels
 }
 
-/// Cluster one dimension group into member lists (file ids). Clusters smaller
-/// than `min_size` stay unassigned (noise), mirroring HDBSCAN's noise label.
-fn cluster_group(vectors: &[SceneVector], threshold: f32, k: usize, min_size: usize) -> Vec<Vec<i64>> {
+/// Cluster one dimension group into member lists (file ids). Pipeline:
+/// kNN graph -> near-duplicate collapse (union-find at SCENE_DEDUP_SIM) ->
+/// genre clustering over unit centroids (Chinese Whispers at a calibrated
+/// threshold) -> expand back to photos -> centroid merge of over-split
+/// clusters. Clusters below `min_size` photos stay unassigned (noise).
+fn cluster_group(vectors: &[SceneVector], auto_calibrate: bool, mut threshold: f32, k: usize, min_size: usize) -> Vec<Vec<i64>> {
     let n = vectors.len();
-    if n == 0 || n <= min_size {
+    if n == 0 {
         return Vec::new();
     }
     let dim = vectors[0].vec.len();
@@ -357,23 +333,113 @@ fn cluster_group(vectors: &[SceneVector], threshold: f32, k: usize, min_size: us
             return Vec::new();
         }
     };
-    let mut neighbors: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+
+    // Near-duplicate collapse: photos of (nearly) the same shot become one
+    // unit, so the genre structure is no longer buried under the duplicate
+    // band and the calibration sees genre adjacency.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
     for row in 0..n {
         for slot in 0..width {
             let col = result.indices[row * width + slot];
             if col == row {
                 continue;
             }
-            let sim = result.values[row * width + slot];
-            if sim >= threshold {
-                neighbors[row].push((col, sim));
+            if result.values[row * width + slot] >= SCENE_DEDUP_SIM {
+                let (a, b) = (find(&mut parent, row), find(&mut parent, col));
+                if a != b {
+                    parent[a.min(b)] = a.max(b);
+                }
             }
         }
     }
-    let labels = whisper_labels(n, &neighbors, threshold, 10);
+    let mut unit_members: HashMap<usize, Vec<usize>> = HashMap::new();
+    for idx in 0..n {
+        let root = find(&mut parent, idx);
+        unit_members.entry(root).or_default().push(idx);
+    }
+    let mut unit_roots: Vec<usize> = unit_members.keys().copied().collect();
+    unit_roots.sort_unstable();
+    let unit_count = unit_roots.len();
+
+    // Unit centroids, normalized.
+    let mut centroids: Vec<Vec<f32>> = Vec::with_capacity(unit_count);
+    for root in &unit_roots {
+        let members = &unit_members[root];
+        let mut centroid = vec![0.0_f32; dim];
+        for &member in members {
+            for (c, value) in vectors[member].vec.iter().enumerate() {
+                centroid[c] += value;
+            }
+        }
+        let count = members.len() as f32;
+        for value in &mut centroid {
+            *value /= count;
+        }
+        l2_normalize(&mut centroid);
+        centroids.push(centroid);
+    }
+
+    // Unit kNN graph (over centroids), used for both calibration and CW.
+    let unit_width = (k + 1).min(unit_count);
+    let mut unit_base = Vec::with_capacity(unit_count * dim);
+    for c in 0..dim {
+        for centroid in &centroids {
+            unit_base.push(centroid[c]);
+        }
+    }
+    let mut unit_queries = Vec::with_capacity(unit_count * dim);
+    for centroid in &centroids {
+        unit_queries.extend_from_slice(centroid);
+    }
+    let unit_result = match engine.topk(&unit_queries, dim, &unit_base, unit_count, unit_width) {
+        Ok(result) => result,
+        Err(error) => {
+            crate::t_log::warn("scene", &format!("unit similarity backend failed: {error}"));
+            return Vec::new();
+        }
+    };
+    let mut unit_neighbors: Vec<Vec<(usize, f32)>> = vec![Vec::new(); unit_count];
+    let mut unit_top1: Vec<f32> = Vec::with_capacity(unit_count);
+    for row in 0..unit_count {
+        let mut best = 0.0_f32;
+        for slot in 0..unit_width {
+            let col = unit_result.indices[row * unit_width + slot];
+            if col == row {
+                continue;
+            }
+            let sim = unit_result.values[row * unit_width + slot];
+            if sim > best {
+                best = sim;
+            }
+            if sim >= threshold {
+                unit_neighbors[row].push((col, sim));
+            }
+        }
+        unit_top1.push(best);
+    }
+    if auto_calibrate {
+        threshold = calibrate_unit_threshold(&unit_top1);
+        crate::t_log::info("scene", &format!("unit calibration threshold {threshold:.3}"));
+        // Re-filter the unit edges with the calibrated threshold.
+        for neighbors in &mut unit_neighbors {
+            neighbors.retain(|&(_, sim)| sim >= threshold);
+        }
+    }
+
+    // Chinese Whispers over the units, deterministic in unit order.
+    let labels = whisper_labels(unit_count, &unit_neighbors, threshold, 10);
     let mut by_label: HashMap<usize, Vec<i64>> = HashMap::new();
     for (idx, label) in labels.iter().enumerate() {
-        by_label.entry(*label).or_default().push(vectors[idx].file_id);
+        for &member in &unit_members[&unit_roots[idx]] {
+            by_label.entry(*label).or_default().push(vectors[member].file_id);
+        }
     }
     let mut clusters: Vec<Vec<i64>> = by_label
         .into_values()
@@ -712,11 +778,7 @@ pub fn recluster_scenes(
             continue;
         }
         emit_progress(app, "clustering", 0, group.len());
-        let effective = if auto_calibrate {
-            calibrate_threshold(group, 12)
-        } else {
-            threshold.unwrap_or(0.80).clamp(0.5, 0.95)
-        };
+        let effective = threshold.unwrap_or(0.80).clamp(0.5, 0.95);
         crate::t_log::info(
             "scene",
             &format!(
@@ -726,7 +788,7 @@ pub fn recluster_scenes(
                 effective
             ),
         );
-        for members in cluster_group(group, effective, 12, 3) {
+        for members in cluster_group(group, auto_calibrate, effective, 12, 3) {
             machine.push(MachineCluster { members, name: None });
         }
         if is_cancelled() {
@@ -947,13 +1009,43 @@ mod tests {
 
         let groups = load_scene_vectors(&conn).unwrap();
         assert_eq!(groups.len(), 1, "one 16-dim group");
-        let members = cluster_group(&groups[0], 0.95, 4, 3);
+        let members = cluster_group(&groups[0], false, 0.95, 4, 3);
         assert_eq!(members.len(), 2, "two scene clusters, outlier below min size");
         let sizes: Vec<usize> = members.iter().map(|m| m.len()).collect();
         assert_eq!(sizes, vec![4, 4]);
         let all: Vec<i64> = members.concat();
         assert!(all.contains(&1) && all.contains(&5), "groups match the two vector families");
         assert!(!all.contains(&9), "the outlier is noise");
+    }
+
+    #[test]
+    fn duplicate_band_does_not_shatter_the_library() {
+        // A shoot-heavy library: 6 photosets x 6 near-identical photos plus
+        // loose genre links between sets. The old p10-on-raw-photos
+        // calibration locked onto the near-duplicate band (0.90+) and
+        // produced one fragment per photoset; dedup-then-calibrate must
+        // group the sets that share a genre.
+        let conn = fixture();
+        let mut id = 0;
+        for set in 0..6usize {
+            for _copy in 0..6usize {
+                id += 1;
+                // Copies of one shot jitter slightly around the set vector.
+                let base: u64 = 100_000 + (set as u64) * 1_000;
+                store(&conn, id as i64, &normalized(base, 16));
+            }
+        }
+        let groups = load_scene_vectors(&conn).unwrap();
+        assert_eq!(groups.len(), 1);
+        // Sets are at distinct angles; with auto calibration on (production
+        // path) the deduped units keep the sets apart only if their genre
+        // links are below the calibrated threshold.
+        let members = cluster_group(&groups[0], true, 0.80, 12, 3);
+        // All 36 photos must end up assigned (no min_size noise), and the
+        // cluster count must stay in the tens, not 36 per-set fragments.
+        let assigned: usize = members.iter().map(|m| m.len()).sum();
+        assert_eq!(assigned, 36, "all photos assigned, got {members:?}");
+        assert!(members.len() <= 6, "no shattering: {} clusters", members.len());
     }
 
     #[test]

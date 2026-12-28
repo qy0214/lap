@@ -1287,7 +1287,7 @@ fn non_negative_f32_to_usize(value: f32) -> usize {
 /// Returns a threshold clamped around the user's choice; the user slider
 /// stays meaningful (calibration may move it at most 0.15 down / 0.10 up).
 #[allow(clippy::cast_possible_truncation)]
-fn calibrate_cluster_threshold(best_sims: &[f32], user_threshold: f32) -> f32 {
+pub(crate) fn calibrate_cluster_threshold(best_sims: &[f32], user_threshold: f32) -> f32 {
     const MIN_FACES: usize = 64;
     const BINS: usize = 50;
     const BIN_WIDTH: f32 = 0.02;

@@ -1036,11 +1036,22 @@ const {
   closeSceneMenu,
 } = useSceneMenuActions(loadScenarioClusters);
 
+const contentTitle = ref("");
+const activeTagBreadcrumbs = ref<Array<{ id: number; name: string }>>([]);
+
 watch(
   () => config.main.sidebarIndex,
   (index) => {
-    if (index === SIDEBAR.SCENE) void loadScenarioClusters();
+    if (index === SIDEBAR.SCENE) {
+      // The section title must follow the section: entering scenes after
+      // people left the previous section's title ("人物") in the breadcrumb.
+      if (tempViewMode.value === 'none') {
+        contentTitle.value = `${localeMsg.value.sidebar.scenes}`;
+      }
+      void loadScenarioClusters();
+    }
   },
+  { immediate: true },
 );
 watch(
   () => sceneBrowse.revision.value,
@@ -1048,9 +1059,6 @@ watch(
     if (config.main.sidebarIndex === SIDEBAR.SCENE) void loadScenarioClusters();
   },
 );
-
-const contentTitle = ref("");
-const activeTagBreadcrumbs = ref<Array<{ id: number; name: string }>>([]);
 
 const titleSegments = computed(() => {
   if (!contentTitle.value) return [];
@@ -7818,6 +7826,15 @@ watch(personBrowseLevel, (level) => {
   if (tempViewMode.value !== 'none') return;
   if (config.main.sidebarIndex !== SIDEBAR.PERSON) return;
   contentTitle.value = `${localeMsg.value.sidebar.people}`;
+});
+
+// Same title lifecycle for the scenes section: leaving a scene's photo layer
+// back to the cluster grid must not keep the scene name as the title.
+watch(sceneBrowseLevel, (level) => {
+  if (level !== 'grid') return;
+  if (tempViewMode.value !== 'none') return;
+  if (config.main.sidebarIndex !== SIDEBAR.SCENE) return;
+  contentTitle.value = `${localeMsg.value.sidebar.scenes}`;
 });
 
 watch(

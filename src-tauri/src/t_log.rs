@@ -311,7 +311,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn log_frontend_error(window: String, source: String, message: String, stack: Option<String>) {
     let window = truncate_chars(window.trim(), 64);
     let source = truncate_chars(source.trim(), 64);

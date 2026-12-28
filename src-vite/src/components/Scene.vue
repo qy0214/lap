@@ -92,7 +92,7 @@ async function clickRebuild() {
       }),
     );
   } catch (error: any) {
-    toast.error(t('menu.person.scene_failed'), String(error?.message || error));
+    toast.error(`${t('menu.person.scene_failed')}: ${String(error?.message || error)}`);
   } finally {
     busy.value = false;
     void refreshCount();

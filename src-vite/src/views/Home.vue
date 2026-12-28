@@ -485,7 +485,7 @@ const visibleButtons = computed(() =>
 );
 
 watch(() => config.settings.face.enabled, (enabled) => {
-  if (!enabled && [SIDEBAR.PERSON, SIDEBAR.SCENE].includes(config.main.sidebarIndex)) {
+  if (!enabled && (config.main.sidebarIndex === SIDEBAR.PERSON || config.main.sidebarIndex === SIDEBAR.SCENE)) {
     config.main.sidebarIndex = SIDEBAR.ALBUM;
   }
 });
