@@ -1038,6 +1038,11 @@ const {
 
 const contentTitle = ref("");
 const activeTagBreadcrumbs = ref<Array<{ id: number; name: string }>>([]);
+// Declared before the immediate sidebar watcher below: that watcher reads
+// tempViewMode during setup, and a `const` declared later is in its temporal dead
+// zone there (it threw "Cannot access '$' before initialization" and kept the app
+// on the loading spinner).
+const tempViewMode = ref<'none' | 'similar' | 'album' | 'person' | 'camera' | 'lens' | 'location' | 'tag' | 'map' | 'scenario'>('none');
 
 watch(
   () => config.main.sidebarIndex,
@@ -4780,7 +4785,7 @@ function showLoadingContent(requestId: number) {
 }
 
 // Similar Search Mode State
-const tempViewMode = ref<'none' | 'similar' | 'album' | 'person' | 'camera' | 'lens' | 'location' | 'tag' | 'map' | 'scenario'>('none');
+// (tempViewMode is declared above the immediate sidebar watcher; keep it there.)
 let suppressPersonContextRefresh = false;
 const dedupQueryParams = computed(() => {
   return browserQuery(currentQueryParams.value);
