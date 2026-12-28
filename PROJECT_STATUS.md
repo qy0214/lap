@@ -500,4 +500,6 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - `AppConfig.scene_model`（auto/standard/enhanced，默认 auto；命令 get/set_scene_model）；auto = 包已装且 GPU 有效（ep 决策 cuda/directml）→ enhanced。`recluster_scenes` 分档：enhanced 先 `backfill_enhanced_embeddings`（缩略图→SigLIP 视觉嵌入，批 12、进度、可取消、事务写入），SigLIP 文本建 190 标签矩阵（multilingual 提示词），分类时额外给 `body`/`framing`/`style` 各保留 1 个次要标签槽（否则属性词被题材同义词挤掉）；standard 保持 CLIP + 原逻辑。
 - 前端：Settings「搜索」页新增「情景聚类模型」段（档位下拉 auto/标准/增强、模型包状态/下载/移除、许可确认弹窗、下载进度条），19 语言新增 15 个 key；场景重建由现有「重建情景」入口触发。
 
+**离线校准（500 张真实样本，SigLIP2 vision fp32 + text int8，190 标签）**：① 属性家族会抢占主桶（小巧胸型/臀部特写等成为场景）→ 增强档主标签 argmax 排除 `body`/`framing`/`style`，它们只能作次要标签；② SigLIP 分数分布更平：题材主标签 z p10≈1.96 / p50≈2.32，阈值 2.5 只接受 30% 照片 → 增强档接受阈值单独设为 2.0（≈87%，与标准档相当）；③ 模拟命名：`人体艺术` 305、`人体艺术 · 小巧胸型` 90、`人体艺术 · 内衣写真` 69、`人体艺术 · 私房写真` 36、`内衣写真 · 私房写真` 24、`泳衣`/`私房写真`… 无荒谬名。vision int8 在本机 ORT 1.22 缺 ConvInteger 内核 → 模型包 vision 改 fp32（355MB）+ text int8（270MB）+ tokenizer（33MB）≈ 630MB。
+
 **门禁**：Rust 664+/0（含新增 t_scene_pack 4 测与 t_scenario 15 测）、clippy `-D warnings` 0、unwrap ≤154、cast 33/37/52、前端 typecheck 0、组件 94、test:all 574、locales 通过、浏览器 e2e 15 项、前端 build 通过。

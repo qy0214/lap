@@ -446,6 +446,13 @@ struct PhotoLabel {
 /// and stay unassigned instead of being forced into a wrong scene.
 const SCENE_ACCEPT_Z: f32 = 2.5;
 
+/// Acceptance bar for the SigLIP 2 enhanced tier. SigLIP 2's score
+/// distribution over the 190 labels is flatter than CLIP's: on a real
+/// library sample the primary label's z-score had p10 ≈ 1.96 / p50 ≈ 2.32,
+/// so the CLIP bar (2.5) would only accept ~30% of the photos. z >= 2.0
+/// accepts ~87%, matching the standard tier's coverage.
+const SCENE_ACCEPT_Z_ENHANCED: f32 = 2.0;
+
 /// Upper bound on how many scenes one photo may join: membership is a
 /// semantic "also appears in", not every label that grazes the bar.
 const SCENE_MAX_LABELS: usize = 3;
@@ -470,17 +477,28 @@ fn photo_label_with_families(
     let mut scores: Vec<f32> = Vec::with_capacity(space.len());
     let mut sum = 0.0_f32;
     let mut sum_sq = 0.0_f32;
-    let mut best = 0usize;
-    let mut best_score = f32::MIN;
-    for (index, label) in space.vectors.iter().enumerate() {
+    for label in &space.vectors {
         let score = dot(vector, label);
         scores.push(score);
         sum += score;
         sum_sq += score * score;
-        if score > best_score {
+    }
+    // Primary label: the strongest *bucketable* label. Descriptor families
+    // (body / framing / style) describe attributes of a scene — they are only
+    // ever secondary labels, never a scene bucket of their own.
+    let bucketable = |index: usize| !descriptor_families.contains(&label_family(index));
+    let mut best = 0usize;
+    let mut best_score = f32::MIN;
+    for (index, &score) in scores.iter().enumerate() {
+        if bucketable(index) && score > best_score {
             best_score = score;
             best = index;
         }
+    }
+    if best_score == f32::MIN {
+        // Degenerate test space where every label is a descriptor.
+        best = argmax_score(&scores).0;
+        best_score = argmax_score(&scores).1;
     }
     let count = space.len().max(1) as f32;
     let mean = sum / count;
@@ -493,7 +511,9 @@ fn photo_label_with_families(
     };
     let mut extras: Vec<usize> = Vec::new();
     if standout >= accept_z && std > f32::EPSILON {
-        let mut order: Vec<usize> = (0..scores.len()).filter(|&index| index != best).collect();
+        let mut order: Vec<usize> = (0..scores.len())
+            .filter(|&index| index != best && bucketable(index))
+            .collect();
         order.sort_by(|&left, &right| scores[right].total_cmp(&scores[left]).then(left.cmp(&right)));
         for index in order {
             if extras.len() + 1 >= SCENE_MAX_LABELS {
@@ -529,6 +549,19 @@ fn photo_label_with_families(
         standout,
         extras,
     }
+}
+
+/// Strongest score and its index (used only by the degenerate-label fallback).
+fn argmax_score(scores: &[f32]) -> (usize, f32) {
+    let mut best = 0usize;
+    let mut best_score = f32::MIN;
+    for (index, &score) in scores.iter().enumerate() {
+        if score > best_score {
+            best_score = score;
+            best = index;
+        }
+    }
+    (best, best_score)
 }
 
 /// Score every photo against the label matrix (parallel over photo chunks).
@@ -1351,6 +1384,11 @@ pub fn recluster_scenes(
         descriptor_families = &[];
     }
 
+    let accept_z = if enhanced {
+        SCENE_ACCEPT_Z_ENHANCED
+    } else {
+        SCENE_ACCEPT_Z
+    };
     let reviewed = snapshot_reviewed(&conn)?;
     let mut machine: Vec<MachineCluster> = Vec::new();
     if let Some(space) = &space {
@@ -1377,12 +1415,12 @@ pub fn recluster_scenes(
             }
             emit_progress(app, "clustering", 0, group.len());
             let (clusters, unlabeled, scored) =
-                cluster_group_with_families(group, space, SCENE_ACCEPT_Z, descriptor_families);
+                cluster_group_with_families(group, space, accept_z, descriptor_families);
             let mut standouts: Vec<f32> = scored.iter().map(|label| label.standout).collect();
             standouts.sort_by(|left, right| left.total_cmp(right));
             let multi_label = scored
                 .iter()
-                .filter(|label| label.standout >= SCENE_ACCEPT_Z && !label.extras.is_empty())
+                .filter(|label| label.standout >= accept_z && !label.extras.is_empty())
                 .count();
             let memberships: usize = clusters.iter().map(|cluster| cluster.members.len()).sum();
             crate::t_log::info(
@@ -1658,6 +1696,28 @@ mod tests {
         let rejected = photo_label(&flat, &space, SCENE_ACCEPT_Z);
         assert!(rejected.standout < SCENE_ACCEPT_Z);
         assert!(rejected.extras.is_empty());
+    }
+
+    /// A descriptor label (body/framing/style) never becomes the primary
+    /// bucket even when it has the highest raw score.
+    #[test]
+    fn descriptor_labels_never_become_primary_buckets() {
+        let space = one_hot_space();
+        let count = label_count();
+        let cat = label_index("cat");
+        let long_legs = label_index("long_legs");
+        let mut vector = vec![0.0_f32; count];
+        vector[cat] = 0.55;
+        vector[long_legs] = 0.85;
+        let plain = photo_label(&vector, &space, SCENE_ACCEPT_Z);
+        assert_eq!(plain.best, long_legs, "without tier rules the strongest label wins");
+        let enhanced = photo_label_with_families(&vector, &space, 2.0, &["body", "framing", "style"]);
+        assert_eq!(enhanced.best, cat, "the bucketable label becomes the primary");
+        assert!(
+            enhanced.extras.contains(&long_legs),
+            "the attribute still joins as a secondary label: {:?}",
+            enhanced.extras
+        );
     }
 
     /// The enhanced tier reserves one secondary slot per descriptor family
