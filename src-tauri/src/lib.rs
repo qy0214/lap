@@ -58,6 +58,7 @@ mod t_motion_photo;
 mod t_pasteboard;
 mod t_protocol;
 mod t_scenario;
+mod t_scene_pack;
 mod t_similar;
 mod t_sqlite;
 mod t_sqlite_paging;
@@ -895,6 +896,11 @@ pub async fn run() {
             t_cmds::face_model_pack_status,
             t_cmds::face_model_pack_install,
             t_cmds::face_model_pack_remove,
+    t_cmds::get_scene_model,
+    t_cmds::set_scene_model,
+    t_cmds::scene_pack_status,
+    t_cmds::scene_pack_install,
+    t_cmds::scene_pack_remove,
             t_cmds::gpu_pack_plan,
             t_cmds::gpu_pack_install,
             t_cmds::gpu_pack_remove,

@@ -176,9 +176,6 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("horse", "animal", "马", "a horse"),
     label("insect", "animal", "昆虫", "an insect or butterfly"),
     // ---- people · 人物人像 ----
-    label("portrait_closeup", "people", "人像特写", "a close-up portrait of a person's face"),
-    label("portrait_half", "people", "半身人像", "a half body portrait of a person"),
-    label("portrait_full", "people", "全身人像", "a full body portrait of a person"),
     label("selfie", "people", "自拍", "a selfie photo"),
     label("group_photo", "people", "多人合影", "a group photo of several people"),
     label("couple", "people", "情侣", "a couple in love"),
@@ -187,9 +184,6 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("family", "people", "家庭", "a family photo"),
     label("crowd", "people", "人群", "a crowd of people"),
     label("street_snap", "people", "街头抓拍", "a candid street photo of people"),
-    label("silhouette", "people", "剪影", "a silhouette of a person"),
-    label("back_view", "people", "背影", "a photo of a person seen from behind"),
-    label("mirror_selfie", "people", "镜面自拍", "a mirror selfie"),
     label("child", "people", "儿童", "a child"),
     label("man", "people", "男性人像", "a portrait of a man"),
     label("woman", "people", "女性人像", "a portrait of a woman"),
@@ -199,16 +193,53 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("smile", "people", "笑容", "a smiling face"),
     label("stage_person", "people", "舞台人物", "a person on stage"),
     label("sport_person", "people", "运动人像", "a person doing sports"),
+    // ---- framing · 构图景别 ----
+    label("portrait_closeup", "framing", "人像特写", "a close-up portrait of a person's face"),
+    label("portrait_half", "framing", "半身人像", "a half body portrait of a person"),
+    label("portrait_full", "framing", "全身人像", "a full body portrait of a person"),
+    label("silhouette", "framing", "剪影", "a silhouette of a person"),
+    label("back_view", "framing", "背影", "a photo of a person seen from behind"),
+    label("mirror_selfie", "framing", "镜面自拍", "a mirror selfie"),
+    // ---- body · 身体特质 ----
+    label("fair_skin", "body", "白皙肤色", "a woman with fair pale skin"),
+    label("tan_skin", "body", "小麦肤色", "a woman with tanned skin"),
+    label("dark_skin", "body", "深色肌肤", "a woman with dark brown skin"),
+    label("slim_figure", "body", "纤细苗条", "a slim slender woman's figure"),
+    label("average_figure", "body", "匀称体态", "a woman with an average balanced figure"),
+    label("curvy_figure", "body", "丰满曲线", "a woman with a curvy voluptuous figure"),
+    label("plump_figure", "body", "丰腴圆润", "a woman with a plump fuller figure"),
+    label("athletic_figure", "body", "健美线条", "a woman with a toned athletic body"),
+    label("small_bust", "body", "小巧胸型", "a woman with small breasts"),
+    label("medium_bust", "body", "中等胸型", "a woman with medium breasts"),
+    label("full_bust", "body", "丰满胸型", "a woman with large breasts"),
+    label("tall_stature", "body", "高挑身材", "a tall pretty woman"),
+    label("petite_stature", "body", "娇小玲珑", "a petite short woman"),
+    label("long_legs", "body", "修长美腿", "a woman with long legs"),
+    label("long_hair", "body", "长发", "a woman with long hair"),
+    label("short_hair", "body", "短发", "a woman with short hair"),
+    label("updo_hair", "body", "盘发束发", "a woman with her hair tied up in a bun"),
+    label("blonde_hair", "body", "金发", "a woman with blonde hair"),
+    label("brunette_hair", "body", "棕发", "a woman with brown hair"),
+    label("black_hair", "body", "黑发", "a woman with black hair"),
+    label("red_hair", "body", "红发", "a woman with red hair"),
+    label("intimate_closeup", "body", "私密特写", "a close-up of a woman's intimate area"),
+    label("hairless_smooth", "body", "光洁无毛", "a smooth hairless intimate area"),
+    label("trimmed_neat", "body", "修剪修饰", "a neatly trimmed intimate area"),
+    label("natural_bushy", "body", "自然浓密", "a natural untrimmed intimate area"),
+    label("wet_glossy", "body", "水润光泽", "wet glistening skin with water drops"),
+    label("breasts_closeup", "body", "胸部特写", "a close-up of a woman's breasts"),
+    label("buttocks_closeup", "body", "臀部特写", "a close-up of a woman's buttocks"),
+    label("waist_belly", "body", "腰腹线条", "a close-up of a woman's waist and belly"),
     // ---- fashion · 时尚写真 ----
-    label("glamour", "fashion", "魅力人像", "a glamour portrait photo of a woman"),
-    label("boudoir", "fashion", "居家写真", "a boudoir photography photo in lingerie"),
-    label("lingerie", "fashion", "贴身衣饰", "a lingerie photoshoot"),
-    label("bikini", "fashion", "夏日泳装", "a woman in a bikini swimsuit"),
-    label("stockings", "fashion", "长袜高跟", "a woman wearing stockings and high heels"),
+    label("glamour", "fashion", "写真佳人", "a glamour portrait photo of a woman"),
+    label("boudoir", "fashion", "私房写真", "a boudoir photography photo in lingerie"),
+    label("lingerie", "fashion", "内衣写真", "a lingerie photoshoot"),
+    label("bikini", "fashion", "泳装比基尼", "a woman in a bikini swimsuit"),
+    label("stockings", "fashion", "丝袜高跟", "a woman wearing stockings and high heels"),
     label("cosplay", "fashion", "角色扮演", "a cosplay costume photo"),
     label("uniform", "fashion", "制服职业", "a woman in a business suit or uniform"),
-    label("artistic_nude", "fashion", "形体艺术", "an artistic nude fine art photograph"),
-    label("fitness_body", "fashion", "健身体态", "a fitness body photo in a gym"),
+    label("artistic_nude", "fashion", "人体艺术", "an artistic nude fine art photograph"),
+    label("fitness_body", "fashion", "健身身材", "a fitness body photo in a gym"),
     label("street_fashion", "fashion", "时尚街拍", "a fashion street style photo"),
     label("studio_portrait", "fashion", "沙龙写真", "a studio portrait photoshoot"),
     label("editorial", "fashion", "时尚大片", "a fashion magazine editorial photo"),
@@ -216,7 +247,7 @@ const SCENE_LABEL_DEFS: &[SceneLabelDef] = &[
     label("evening_gown", "fashion", "礼服", "a woman in an evening gown"),
     label("casual_wear", "fashion", "休闲穿搭", "a casual outfit photo"),
     label("traditional", "fashion", "传统服饰", "a traditional costume photo"),
-    label("feet", "fashion", "足部细节", "a close-up photo of feet"),
+    label("feet", "fashion", "足部特写", "a close-up photo of feet"),
     label("heels", "fashion", "高跟鞋", "a close-up photo of high heels"),
     // ---- style · 影调风格 ----
     label("black_white", "style", "黑白照片", "a black and white photograph"),
@@ -344,25 +375,40 @@ fn l2_normalize(vec: &mut [f32]) {
     }
 }
 
-/// Build the label matrix for `dim` with the text encoder. Prompt vectors are
-/// cached inside the engine, so a second run in the same process is free.
+/// Build the label matrix for `dim` with a text encoder (the bundled CLIP
+/// engine for the standard tier, the SigLIP 2 pack for the enhanced tier).
+/// `encode` returns one vector per prompt; each label vector is the mean of
+/// its prompt-ensemble vectors.
+/// Text encoder callback used to build the label matrix (bundled CLIP engine
+/// or the SigLIP 2 pack; one vector per prompt).
+type LabelEncoder<'a> = &'a mut dyn FnMut(&[String]) -> Result<Vec<Vec<f32>>, String>;
+
 fn build_label_space(
-    engine: &mut crate::t_ai::AiEngine,
     dim: usize,
+    multilingual: bool,
+    encode: LabelEncoder<'_>,
 ) -> Result<LabelSpace, String> {
-    let multilingual =
-        engine.text_model_kind() == crate::t_ai::ImageSearchTextModel::Multilingual;
     let mut vectors = Vec::with_capacity(label_count());
     for definition in SCENE_LABEL_DEFS {
+        let prompts = label_prompts(definition, multilingual);
+        let encoded = encode(&prompts)?;
+        if encoded.len() != prompts.len() {
+            return Err(format!(
+                "scene label '{}': encoder returned {} vectors for {} prompts",
+                definition.key,
+                encoded.len(),
+                prompts.len()
+            ));
+        }
         let mut sum = vec![0.0_f32; dim];
         let mut used = 0usize;
-        for text in label_prompts(definition, multilingual) {
-            let (vector, norm) = engine.cached_text_vector(&text)?;
-            if vector.len() != dim || norm <= f32::EPSILON {
+        for mut vector in encoded {
+            if vector.len() != dim {
                 continue;
             }
+            l2_normalize(&mut vector);
             for (slot, value) in sum.iter_mut().zip(vector.iter()) {
-                *slot += value / norm;
+                *slot += value;
             }
             used += 1;
         }
@@ -404,7 +450,23 @@ const SCENE_ACCEPT_Z: f32 = 2.5;
 /// semantic "also appears in", not every label that grazes the bar.
 const SCENE_MAX_LABELS: usize = 3;
 
+#[cfg(test)]
 fn photo_label(vector: &[f32], space: &LabelSpace, accept_z: f32) -> PhotoLabel {
+    photo_label_with_families(vector, space, accept_z, &[])
+}
+
+/// Like `photo_label`, but additionally reserves up to one secondary label per
+/// descriptor family (`body`, `framing`, `style` for the enhanced tier).
+/// Without those slots the photo's secondary labels are filled by genre
+/// synonyms (人体艺术 / 私房写真 / 内衣写真) and an attribute like
+/// "白皙肤色" or "修长美腿" never makes it into the label set that names
+/// sub-scenes.
+fn photo_label_with_families(
+    vector: &[f32],
+    space: &LabelSpace,
+    accept_z: f32,
+    descriptor_families: &[&str],
+) -> PhotoLabel {
     let mut scores: Vec<f32> = Vec::with_capacity(space.len());
     let mut sum = 0.0_f32;
     let mut sum_sq = 0.0_f32;
@@ -444,6 +506,23 @@ fn photo_label(vector: &[f32], space: &LabelSpace, accept_z: f32) -> PhotoLabel 
                 break;
             }
         }
+        for family in descriptor_families {
+            let mut family_best: Option<usize> = None;
+            for (index, score) in scores.iter().enumerate() {
+                if index == best || extras.contains(&index) || label_family(index) != *family {
+                    continue;
+                }
+                if (score - mean) / std < accept_z {
+                    continue;
+                }
+                if family_best.is_none_or(|current| *score > scores[current]) {
+                    family_best = Some(index);
+                }
+            }
+            if let Some(index) = family_best {
+                extras.push(index);
+            }
+        }
     }
     PhotoLabel {
         best,
@@ -453,7 +532,12 @@ fn photo_label(vector: &[f32], space: &LabelSpace, accept_z: f32) -> PhotoLabel 
 }
 
 /// Score every photo against the label matrix (parallel over photo chunks).
-fn classify_photos(vectors: &[SceneVector], space: &LabelSpace, accept_z: f32) -> Vec<PhotoLabel> {
+fn classify_photos_with_families(
+    vectors: &[SceneVector],
+    space: &LabelSpace,
+    accept_z: f32,
+    descriptor_families: &[&str],
+) -> Vec<PhotoLabel> {
     let n = vectors.len();
     let workers = std::thread::available_parallelism()
         .map(|value| value.get())
@@ -473,7 +557,7 @@ fn classify_photos(vectors: &[SceneVector], space: &LabelSpace, accept_z: f32) -
             let part = &vectors[start..start + out.len()];
             scope.spawn(move || {
                 for (slot, vector) in out.iter_mut().zip(part.iter()) {
-                    *slot = photo_label(&vector.vec, space, accept_z);
+                    *slot = photo_label_with_families(&vector.vec, space, accept_z, descriptor_families);
                 }
             });
         }
@@ -745,23 +829,128 @@ struct SceneVector {
     vec: Vec<f32>,
 }
 
-/// Load every visible photo that has an embedding, normalized, grouped by
-/// embedding dimension (a mixed-dimension library clusters per dimension).
-fn load_scene_vectors(conn: &Connection) -> Result<Vec<Vec<SceneVector>>, String> {
+/// Where the photo vectors come from (the two model tiers).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneSource {
+    /// Bundled CLIP ViT-B/32 in `afiles.embeds` (standard tier, CPU-friendly).
+    Standard,
+    /// Optional SigLIP 2 base pack in `file_embeddings` (enhanced tier).
+    Enhanced,
+}
+
+/// Compute SigLIP 2 embeddings for every visible photo that lacks one.
+/// Writes into `file_embeddings` under the pack's model key; a failing batch
+/// is logged and skipped so one broken thumbnail never stops the run.
+fn backfill_enhanced_embeddings(
+    app: &tauri::AppHandle,
+    conn: &Connection,
+    engine: &mut crate::t_scene_pack::SceneEngine,
+) -> Result<usize, String> {
     let sql = format!(
-        "SELECT a.id, a.embeds
-         FROM afiles a
-         JOIN afolders b ON b.id = a.folder_id
-         WHERE a.embeds IS NOT NULL {}
+        "SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
+         WHERE NOT EXISTS (SELECT 1 FROM file_embeddings e WHERE e.model = ?1 AND e.file_id = a.id) {}
          ORDER BY a.id ASC",
         visible_conditions()
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows: Vec<(i64, Vec<u8>)> = stmt
-        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+    let rows: Vec<i64> = stmt
+        .query_map([crate::t_scene_pack::PACK_KEY], |row| row.get::<_, i64>(0))
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    let total = rows.len();
+    let mut produced = 0usize;
+    const BATCH: usize = 12;
+    for (batch_index, chunk) in rows.chunks(BATCH).enumerate() {
+        if is_cancelled() {
+            break;
+        }
+        let mut images: Vec<Vec<u8>> = Vec::new();
+        let mut ids: Vec<i64> = Vec::new();
+        for &file_id in chunk {
+            let thumb = crate::t_sqlite::AThumb::fetch(file_id)
+                .ok()
+                .flatten()
+                .and_then(|thumb| thumb.thumb_data);
+            if let Some(bytes) = thumb {
+                images.push(bytes);
+                ids.push(file_id);
+            }
+        }
+        if !images.is_empty() {
+            match engine.encode_images(&images) {
+                Ok(vectors) => {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    for (file_id, vector) in ids.iter().zip(vectors.iter()) {
+                        let mut bytes = Vec::with_capacity(vector.len() * 4);
+                        for value in vector {
+                            bytes.extend_from_slice(&value.to_le_bytes());
+                        }
+                        tx.execute(
+                            "INSERT OR REPLACE INTO file_embeddings (model, file_id, embeds) VALUES (?1, ?2, ?3)",
+                            rusqlite::params![crate::t_scene_pack::PACK_KEY, file_id, bytes],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        produced += 1;
+                    }
+                    tx.commit().map_err(|e| e.to_string())?;
+                }
+                Err(error) => {
+                    crate::t_log::warn(
+                        "scene",
+                        &format!("enhanced embedding batch failed: {error}"),
+                    );
+                }
+            }
+        }
+        if batch_index % 4 == 0 || (batch_index + 1) * BATCH >= total {
+            emit_progress(app, "embedding", ((batch_index + 1) * BATCH).min(total), total);
+        }
+    }
+    Ok(produced)
+}
+
+/// Load every visible photo that has an embedding, normalized, grouped by
+/// embedding dimension (a mixed-dimension library clusters per dimension).
+fn load_scene_vectors(
+    conn: &Connection,
+    source: SceneSource,
+) -> Result<Vec<Vec<SceneVector>>, String> {
+    let rows: Vec<(i64, Vec<u8>)> = match source {
+        SceneSource::Standard => {
+            let sql = format!(
+                "SELECT a.id, a.embeds
+                 FROM afiles a
+                 JOIN afolders b ON b.id = a.folder_id
+                 WHERE a.embeds IS NOT NULL {}
+                 ORDER BY a.id ASC",
+                visible_conditions()
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        }
+        SceneSource::Enhanced => {
+            let sql = format!(
+                "SELECT a.id, e.embeds
+                 FROM file_embeddings e
+                 JOIN afiles a ON a.id = e.file_id
+                 JOIN afolders b ON b.id = a.folder_id
+                 WHERE e.model = ?1 AND {}
+                 ORDER BY a.id ASC",
+                visible_conditions()
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            stmt.query_map([crate::t_scene_pack::PACK_KEY], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+        }
+    };
 
     let mut by_dim: HashMap<usize, Vec<SceneVector>> = HashMap::new();
     for (file_id, blob) in rows {
@@ -1004,12 +1193,22 @@ fn persist_scene_clusters(
 /// members' own secondary labels (`subdivide_bucket`). Secondary-label
 /// photos (their own label set contains this bucket's label) join the
 /// matching sub-scene, or the bucket's base scene when nothing matches.
+#[cfg(test)]
 fn cluster_group(
     group: &[SceneVector],
     space: &LabelSpace,
     accept_z: f32,
 ) -> (Vec<MachineCluster>, usize, Vec<PhotoLabel>) {
-    let scored = classify_photos(group, space, accept_z);
+    cluster_group_with_families(group, space, accept_z, &[])
+}
+
+fn cluster_group_with_families(
+    group: &[SceneVector],
+    space: &LabelSpace,
+    accept_z: f32,
+    descriptor_families: &[&str],
+) -> (Vec<MachineCluster>, usize, Vec<PhotoLabel>) {
+    let scored = classify_photos_with_families(group, space, accept_z, descriptor_families);
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
     let mut secondary: Vec<Vec<usize>> = vec![Vec::new(); space.len()];
     let mut unlabeled = 0usize;
@@ -1059,7 +1258,13 @@ fn cluster_group(
 }
 
 /// Full re-cluster run: backfill embeddings, classify photos into the label
-/// taxonomy, split oversized buckets, persist the scenes.
+/// taxonomy, subdivide big buckets by secondary-label consensus, persist the
+/// scenes. The model tier comes from the `scene_model` setting:
+///
+/// * `standard` — bundled CLIP (CPU, no download);
+/// * `enhanced` — SigLIP 2 base pack (GPU; the model must be installed);
+/// * `auto` — enhanced when the pack is installed and a GPU is active,
+///   standard otherwise.
 pub fn recluster_scenes(
     app: &tauri::AppHandle,
     _threshold: Option<f32>,
@@ -1068,36 +1273,99 @@ pub fn recluster_scenes(
     SCENE_CANCEL.store(false, Ordering::SeqCst);
     let conn = crate::t_sqlite::open_conn()?;
 
-    emit_progress(app, "embedding", 0, 0);
-    backfill_scene_embeddings(app, &conn)?;
-    if is_cancelled() {
-        return Ok((0, 0));
+    let preference = crate::t_config::get_scene_model();
+    let pack_installed = crate::t_scene_pack::is_installed();
+    let enhanced = match preference.as_str() {
+        "standard" => false,
+        "enhanced" => {
+            if !pack_installed {
+                return Err(
+                    "the scene enhancement model pack (SigLIP 2 base) is not installed".to_string(),
+                );
+            }
+            true
+        }
+        _ => pack_installed && crate::t_scene_pack::gpu_available(),
+    };
+
+    let groups: Vec<Vec<SceneVector>>;
+    let space: Option<LabelSpace>;
+    let descriptor_families: &[&str];
+    if enhanced {
+        emit_progress(app, "embedding", 0, 0);
+        let mut engine = crate::t_scene_pack::SceneEngine::load()?;
+        backfill_enhanced_embeddings(app, &conn, &mut engine)?;
+        if is_cancelled() {
+            return Ok((0, 0));
+        }
+        let dim = engine.dim();
+        let label_space = {
+            let mut encode = |texts: &[String]| engine.encode_texts(texts);
+            build_label_space(dim, true, &mut encode)?
+        };
+        drop(engine);
+        groups = load_scene_vectors(&conn, SceneSource::Enhanced)?;
+        space = Some(label_space);
+        descriptor_families = &["body", "framing", "style"];
+    } else {
+        emit_progress(app, "embedding", 0, 0);
+        backfill_scene_embeddings(app, &conn)?;
+        if is_cancelled() {
+            return Ok((0, 0));
+        }
+        groups = load_scene_vectors(&conn, SceneSource::Standard)?;
+        let dim = groups
+            .iter()
+            .find(|group| !group.is_empty())
+            .map(|group| group[0].vec.len());
+        space = match dim {
+            Some(dim) => {
+                let state = app.state::<crate::t_ai::AiState>();
+                let mut engine = state
+                    .0
+                    .lock()
+                    .map_err(|_| "AI engine lock poisoned".to_string())?;
+                let multilingual =
+                    engine.text_model_kind() == crate::t_ai::ImageSearchTextModel::Multilingual;
+                let mut encode = |texts: &[String]| -> Result<Vec<Vec<f32>>, String> {
+                    let mut vectors = Vec::with_capacity(texts.len());
+                    for text in texts {
+                        let (vector, norm) = engine.cached_text_vector(text)?;
+                        let mut vec = vector.to_vec();
+                        if norm > f32::EPSILON {
+                            for value in &mut vec {
+                                *value /= norm;
+                            }
+                        }
+                        vectors.push(vec);
+                    }
+                    Ok(vectors)
+                };
+                Some(
+                    build_label_space(dim, multilingual, &mut encode)
+                        .map_err(|error| format!("Scene labels unavailable: {error}"))?,
+                )
+            }
+            None => None,
+        };
+        descriptor_families = &[];
     }
 
-    let groups = load_scene_vectors(&conn)?;
     let reviewed = snapshot_reviewed(&conn)?;
     let mut machine: Vec<MachineCluster> = Vec::new();
-    if let Some(dominant) = groups.iter().find(|group| !group.is_empty()) {
-        let dim = dominant[0].vec.len();
-        let space = {
-            let state = app.state::<crate::t_ai::AiState>();
-            let mut engine = state
-                .0
-                .lock()
-                .map_err(|_| "AI engine lock poisoned".to_string())?;
-            build_label_space(&mut engine, dim)
-                .map_err(|error| format!("Scene labels unavailable: {error}"))?
-        };
+    if let Some(space) = &space {
+        let dim = space.vectors.first().map_or(0, Vec::len);
         crate::t_log::info(
             "scene",
             &format!(
-                "label taxonomy: {} labels, {} families",
+                "label taxonomy: {} labels, {} families, model={}",
                 label_count(),
                 SCENE_LABEL_DEFS
                     .iter()
                     .map(|definition| definition.family)
                     .collect::<std::collections::HashSet<_>>()
-                    .len()
+                    .len(),
+                if enhanced { "siglip2_base" } else { "clip_b32" },
             ),
         );
         for group in &groups {
@@ -1108,7 +1376,8 @@ pub fn recluster_scenes(
                 return Ok((0, 0));
             }
             emit_progress(app, "clustering", 0, group.len());
-            let (clusters, unlabeled, scored) = cluster_group(group, &space, SCENE_ACCEPT_Z);
+            let (clusters, unlabeled, scored) =
+                cluster_group_with_families(group, space, SCENE_ACCEPT_Z, descriptor_families);
             let mut standouts: Vec<f32> = scored.iter().map(|label| label.standout).collect();
             standouts.sort_by(|left, right| left.total_cmp(right));
             let multi_label = scored
@@ -1389,6 +1658,33 @@ mod tests {
         let rejected = photo_label(&flat, &space, SCENE_ACCEPT_Z);
         assert!(rejected.standout < SCENE_ACCEPT_Z);
         assert!(rejected.extras.is_empty());
+    }
+
+    /// The enhanced tier reserves one secondary slot per descriptor family
+    /// (`body`, `framing`, `style`), so an attribute label like 修长美腿 still
+    /// makes it into the photo's label set when two genre labels are stronger.
+    #[test]
+    fn descriptor_families_reserve_secondary_slots() {
+        let space = one_hot_space();
+        let count = label_count();
+        let cat = label_index("cat");
+        let beach = label_index("beach");
+        let dog = label_index("dog");
+        let long_legs = label_index("long_legs");
+        assert_eq!(label_family(long_legs), "body");
+        let mut vector = vec![0.0_f32; count];
+        vector[cat] = 0.76;
+        vector[beach] = 0.72;
+        vector[dog] = 0.70;
+        vector[long_legs] = 0.68;
+        let plain = photo_label(&vector, &space, SCENE_ACCEPT_Z);
+        assert_eq!(plain.best, cat);
+        assert_eq!(plain.extras.len(), SCENE_MAX_LABELS - 1);
+        assert!(!plain.extras.contains(&long_legs), "crowded out without slots");
+        let with_body = photo_label_with_families(&vector, &space, SCENE_ACCEPT_Z, &["body"]);
+        assert_eq!(with_body.best, cat);
+        assert!(with_body.extras.contains(&long_legs), "body slot keeps 修长美腿: {:?}", with_body.extras);
+        assert_eq!(with_body.extras.len(), SCENE_MAX_LABELS);
     }
 
     /// A photo that strongly matches two labels is kept in both: the stronger

@@ -2675,6 +2675,36 @@ export async function listenFaceModelPackProgress(callback) {
   return await listen('face_model_pack_progress', callback);
 }
 
+// --- scene clustering model tier + optional SigLIP 2 pack --------------------
+export async function getSceneModel() {
+  try {
+    return await invoke('get_scene_model');
+  } catch (error) {
+    console.error('getSceneModel error:', error);
+    return 'auto';
+  }
+}
+
+export async function setSceneModel(model) {
+  return await invoke('set_scene_model', { model });
+}
+
+export async function scenePackStatus() {
+  return await invoke('scene_pack_status');
+}
+
+export async function scenePackInstall(acceptedLicense) {
+  return await invoke('scene_pack_install', { acceptedLicense });
+}
+
+export async function scenePackRemove() {
+  return await invoke('scene_pack_remove');
+}
+
+export async function listenScenePackProgress(callback) {
+  return await listen('scene_pack_progress', callback);
+}
+
 export async function hasXmpSidecar(filePath) {
   if (!filePath) return false;
   try {

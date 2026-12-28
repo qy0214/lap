@@ -417,6 +417,11 @@ pub struct AppConfig {
     /// Settings. Default: on (matches PRIVACY.md).
     #[serde(default = "default_analytics_enabled")]
     pub analytics_enabled: bool,
+    /// Scene clustering model tier: "auto" (enhanced when the SigLIP 2 pack is
+    /// installed and a GPU is active, standard otherwise), "standard" (bundled
+    /// CLIP, CPU) or "enhanced" (SigLIP 2 pack + GPU).
+    #[serde(default = "default_scene_model")]
+    pub scene_model: String,
 }
 
 fn default_compute_backend() -> String {
@@ -425,6 +430,10 @@ fn default_compute_backend() -> String {
 
 fn default_analytics_enabled() -> bool {
     true
+}
+
+fn default_scene_model() -> String {
+    "auto".to_string()
 }
 
 fn default_last_selected_item_index() -> i64 {
@@ -443,6 +452,7 @@ impl Default for AppConfig {
             current_library_id: "default".to_string(),
             compute_backend: default_compute_backend(),
             analytics_enabled: default_analytics_enabled(),
+            scene_model: default_scene_model(),
             libraries: vec![Library {
                 id: "default".to_string(),
                 name: "Default Library".to_string(),
@@ -683,6 +693,32 @@ pub fn set_analytics_enabled(enabled: bool) -> Result<bool, String> {
     Ok(enabled)
 }
 
+/// Normalize the scene model tier preference.
+pub fn normalize_scene_model(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "standard" => "standard".to_string(),
+        "enhanced" => "enhanced".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+/// Scene clustering model tier preference ("auto" / "standard" / "enhanced").
+pub fn get_scene_model() -> String {
+    load_app_config()
+        .map(|config| normalize_scene_model(&config.scene_model))
+        .unwrap_or_else(|_| default_scene_model())
+}
+
+/// Store the scene model tier preference and return the normalized value.
+pub fn set_scene_model(value: &str) -> Result<String, String> {
+    let normalized = normalize_scene_model(value);
+    update_app_config(|config| {
+        config.scene_model = normalized.clone();
+        Ok(())
+    })?;
+    Ok(normalized)
+}
+
 /// Store the compute backend preference and return the normalized value.
 pub fn set_compute_backend(value: &str) -> Result<String, String> {
     let normalized = normalize_compute_backend(value);
@@ -856,6 +892,7 @@ fn recover_app_config_from_library_dbs() -> Result<AppConfig, String> {
         libraries,
         compute_backend: default_compute_backend(),
         analytics_enabled: default_analytics_enabled(),
+        scene_model: default_scene_model(),
     })
 }
 

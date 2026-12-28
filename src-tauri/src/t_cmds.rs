@@ -7472,6 +7472,56 @@ pub async fn face_model_pack_remove(pack: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+// --- scene model tier: standard (bundled CLIP) / enhanced (SigLIP 2 pack) ---
+
+/// The scene model tier preference ("auto", "standard" or "enhanced").
+#[tauri::command(async)]
+pub fn get_scene_model() -> String {
+    crate::t_config::get_scene_model()
+}
+
+/// Store the scene model tier preference and return the normalized value.
+#[tauri::command(async)]
+pub fn set_scene_model(model: String) -> Result<String, String> {
+    crate::t_config::set_scene_model(&model)
+}
+
+/// Install status of the optional SigLIP 2 scene enhancement pack.
+#[tauri::command(async)]
+pub fn scene_pack_status() -> crate::t_scene_pack::ScenePackStatus {
+    crate::t_scene_pack::status()
+}
+
+/// Download + verify the SigLIP 2 pack (Apache-2.0, Hugging Face ONNX export).
+/// Emits `scene_pack_progress` events. `accepted_license` must be true: the UI
+/// shows the model card and license first and the backend refuses to run
+/// without consent.
+#[tauri::command]
+pub async fn scene_pack_install(
+    app: tauri::AppHandle,
+    accepted_license: bool,
+) -> Result<crate::t_scene_pack::ScenePackStatus, String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::t_scene_pack::install(accepted_license, |done, total| {
+            let _ = app.emit(
+                "scene_pack_progress",
+                serde_json::json!({ "done": done, "total": total }),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Remove the installed scene enhancement pack (frees the disk space).
+#[tauri::command]
+pub async fn scene_pack_remove() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(crate::t_scene_pack::remove)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod geo_query_tests {
     use super::{MAX_GEO_QUERY_CHARS, normalized_geo_query};

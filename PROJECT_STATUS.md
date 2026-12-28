@@ -483,3 +483,21 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - 浏览器 e2e（`.verify/run_gui_browser_e2e.mjs`）改为校验人物区无情景切换 + 情景分区首行避让标题栏，15 项全过。
 
 **门禁（本轮收尾状态）**：Rust 串行 **659 passed / 0 failed / 15 ignored**、clippy `-D warnings` 0、unwrap 153 ≤ 154、cast 33/37/52 持平、前端 typecheck 0、组件 17 文件 / 94 用例、`test:all` 通过、浏览器 e2e 15 项、前端 build 通过。版本号升至 **0.0.12**（Cargo.toml / tauri.conf.json / package.json）。
+
+### 9.18 v0.0.13 情景命名 A 方案 + B 方案（SigLIP 2 增强档）落地（2026-12-29）
+
+**背景**：0.0.12 的 166 个情景里大量限定词荒谬（内衣写真 · 书籍 / 表情包梗图 / 雨林 / 网页…）。实测探针（.verify/naming_probe 与 python 脚本）：几何 2-means 子簇本身无语义类名，旧限定词来自质心原始余弦 argmax；真实库里「桶内对比」也只有 0.005–0.015 的噪声级差，且内置英文 CLIP 的提示词里混入中文模板（`一张{…}的照片`）被切成噪声 token 污染 1/4 标签向量。
+
+**A 方案（内置，CPU 可用）**
+- 命名 v2：情景 = 主标签桶；大桶（> 预算 total/60 夹 600–2500）按成员自己的**次要标签**（z≥2.5）共识细分——某次要标签在桶内占比 ≥15%（整数算术阈值）才成子情景「主标签 · 次标签」，同家族内优先跨家族限定词、其余照片留主桶；删除几何 2-means 与质心余弦命名。
+- 提示词修复：中文模板仅在 multilingual 文本模型下加入。
+- 词表扩充到 190：新增 `body`（身体特质）家族 29 个（白皙/小麦/深色肤色、纤细/匀称/丰满/丰腴/健美体型、小/中/丰满胸型、高挑/娇小/修长美腿、长发/短发/盘发、金/棕/黑/红发、私密特写/光洁无毛/修剪修饰/自然浓密/水润光泽/胸部特写/臀部特写/腰腹线条）；`people` 中 6 个构图景别标签移入新 `framing` 家族。属性词全是描述性合规显示名（不用成人站梗词）。
+
+**B 方案（增强档，GPU + 可选模型包）**
+- 模型：**SigLIP 2 base patch16-224**（google/siglip2-base-patch16-224，Apache-2.0；HF onnx-community ONNX 导出）。int8 vision 在本机 ORT 1.22 缺 ConvInteger 内核 → 组合定为 `vision_model.onnx`（fp32 355MB）+ `text_model_int8.onnx`（270MB）+ `tokenizer.json`（33MB）= 约 630MB；SHA-256 钉死在 `t_scene_pack.rs`。
+- `t_scene_pack.rs`：许可确认门（未同意拒绝下载）、三文件断点续传下载 + 逐文件校验、安装/卸载/状态（含 gpu_available，取 ep 缓存决策）、tokenizer 新格式 merges 对 → 旧格式一次性转换（tokenizers 0.20）、`SceneEngine`（tokenizer + vision/text 会话，pooler_output L2 归一化；vision 224×224 bilinear、mean/std 0.5 预处理；text Gemma 分词右 pad 0 到 64）。单测 + ignored 探针（真实文件加载、文本/图像 768 维归一化、跨模态区分）。
+- 迁移 44：`file_embeddings(model, file_id, embeds)` 主键 (model,file_id)，CLIP 仍用 `afiles.embeds`，SigLIP 嵌入写 model='siglip2_base'。
+- `AppConfig.scene_model`（auto/standard/enhanced，默认 auto；命令 get/set_scene_model）；auto = 包已装且 GPU 有效（ep 决策 cuda/directml）→ enhanced。`recluster_scenes` 分档：enhanced 先 `backfill_enhanced_embeddings`（缩略图→SigLIP 视觉嵌入，批 12、进度、可取消、事务写入），SigLIP 文本建 190 标签矩阵（multilingual 提示词），分类时额外给 `body`/`framing`/`style` 各保留 1 个次要标签槽（否则属性词被题材同义词挤掉）；standard 保持 CLIP + 原逻辑。
+- 前端：Settings「搜索」页新增「情景聚类模型」段（档位下拉 auto/标准/增强、模型包状态/下载/移除、许可确认弹窗、下载进度条），19 语言新增 15 个 key；场景重建由现有「重建情景」入口触发。
+
+**门禁**：Rust 664+/0（含新增 t_scene_pack 4 测与 t_scenario 15 测）、clippy `-D warnings` 0、unwrap ≤154、cast 33/37/52、前端 typecheck 0、组件 94、test:all 574、locales 通过、浏览器 e2e 15 项、前端 build 通过。

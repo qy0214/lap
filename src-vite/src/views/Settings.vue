@@ -486,6 +486,70 @@
             </div>
           </div>
 
+          <!-- scene clustering model tier (standard CLIP / enhanced SigLIP 2 pack) -->
+          <div class="ui-section" data-testid="scene-model-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.scene_model.title') }}</span>
+            </div>
+            <div class="ui-section-row gap-4">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.scene_model.tier') }}</div>
+                <div class="ui-section-label-desp">
+                  {{ sceneModelTier === 'enhanced'
+                    ? $t('settings.scene_model.hint_enhanced')
+                    : sceneModelTier === 'standard'
+                      ? $t('settings.scene_model.hint_standard')
+                      : $t('settings.scene_model.hint_auto') }}
+                </div>
+              </div>
+              <select
+                class="select select-bordered select-sm min-w-36 shrink-0"
+                :value="sceneModelTier"
+                :disabled="scenePackBusy"
+                @change="onSceneModelChange"
+              >
+                <option value="auto">{{ $t('settings.scene_model.tier_auto') }}</option>
+                <option value="standard">{{ $t('settings.scene_model.tier_standard') }}</option>
+                <option value="enhanced" :disabled="!scenePack?.gpu_available">
+                  {{ $t('settings.scene_model.tier_enhanced') }}
+                </option>
+              </select>
+            </div>
+            <div class="ui-section-row gap-4">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.scene_model.pack') }}</div>
+                <div class="ui-section-label-desp">
+                  <template v-if="scenePack?.installed">{{ $t('settings.scene_model.pack_installed') }}</template>
+                  <template v-else-if="!scenePack?.gpu_available">{{ $t('settings.scene_model.pack_needs_gpu') }}</template>
+                  <template v-else>{{ $t('settings.scene_model.pack_missing') }}</template>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="!scenePack?.installed"
+                  class="btn btn-sm btn-primary"
+                  data-testid="scene-pack-download"
+                  :disabled="scenePackBusy || !scenePack?.gpu_available"
+                  @click="startScenePackInstall"
+                >
+                  {{ scenePackBusy ? `${scenePackPercent}%` : $t('settings.scene_model.download') }}
+                </button>
+                <button
+                  v-else
+                  class="btn btn-sm btn-ghost"
+                  data-testid="scene-pack-remove"
+                  :disabled="scenePackBusy"
+                  @click="removeScenePack"
+                >
+                  {{ $t('settings.scene_model.remove') }}
+                </button>
+              </div>
+            </div>
+            <div v-if="scenePackBusy" class="px-2 pt-1">
+              <progress class="progress progress-primary h-1.5 w-full" :value="scenePackPercent" max="100"></progress>
+            </div>
+          </div>
+
           <!-- similar photos -->
           <div class="ui-section">
             <div class="ui-section-header">
@@ -1017,6 +1081,24 @@
       @update="updateThemeOverrides"
       @close="showThemeEditor = false"
     />
+    <ModalDialog
+      class="w-110"
+      v-if="scenePackConsentOpen"
+      :title="$t('settings.scene_model.consent_title')"
+      hide-close
+      @cancel="scenePackConsentOpen = false"
+    >
+      <div class="p-1 space-y-3 text-sm">
+        <p class="whitespace-pre-line wrap-break-word">{{ $t('settings.scene_model.consent_body') }}</p>
+        <div class="flex justify-end gap-2">
+          <button class="t-button-default" @click="scenePackConsentOpen = false">{{ $t('msgbox.cancel') }}</button>
+          <button class="btn btn-sm btn-primary" data-testid="scene-pack-consent-accept" @click="confirmScenePackInstall">
+            {{ $t('settings.scene_model.consent_accept') }}
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+
     <ModalDialog class="w-110" v-if="cleanupOpen" :title="$t(cleanupKey + '.title')" hide-close>
       <div class="p-1 space-y-2 text-sm" role="status">
         <template v-if="cleanupRunning">
@@ -1155,6 +1237,12 @@ import {
   faceModelPackInstall,
   faceModelPackRemove,
   listenFaceModelPackProgress,
+  getSceneModel,
+  setSceneModel,
+  scenePackStatus,
+  scenePackInstall,
+  scenePackRemove,
+  listenScenePackProgress,
   isUsingCustomDbStorage,
   getImageSearchModelStatus,
   setImageSearchModel,
@@ -1186,6 +1274,79 @@ import TButton from '@/components/TButton.vue';
 const { locale, messages, t } = useI18n();
 const localeMsg = computed(() => messages.value[config.settings.language] as any);
 const toast = useToast();
+
+// ---- scene clustering model tier (standard CLIP / enhanced SigLIP 2 pack) --
+const sceneModelTier = ref<'auto' | 'standard' | 'enhanced'>('auto');
+const scenePack = ref<any>(null);
+const scenePackBusy = ref(false);
+const scenePackPercent = ref(0);
+const scenePackConsentOpen = ref(false);
+let unlistenScenePackProgress: (() => void) | null = null;
+
+async function refreshSceneModel() {
+  try {
+    const value = await getSceneModel();
+    sceneModelTier.value = value === 'standard' || value === 'enhanced' ? value : 'auto';
+  } catch (error) {
+    console.error('getSceneModel failed:', error);
+  }
+}
+
+async function refreshScenePack() {
+  try {
+    scenePack.value = await scenePackStatus();
+  } catch (error) {
+    console.error('scenePackStatus failed:', error);
+  }
+}
+
+async function onSceneModelChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  try {
+    const saved = await setSceneModel(value);
+    sceneModelTier.value = saved === 'standard' || saved === 'enhanced' ? saved : 'auto';
+  } catch (error) {
+    toast.error(String(error));
+  }
+}
+
+function startScenePackInstall() {
+  if (scenePack.value?.installed) return;
+  scenePackConsentOpen.value = true;
+}
+
+async function confirmScenePackInstall() {
+  scenePackConsentOpen.value = false;
+  scenePackBusy.value = true;
+  scenePackPercent.value = 0;
+  try {
+    if (!unlistenScenePackProgress) {
+      unlistenScenePackProgress = await listenScenePackProgress((event: any) => {
+        const payload = event?.payload || {};
+        const total = Number(payload.total || 0);
+        const done = Number(payload.done || 0);
+        scenePackPercent.value = total > 0 ? Math.max(0, Math.min(100, Math.floor((done * 100) / total))) : 0;
+      });
+    }
+    scenePack.value = await scenePackInstall(true);
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    scenePackBusy.value = false;
+  }
+}
+
+async function removeScenePack() {
+  scenePackBusy.value = true;
+  try {
+    await scenePackRemove();
+    await refreshScenePack();
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    scenePackBusy.value = false;
+  }
+}
 const shortcutPlatform: ShortcutPlatform = isMac ? 'mac' : (isLinux ? 'linux' : 'windows');
 const settingsTabs = [
   { id: SETTINGS_TAB.GENERAL, label: 'settings.general.title' },
@@ -2337,6 +2498,8 @@ const cancelMultilingualModelDownload = async () => {
 
 onMounted(async () => {
   window.addEventListener('keydown', handleKeyDown);
+  void refreshSceneModel();
+  void refreshScenePack();
   if (!settingsTabs.some(tab => tab.id === config.settings.tabIndex)) {
     config.settings.tabIndex = SETTINGS_TAB.GENERAL;
   }
@@ -2434,6 +2597,10 @@ onUnmounted(() => {
   if (unlistenFacePack) {
     unlistenFacePack();
     unlistenFacePack = null;
+  }
+  if (unlistenScenePackProgress) {
+    unlistenScenePackProgress();
+    unlistenScenePackProgress = null;
   }
   if (isDownloadingMultilingualModel.value) {
     void cancelMultilingualImageSearchModelDownload();

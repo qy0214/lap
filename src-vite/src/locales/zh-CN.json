@@ -2097,6 +2097,25 @@
       "clip_hint": "默认模型只支持英文照片描述；多语言模型（CLIP，来自上游 Lap 官方发布渠道，约 155 MB）支持中文等多语言搜索。",
       "moved_hint": "下载与删除已集中到「组件与模型」页统一管理。",
       "open": "打开"
+    },
+    "scene_model": {
+      "title": "情景聚类模型",
+      "tier": "模型档位",
+      "tier_auto": "自动",
+      "tier_standard": "标准（内置 CLIP）",
+      "tier_enhanced": "增强（SigLIP 2，需 GPU）",
+      "hint_auto": "已安装增强模型包且 GPU 加速可用时使用 SigLIP 2，否则使用内置 CLIP 模型。",
+      "hint_standard": "内置 CLIP ViT-B/32，CPU 即可运行、无需下载；情景命名偏保守。",
+      "hint_enhanced": "GPU 上运行 SigLIP 2 base，场景与属性标签更细（肤色、体型、构图景别等）；需要模型包与可用 GPU。",
+      "pack": "增强模型包",
+      "pack_installed": "已安装 SigLIP 2 base（Apache-2.0）。",
+      "pack_missing": "SigLIP 2 base（Apache-2.0），约 630 MB；同意许可后从 Hugging Face 公开导出下载。",
+      "pack_needs_gpu": "增强档需要可用的 GPU 加速；本机将使用标准模型。",
+      "download": "下载模型包",
+      "remove": "移除",
+      "consent_title": "模型许可",
+      "consent_body": "SigLIP 2 base（google/siglip2-base-patch16-224）由 Google 以 Apache-2.0 许可发布。\n\nLap 会从 Hugging Face 下载其 ONNX 导出（约 630 MB）到本机应用数据目录并校验 SHA-256，不上传任何数据；模型包可随时移除。",
+      "consent_accept": "同意并下载"
     }
   },
   "face_model_pack": {

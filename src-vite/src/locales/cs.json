@@ -2097,6 +2097,25 @@
       "clip_hint": "Výchozí model rozumí jen anglickým popisům. Vícejazyčný model (CLIP, z oficiálního kanálu vydání Lap, ~155 MB) přidává češtinu a další jazyky.",
       "moved_hint": "Stažení a odstranění jsou soustředěny na stránce „Komponenty a modely“.",
       "open": "Otevřít"
+    },
+    "scene_model": {
+      "title": "Scene clustering model",
+      "tier": "Model tier",
+      "tier_auto": "Auto",
+      "tier_standard": "Standard (bundled CLIP)",
+      "tier_enhanced": "Enhanced (SigLIP 2, GPU)",
+      "hint_auto": "Uses SigLIP 2 when the model pack is installed and a GPU accelerator is active; otherwise the bundled CLIP model.",
+      "hint_standard": "Bundled CLIP ViT-B/32, runs on the CPU without any download. Scene names stay conservative.",
+      "hint_enhanced": "SigLIP 2 base on the GPU: finer scene and attribute labels (skin tone, figure, framing, ...). Needs the model pack and an active GPU.",
+      "pack": "Enhancement model pack",
+      "pack_installed": "SigLIP 2 base (Apache-2.0) is installed.",
+      "pack_missing": "SigLIP 2 base (Apache-2.0), about 630 MB, downloaded from the public Hugging Face export after you accept the license.",
+      "pack_needs_gpu": "The enhanced tier needs an active GPU accelerator; this machine will use the standard model.",
+      "download": "Download model pack",
+      "remove": "Remove",
+      "consent_title": "Model license",
+      "consent_body": "SigLIP 2 base (google/siglip2-base-patch16-224) is published by Google under the Apache-2.0 license.\n\nLap downloads the ONNX export from Hugging Face (about 630 MB) into your local app data folder and verifies its SHA-256. Nothing is uploaded. You can remove the pack at any time.",
+      "consent_accept": "Accept and download"
     }
   },
   "face_model_pack": {
