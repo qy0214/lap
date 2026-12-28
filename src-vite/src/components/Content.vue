@@ -13419,8 +13419,12 @@ function stopDragging() {
 
 const emit = defineEmits<{ startupReady: [] }>();
 let startupReadyEmitted = false;
-watch([contentReady, showWelcomeContent], ([ready, welcome]) => {
-  if (startupReadyEmitted || (!ready && !welcome)) return;
+// `contentReady` is only set by the file-list loaders. The people and scene
+// sections render a cluster grid instead of the file grid, so neither flag ever
+// flips when the app starts on those sections: the overlay stayed up and the app
+// looked stuck on the spinner forever. Any of the four views counts as ready.
+watch([contentReady, showWelcomeContent, personBrowseShowGrid, sceneBrowseShowGrid], ([ready, welcome, personGrid, sceneGrid]) => {
+  if (startupReadyEmitted || (!ready && !welcome && !personGrid && !sceneGrid)) return;
   startupReadyEmitted = true;
   void nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => emit('startupReady'))));
 }, { immediate: true });

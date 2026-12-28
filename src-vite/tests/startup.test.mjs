@@ -101,8 +101,8 @@ test('first-content readiness waits for a paint and emits only once', async () =
     const showWelcomeContent = ref(welcome);
     const frames = [];
     const emitted = [];
-    new Function('watch', 'nextTick', 'contentReady', 'showWelcomeContent', 'requestAnimationFrame', 'defineEmits', code)(
-      watch, nextTick, contentReady, showWelcomeContent,
+    new Function('watch', 'nextTick', 'contentReady', 'showWelcomeContent', 'personBrowseShowGrid', 'sceneBrowseShowGrid', 'requestAnimationFrame', 'defineEmits', code)(
+      watch, nextTick, contentReady, showWelcomeContent, ref(false), ref(false),
       callback => frames.push(callback), () => event => emitted.push(event),
     );
     if (!welcome) {
@@ -123,6 +123,31 @@ test('first-content readiness waits for a paint and emits only once', async () =
     await nextTick();
     assert.equal(frames.length, 0);
     assert.equal(emitted.length, 1);
+  }
+});
+
+test('starting in a cluster-grid section (people/scenes) still emits startupReady', async () => {
+  const content = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+  const start = content.indexOf('const emit = defineEmits<{ startupReady: [] }>();');
+  const code = ts.transpile(content.slice(start, content.indexOf('defineExpose({', start)), {
+    target: ts.ScriptTarget.ES2022,
+  });
+  // The file-list loaders never run in the people/scene sections, so contentReady
+  // stays false there; the cluster grid being shown must count as ready or the
+  // startup overlay never clears.
+  for (const [personGrid, sceneGrid] of [[false, true], [true, false]]) {
+    const frames = [];
+    const emitted = [];
+    new Function('watch', 'nextTick', 'contentReady', 'showWelcomeContent', 'personBrowseShowGrid', 'sceneBrowseShowGrid', 'requestAnimationFrame', 'defineEmits', code)(
+      watch, nextTick, ref(false), ref(false), ref(personGrid), ref(sceneGrid),
+      callback => frames.push(callback), () => event => emitted.push(event),
+    );
+    await nextTick();
+    await nextTick();
+    assert.equal(emitted.length, 0);
+    frames.shift()();
+    frames.shift()();
+    assert.deepEqual(emitted, ['startupReady']);
   }
 });
 
