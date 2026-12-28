@@ -624,6 +624,261 @@ fn merge_over_split_clusters(
     merged
 }
 
+// ---------------------------------------------------------------------------
+// Stage 3: cluster refinement (split mixed clusters, drop loose members)
+// ---------------------------------------------------------------------------
+
+/// Clusters smaller than this are never split: there is not enough evidence
+/// of two identities inside them.
+const REFINE_MIN_CLUSTER: usize = 12;
+/// Both halves of a split must be at least this large.
+const REFINE_MIN_CHILD: usize = 4;
+/// Recursion cap for repeated bisections.
+const REFINE_MAX_DEPTH: usize = 5;
+
+fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().zip(right.iter()).map(|(a, b)| a * b).sum()
+}
+
+/// Deterministic spherical 2-means inside one cluster (quality-weighted
+/// centroids, diameter seeding). Returns `None` when the cluster cannot be
+/// divided into two non-empty halves.
+fn bisect_cluster(
+    members: &[usize],
+    embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (centroid, _) = weighted_centroid(members, embeddings, qualities)?;
+    let mut first_seed: Option<usize> = None;
+    let mut lowest = f32::INFINITY;
+    for &member in members {
+        let Some(embedding) = embeddings.get(member).and_then(|value| value.as_deref()) else {
+            continue;
+        };
+        let similarity = cosine_similarity(embedding, &centroid);
+        if similarity < lowest {
+            lowest = similarity;
+            first_seed = Some(member);
+        }
+    }
+    let first_seed = first_seed?;
+    let first_vector = embeddings.get(first_seed)?.as_deref()?;
+    let mut second_seed: Option<usize> = None;
+    let mut lowest = f32::INFINITY;
+    for &member in members {
+        let Some(embedding) = embeddings.get(member).and_then(|value| value.as_deref()) else {
+            continue;
+        };
+        let similarity = cosine_similarity(embedding, first_vector);
+        if similarity < lowest {
+            lowest = similarity;
+            second_seed = Some(member);
+        }
+    }
+    let second_seed = second_seed?;
+    if first_seed == second_seed {
+        return None;
+    }
+    let mut left_center = first_vector.to_vec();
+    let mut right_center = embeddings.get(second_seed)?.as_deref()?.to_vec();
+    let mut left: Vec<usize> = Vec::new();
+    let mut right: Vec<usize> = Vec::new();
+    let mut previous: Vec<bool> = Vec::new();
+    for _ in 0..8 {
+        left.clear();
+        right.clear();
+        let mut assignment: Vec<bool> = Vec::with_capacity(members.len());
+        for &member in members {
+            let Some(embedding) = embeddings.get(member).and_then(|value| value.as_deref()) else {
+                continue;
+            };
+            let to_left = cosine_similarity(embedding, &left_center)
+                >= cosine_similarity(embedding, &right_center);
+            assignment.push(to_left);
+            if to_left {
+                left.push(member);
+            } else {
+                right.push(member);
+            }
+        }
+        if left.is_empty() || right.is_empty() {
+            return None;
+        }
+        if assignment == previous {
+            break;
+        }
+        previous = assignment;
+        if let Some((center, _)) = weighted_centroid(&left, embeddings, qualities) {
+            left_center = center;
+        }
+        if let Some((center, _)) = weighted_centroid(&right, embeddings, qualities) {
+            right_center = center;
+        }
+    }
+    Some((left, right))
+}
+
+/// Recursively bisect one cluster while the two halves are clearly different
+/// people. The acceptance bar is the calibrated same-identity threshold minus
+/// a margin: a single identity with a wide range of viewpoints (whose view
+/// sub-centroids still sit above that bar) stays one cluster, while a blob
+/// that chained several identities together (child centroids near each other's
+/// cosine, far below the bar) is divided until every piece is one identity.
+fn split_mixed_cluster(
+    members: Vec<usize>,
+    embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    split_ceiling: f32,
+    depth: usize,
+    out: &mut Vec<Vec<usize>>,
+) {
+    if members.len() < REFINE_MIN_CLUSTER || depth >= REFINE_MAX_DEPTH {
+        out.push(members);
+        return;
+    }
+    let Some((left, right)) = bisect_cluster(&members, embeddings, qualities) else {
+        out.push(members);
+        return;
+    };
+    if left.len() < REFINE_MIN_CHILD || right.len() < REFINE_MIN_CHILD {
+        out.push(members);
+        return;
+    }
+    let (Some((left_center, _)), Some((right_center, _))) = (
+        weighted_centroid(&left, embeddings, qualities),
+        weighted_centroid(&right, embeddings, qualities),
+    ) else {
+        out.push(members);
+        return;
+    };
+    if cosine_similarity(&left_center, &right_center) > split_ceiling {
+        out.push(members);
+        return;
+    }
+    split_mixed_cluster(left, embeddings, qualities, split_ceiling, depth + 1, out);
+    split_mixed_cluster(right, embeddings, qualities, split_ceiling, depth + 1, out);
+}
+
+/// Whether `member` may join `cluster`: never two faces of one photo, and
+/// never a face that belongs to a different user-named person.
+fn can_join_cluster(
+    member: usize,
+    cluster: &[usize],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+) -> bool {
+    let file = file_ids.get(member).copied();
+    let person = custom_person_ids.get(member).copied().flatten();
+    for &other in cluster {
+        if other != member && file_ids.get(other).copied() == file {
+            return false;
+        }
+        if let (Some(left), Some(right)) = (
+            person,
+            custom_person_ids.get(other).copied().flatten(),
+        ) {
+            if left != right {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Drop the "loose" members of every cluster — faces whose similarity to
+/// their own cluster centroid is far below the same-identity threshold:
+/// chaining through the kNN graph is what lets them in, and no genuine member
+/// of a coherent identity sits that far from its center. A loose face first
+/// gets the chance to join the cluster whose centroid it actually resembles
+/// (similarity at the threshold, same guards as everywhere else); otherwise it
+/// stays unassigned instead of contaminating a cluster.
+fn prune_loose_members(
+    mut clusters: Vec<Vec<usize>>,
+    embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    threshold: f32,
+) -> Vec<Vec<usize>> {
+    let prune_floor = (threshold - 0.25).clamp(0.20, 0.40);
+    for _round in 0..2 {
+        let centroids: Vec<Option<Vec<f32>>> = clusters
+            .iter()
+            .map(|members| weighted_centroid(members, embeddings, qualities).map(|(center, _)| center))
+            .collect();
+        let mut keep: Vec<Vec<usize>> = vec![Vec::new(); clusters.len()];
+        let mut dropped = 0usize;
+        let mut moved = 0usize;
+        for (index, members) in clusters.iter().enumerate() {
+            let Some(centroid) = centroids[index].as_deref() else {
+                keep[index].extend(members.iter().copied());
+                continue;
+            };
+            for &member in members {
+                let Some(embedding) = embeddings.get(member).and_then(|value| value.as_deref()) else {
+                    keep[index].push(member);
+                    continue;
+                };
+                if cosine_similarity(embedding, centroid) >= prune_floor {
+                    keep[index].push(member);
+                    continue;
+                }
+                // Loose: the best other centroid decides between moving and
+                // leaving the face unassigned.
+                let mut best_target: Option<usize> = None;
+                let mut best_similarity = f32::MIN;
+                for (other, other_centroid) in centroids.iter().enumerate() {
+                    if other == index {
+                        continue;
+                    }
+                    let Some(other_centroid) = other_centroid.as_deref() else {
+                        continue;
+                    };
+                    let similarity = cosine_similarity(embedding, other_centroid);
+                    if similarity > best_similarity {
+                        best_similarity = similarity;
+                        best_target = Some(other);
+                    }
+                }
+                if let Some(target) = best_target {
+                    if best_similarity >= threshold
+                        && can_join_cluster(member, &clusters[target], file_ids, custom_person_ids)
+                    {
+                        keep[target].push(member);
+                        moved += 1;
+                        continue;
+                    }
+                }
+                dropped += 1;
+            }
+        }
+        clusters = keep;
+        clusters.retain(|members| !members.is_empty());
+        if dropped == 0 && moved == 0 {
+            break;
+        }
+    }
+    clusters
+}
+
+/// Stage 3: split clusters that chained several identities together, then
+/// drop faces too far from their cluster center.
+fn refine_mixed_clusters(
+    clusters: Vec<Vec<usize>>,
+    embeddings: &[Option<Vec<f32>>],
+    qualities: &[f32],
+    file_ids: &[i64],
+    custom_person_ids: &[Option<i64>],
+    threshold: f32,
+) -> Vec<Vec<usize>> {
+    let split_ceiling = (threshold - 0.15).clamp(0.30, 0.50);
+    let mut refined: Vec<Vec<usize>> = Vec::with_capacity(clusters.len());
+    for members in clusters {
+        split_mixed_cluster(members, embeddings, qualities, split_ceiling, 0, &mut refined);
+    }
+    prune_loose_members(refined, embeddings, qualities, file_ids, custom_person_ids, threshold)
+}
+
 /// Run quality-weighted, two-stage clustering on ALL faces.
 ///
 /// Stage 1: Chinese Whispers on a quality-weighted k-NN graph (low-quality
@@ -2076,6 +2331,18 @@ where
         &reciprocal_adj,
         merge_epsilon,
     );
+    // 7b. Refine: chained labels can fuse several identities into one giant
+    // cluster (or drag unrelated faces into a good one). Recursively split
+    // clusters whose halves are clearly different people, then drop faces too
+    // far from their own cluster center.
+    let merged_clusters = refine_mixed_clusters(
+        merged_clusters,
+        &parsed_embeddings,
+        &qualities,
+        &file_ids,
+        &custom_person_ids,
+        threshold,
+    );
     progress_fn(ClusterProgress {
         phase: "merge".to_string(),
         current: cluster_count,
@@ -2740,7 +3007,7 @@ mod algorithm_bench {
     //! (chained over-splits), k-reciprocal reranking (hard negatives) and
     //! quality floors. Run with:
     //! cargo test --lib algorithm_bench -- --nocapture --ignored
-    use super::{evaluate_embedding_dataset, EvalFace};
+    use super::{evaluate_embedding_dataset, refine_mixed_clusters, EvalFace};
 
     struct Lcg(u64);
     impl Lcg {
@@ -2967,6 +3234,136 @@ mod algorithm_bench {
             .query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
             .unwrap();
         assert_eq!(total, 2, "seed + one machine person, no duplicates");
+    }
+
+    fn unit(values: [f32; 4]) -> Vec<f32> {
+        let norm = (values[0] * values[0] + values[1] * values[1] + values[2] * values[2] + values[3] * values[3]).sqrt();
+        values.iter().map(|value| value / norm).collect()
+    }
+
+    /// A cluster that chained two identities together is divided again: the
+    /// halves' centroids sit far below the split ceiling, so the bisection is
+    /// accepted and each piece is one identity.
+    #[test]
+    fn refinement_splits_a_chained_cluster_into_its_identities() {
+        let mut embeddings: Vec<Option<Vec<f32>>> = Vec::new();
+        let mut qualities: Vec<f32> = Vec::new();
+        let mut file_ids: Vec<i64> = Vec::new();
+        for index in 0..10usize {
+            let jitter = 0.02 * index as f32;
+            embeddings.push(Some(unit([1.0, jitter, 0.0, 0.0])));
+            qualities.push(0.9);
+            file_ids.push(index as i64 + 1);
+        }
+        for index in 0..10usize {
+            let jitter = 0.02 * index as f32;
+            embeddings.push(Some(unit([0.1, 0.995, jitter, 0.0])));
+            qualities.push(0.9);
+            file_ids.push(index as i64 + 101);
+        }
+        let unnamed = vec![None; 20];
+        let refined = refine_mixed_clusters(
+            vec![(0..20).collect()],
+            &embeddings,
+            &qualities,
+            &file_ids,
+            &unnamed,
+            0.55,
+        );
+        assert_eq!(refined.len(), 2, "a chained cluster splits into two identities");
+        for cluster in &refined {
+            assert_eq!(cluster.len(), 10);
+            let all_first = cluster.iter().all(|&member| member < 10);
+            let all_second = cluster.iter().all(|&member| member >= 10);
+            assert!(all_first || all_second, "each piece is one identity: {cluster:?}");
+        }
+    }
+
+    /// A viewpoint-spread identity (D3) has sub-centroids around 0.5 cosine:
+    /// that is above the split ceiling, so it stays one person.
+    #[test]
+    fn refinement_keeps_a_viewpoint_spread_identity_together() {
+        let mut embeddings: Vec<Option<Vec<f32>>> = Vec::new();
+        let qualities: Vec<f32> = vec![0.9; 24];
+        let file_ids: Vec<i64> = (0..24).map(|index| index as i64 + 1).collect();
+        for center in [
+            [0.9, 0.0, 0.0, 0.0],
+            [0.9, 0.55, 0.0, 0.0],
+            [0.9, -0.55, 0.0, 0.0],
+        ] {
+            for index in 0..8usize {
+                let mut values = center;
+                values[3] = 0.01 * index as f32;
+                embeddings.push(Some(unit(values)));
+            }
+        }
+        let unnamed = vec![None; 24];
+        let refined = refine_mixed_clusters(
+            vec![(0..24).collect()],
+            &embeddings,
+            &qualities,
+            &file_ids,
+            &unnamed,
+            0.55,
+        );
+        assert_eq!(refined.len(), 1, "viewpoint spread must not be split: {refined:?}");
+        assert_eq!(refined[0].len(), 24);
+    }
+
+    /// Loose faces leave the cluster they were dragged into: the one that
+    /// resembles another cluster joins it, the one that resembles nothing is
+    /// unassigned instead of contaminating a person.
+    #[test]
+    fn refinement_moves_or_drops_loose_members() {
+        let mut embeddings: Vec<Option<Vec<f32>>> = Vec::new();
+        let mut qualities: Vec<f32> = Vec::new();
+        let mut file_ids: Vec<i64> = Vec::new();
+        // Cluster A: 12 faces of identity 0.
+        for _ in 0..12 {
+            embeddings.push(Some(unit([1.0, 0.0, 0.0, 0.0])));
+            qualities.push(0.9);
+            file_ids.push(file_ids.len() as i64 + 1);
+        }
+        // Cluster B: 12 faces of identity 1.
+        for _ in 0..12 {
+            embeddings.push(Some(unit([0.0, 1.0, 0.0, 0.0])));
+            qualities.push(0.9);
+            file_ids.push(file_ids.len() as i64 + 1);
+        }
+        let bo = 216; // cross-photo loose face that resembles identity 1
+        let orphan = 217; // loose face that resembles nothing
+        embeddings.push(Some(unit([0.0, 1.0, 0.0, 0.0])));
+        qualities.push(0.9);
+        file_ids.push(bo);
+        embeddings.push(Some(unit([0.0, 0.0, 1.0, 0.0])));
+        qualities.push(0.9);
+        file_ids.push(orphan);
+        let unnamed = vec![None; embeddings.len()];
+        // The loose faces were chained into cluster A.
+        let mut cluster_a: Vec<usize> = (0..12).collect();
+        cluster_a.push(24);
+        cluster_a.push(25);
+        let cluster_b: Vec<usize> = (12..24).collect();
+        let refined = refine_mixed_clusters(
+            vec![cluster_a, cluster_b],
+            &embeddings,
+            &qualities,
+            &file_ids,
+            &unnamed,
+            0.55,
+        );
+        assert_eq!(refined.len(), 2);
+        let identity_two = refined
+            .iter()
+            .find(|cluster| cluster.contains(&12))
+            .expect("identity 1 cluster exists");
+        assert_eq!(identity_two.len(), 13, "the resembling loose face joined");
+        assert!(identity_two.contains(&24));
+        let everyone: Vec<usize> = refined.iter().flatten().copied().collect();
+        assert!(!everyone.contains(&25), "the unmatched loose face is unassigned");
+        for cluster in &refined {
+            assert!(!cluster.contains(&25));
+        }
     }
 
     /// Real-gallery functional check (⑨): runs the temporal-prior A/B path on

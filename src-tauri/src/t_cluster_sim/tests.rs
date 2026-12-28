@@ -298,3 +298,21 @@ fn the_blocked_path_matches_the_cpu_engine() {
         }
     }
 }
+
+/// A large library makes the candidate list grow past the memory-derived
+/// block width (120k faces asked for K = 1280 against 1024-column blocks),
+/// and the TopK node rejects K > block columns. The block must therefore
+/// never be narrower than the requested K.
+#[test]
+fn block_width_covers_the_requested_k() {
+    let block_bytes = 256 * 1024 * 1024;
+    // 103,964 query rows: the memory target gives a 1024-column block, but
+    // the caller asks for 1280 neighbours.
+    let width = super::block_width(block_bytes, 103_964, 1280);
+    assert!(width >= 1280, "K must fit in one block, got {width}");
+    // K still wins when it exceeds the memory target by a lot.
+    assert_eq!(super::block_width(block_bytes, 1_000_000, 5120), 5120);
+    // And a tiny problem keeps the 1024-column floor even when the memory
+    // target alone would pick a narrower block.
+    assert_eq!(super::block_width(1024, 16, 8), 1024);
+}

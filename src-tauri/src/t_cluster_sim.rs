@@ -437,11 +437,19 @@ impl GpuSimEngine {
         Ok(())
     }
 
-    /// Columns of the base matrix processed in one block.
-    fn block_columns(&self, rows: usize) -> usize {
-        let per_column = rows.max(1) * std::mem::size_of::<f32>();
-        (self.block_bytes / per_column).max(1024)
-    }
+}
+
+/// Columns of the base matrix one generated-graph run may cover.
+///
+/// Two constraints meet here:
+/// - the intermediate product `rows x columns` should stay near `block_bytes`;
+/// - the TopK node asks for `k` neighbours, and feeding it a block narrower
+///   than `k` fails the whole session ("Value of K outside range" on the CUDA
+///   provider, which silently threw large libraries back to the CPU path).
+///   So the block is never narrower than the requested K.
+fn block_width(block_bytes: usize, rows: usize, k: usize) -> usize {
+    let per_column = rows.max(1) * std::mem::size_of::<f32>();
+    (block_bytes / per_column).max(1024).max(k)
 }
 
 fn build_session(model: &[u8], kind: SimKind) -> Result<Session, String> {
@@ -555,7 +563,7 @@ impl SimEngine for GpuSimEngine {
         }
         let rows = queries.len() / dim;
         let k = k.min(n_base).max(1);
-        let block = self.block_columns(rows).min(n_base);
+        let block = block_width(self.block_bytes, rows, k).min(n_base);
 
         // The query matrix is the same for every block, so it is built once.
         let query_array = ndarray::Array2::from_shape_vec((rows, dim), queries.to_vec())
