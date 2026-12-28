@@ -1318,7 +1318,7 @@ pub fn recluster_scenes(
             }
             true
         }
-        _ => pack_installed && crate::t_scene_pack::gpu_available(),
+        _ => pack_installed && crate::t_scene_pack::gpu_available_for_clustering(),
     };
 
     let groups: Vec<Vec<SceneVector>>;

@@ -96,6 +96,17 @@ pub fn gpu_available() -> bool {
     )
 }
 
+/// GPU availability for the clustering path: when no valid cached accelerator
+/// decision exists (never probed or expired), probe once so the `auto` tier
+/// really switches to the downloaded enhanced model on a GPU machine.
+pub fn gpu_available_for_clustering() -> bool {
+    let decision = t_ep::cached_decision().unwrap_or_else(|| t_ep::ensure_decision(false));
+    matches!(
+        decision.effective,
+        t_ep::EpKind::Cuda | t_ep::EpKind::DirectMl
+    )
+}
+
 /// Install status for the settings page.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ScenePackStatus {
@@ -452,9 +463,11 @@ impl SceneEngine {
         let tokenizer_path = rust_tokenizer_path(&dir)?;
         let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(|e| e.to_string())?;
         t_ort::ensure()?;
-        let provider = t_ep::cached_decision()
-            .map(|decision| decision.effective)
-            .filter(|kind| *kind != t_ep::EpKind::Cpu && t_ep::preference_allows(*kind));
+        let effective = t_ep::cached_decision()
+            .unwrap_or_else(|| t_ep::ensure_decision(false))
+            .effective;
+        let provider =
+            (effective != t_ep::EpKind::Cpu && t_ep::preference_allows(effective)).then_some(effective);
         let vision = build_session(&dir.join("vision_model.onnx"), provider)?;
         let text = build_session(&dir.join("text_model_int8.onnx"), provider)?;
         Ok(Self {

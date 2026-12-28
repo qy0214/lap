@@ -486,7 +486,7 @@
             </div>
           </div>
 
-          <!-- scene clustering model tier (standard CLIP / enhanced SigLIP 2 pack) -->
+          <!-- scene clustering model tier (standard CLIP / enhanced SigLIP 2) -->
           <div class="ui-section" data-testid="scene-model-section">
             <div class="ui-section-header">
               <span>{{ $t('settings.scene_model.title') }}</span>
@@ -510,43 +510,10 @@
               >
                 <option value="auto">{{ $t('settings.scene_model.tier_auto') }}</option>
                 <option value="standard">{{ $t('settings.scene_model.tier_standard') }}</option>
-                <option value="enhanced" :disabled="!scenePack?.gpu_available">
+                <option value="enhanced" :disabled="!scenePack?.installed">
                   {{ $t('settings.scene_model.tier_enhanced') }}
                 </option>
               </select>
-            </div>
-            <div class="ui-section-row gap-4">
-              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
-                <div>{{ $t('settings.scene_model.pack') }}</div>
-                <div class="ui-section-label-desp">
-                  <template v-if="scenePack?.installed">{{ $t('settings.scene_model.pack_installed') }}</template>
-                  <template v-else-if="!scenePack?.gpu_available">{{ $t('settings.scene_model.pack_needs_gpu') }}</template>
-                  <template v-else>{{ $t('settings.scene_model.pack_missing') }}</template>
-                </div>
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button
-                  v-if="!scenePack?.installed"
-                  class="btn btn-sm btn-primary"
-                  data-testid="scene-pack-download"
-                  :disabled="scenePackBusy || !scenePack?.gpu_available"
-                  @click="startScenePackInstall"
-                >
-                  {{ scenePackBusy ? `${scenePackPercent}%` : $t('settings.scene_model.download') }}
-                </button>
-                <button
-                  v-else
-                  class="btn btn-sm btn-ghost"
-                  data-testid="scene-pack-remove"
-                  :disabled="scenePackBusy"
-                  @click="removeScenePack"
-                >
-                  {{ $t('settings.scene_model.remove') }}
-                </button>
-              </div>
-            </div>
-            <div v-if="scenePackBusy" class="px-2 pt-1">
-              <progress class="progress progress-primary h-1.5 w-full" :value="scenePackPercent" max="100"></progress>
             </div>
           </div>
 
@@ -1022,6 +989,46 @@
                   {{ $t('settings.face_recognition.cuda_pack_remove') }}
                 </button>
               </div>
+            </div>
+          </div>
+
+          <!-- scene enhancement model pack (SigLIP 2, optional; used by the Enhanced scene tier) -->
+          <div class="ui-section" data-testid="scene-pack-section">
+            <div class="ui-section-header">
+              <span>{{ $t('settings.scene_model.pack') }}</span>
+            </div>
+            <div class="ui-section-row">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div class="ui-section-label-desp">
+                  <template v-if="scenePack?.installed">{{ $t('settings.scene_model.pack_installed') }}</template>
+                  <template v-else>{{ $t('settings.scene_model.pack_missing') }}</template>
+                </div>
+                <div class="ui-section-label-desp opacity-70">{{ $t('settings.scene_model.pack_gpu_note') }}</div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="!scenePack?.installed"
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  data-testid="scene-pack-download"
+                  :disabled="scenePackBusy"
+                  @click="startScenePackInstall"
+                >
+                  <span v-if="scenePackBusy" class="loading loading-spinner loading-xs"></span>
+                  <span v-else>{{ $t('settings.scene_model.download') }}</span>
+                </button>
+                <button
+                  v-else
+                  class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70"
+                  data-testid="scene-pack-remove"
+                  :disabled="scenePackBusy"
+                  @click="removeScenePack"
+                >
+                  {{ $t('settings.scene_model.remove') }}
+                </button>
+              </div>
+            </div>
+            <div v-if="scenePackBusy" class="px-2 pt-1">
+              <progress class="progress progress-primary h-1.5 w-full" :value="scenePackPercent" max="100"></progress>
             </div>
           </div>
 
