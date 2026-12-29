@@ -516,4 +516,11 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - **设置页「组件与模型」空白**：根因语言包 `ultra_bench` 文案含裸 `@`（`TAR@FAR=1e-4`），vue-i18n 将 `@` 当链接消息解析失败抛 `SyntaxError`（错误码 10），整页渲染中断；19 个语言包全部转义为 `TAR{'@'}FAR`，`localeKeys.test.mjs` 新增裸 `@` 扫描防回归。
 - **情景聚类自适应模式**：按库内容自动判断——采样照片的最高 z 标签若 ≥50% 属于 fashion/body 家族，判定为人像写真主导图库并启用自适应模式：人物特质（body 家族）按“库内标准化 z（每标签减库均值除库标准差）”取最大者为主分类；背景特征（indoor/landscape/city 家族）按原始余弦取最强且库内标准化 ≥0.75、库内占比 ≥1% 的标签为次级分类，每人物特质桶最多 5 个背景子场景（共识 ≥4% 且 ≥30 张，剩余进基础场景）；其它图库保持原 general 逻辑不变。
 - **真实库只读副本实测**：108,452 张 → 检测为人像主导模式（share 97%），173 个场景（28 个人物特质主场景 + 145 个特质·背景子场景，如 金发·摄影棚、水润光泽·浴室、修长美腿·摄影棚），0 未分类，全部自动命名。
+- **门禁**：Rust 串行 669 passed / 0 failed / 17 ignored、clippy `-D warnings` 0；前端 typecheck×3 = 0、`test:all` 574、组件 95、locales 2。版本保持 0.0.12。
+
+### 9.21 情景标签：展示名与视觉提示词解耦（2026-12-29，同版本 0.0.12 再重建）
+
+- `SceneLabelDef` 新增 `prompt_zh` 字段，中文提示改为 `一张照片，展示{prompt_zh}`，不再使用修饰性的展示名 `zh`；英文 `base` 同步改写为更具体、可视化的描述（如 `wet_glossy` → `a close-up of wet glistening skin with water drops`，`artistic_nude` → `an artistic nude photograph of a naked woman` 等），190 个标签全部补齐独立视觉提示。
+- 新增测试 `display_names_are_decoupled_from_visual_prompts`：校验展示名与提示词分离、中文提示只含 `prompt_zh`。
+- 真实库只读副本实测：111,256 张 → 检测为人像主导模式（share 98%），172 个场景、0 未分类；人物特质主场景（金发/黑发/修长美腿/水润光泽等）+ 背景子场景（浴室/摄影棚/卧室/客厅/泳池/海滩等）。
 - **门禁**：Rust 串行 668 passed / 0 failed / 17 ignored、clippy `-D warnings` 0；前端 typecheck×3 = 0、`test:all` 574、组件 95、locales 2。版本保持 0.0.12。
