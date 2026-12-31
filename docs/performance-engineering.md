@@ -96,3 +96,48 @@
 - **前端单测/门禁**：`queryCancellation.test.mjs`、`content-query-orchestration.test.mjs`、`Thumbnail` 调度测试；完整门禁 `.verify/run_frontend_gates.ps1`（typecheck×3、test:all、组件、locales、build、GUI 浏览器 e2e）。
 - **静态与发布**：`cargo clippy --all-targets -- -D warnings`；`.verify/run_release_build.ps1`。
 - **真实图库边界**：本机真实图库只作只读材料；任何写入性验证需先获得用户同意并备份 `default.db*`/WAL/needs-check；文档与测试不记录真实图库的准确率或性能基准数字。
+
+## 7. 第二轮根因修复：WAL 治理、可见性查询、版本缓存、缩略图批写与查询取消（2026-12-31，v0.0.13 同版本）
+
+> 实施计划：`docs/superpowers/plans/2026-12-31-lap-performance-round2.md`（Task 1–6）。版本号保持 0.0.13，不动版本文件；未执行真实图库写入性验证（见 §7.5）。
+
+### 7.1 根因（只读日志 / 查询计划 / 代码审查）
+- **WAL 无界增长**：写连接 `wal_autocheckpoint=0`、`checkpoint_if_idle` 在前台活跃或 WAL 较小时直接跳过、只做 PASSIVE 且不重试/不升级 TRUNCATE；扫描与缩略图持续写入导致 `-wal` 长期高位，每个读查询都要遍历不断增长的 WAL。
+- **逐文件相关子查询**：`build_scoped_search_parts` 的 Full 作用域仍包含 live photo companion `NOT IN (SELECT …)`、`album_query_predicate`（每行 `EXISTS afolders JOIN albums` + `json_each(excluded_folders)`）与 `search_exclusion_condition`（每行查 `afolders`）；`query_files`/count 计划均带 `CORRELATED SCALAR SUBQUERY`。
+- **分组切片重建 CTE 且无条件 `GROUP BY a.id`**：`grouped_files_slice_query` / `grouped_file_ids_query` 每个切片重建可见性作用域，`defer_page_join` 也不支持 WITH 前缀。
+- **缓存失效过粗**：`bump_catalog_revision()` 直接 `GROUP_QUERY_CACHE.clear()`，扫描 batch 与大量元数据写把刚算好的结果整体清空；count/sum 与可见计数没有版本缓存。
+- **缩略图元数据逐条 autocommit 写库**：`AThumb::insert` 每次取连接单条 `INSERT OR REPLACE`，保存后 `get_or_create_thumb_locked` 又 `fetch_for_library` 回读。
+- **后台任务不感知前台活跃与 WAL 压力**：扫描导入、缩略图 worker、嵌入任务持续抢写锁与 CPU；同时 Interactive 缩略图又必须不被节流。
+- **前台查询不可取消 + 事件刷新风暴**：四个查询命令无 `request_id`；`library-total-refreshed` / `refresh-content` 等事件直接触发整页 `updateContent(true)`，升级前先清空界面造成闪烁与重复查询。
+
+### 7.2 改造点
+| 任务 | 改动 |
+|---|---|
+| Task 1（`f81fbdaa`） | WAL 自动治理与后台写入背压：新增 `WAL_SOFT_CHECKPOINT_BYTES=32MB`、`WAL_TRUNCATE_THRESHOLD_BYTES=256MB`、`WAL_HARD_PAUSE_BYTES=512MB`、`WAL_AUTOCHECKPOINT_PAGES=1000`、`WAL_MAINTENANCE_TICK=1s`；`plan_checkpoint`（soft→PASSIVE、truncate 且前台空闲→TRUNCATE、truncate 且前台活跃→PASSIVE）、`next_background_pause`（hard 起停、迟滞回落到 soft 以下才恢复）、`wal_size_bytes`、`checkpoint_with_mode`、`release_idle_connections`；`configure_write_connection` 恢复 `wal_autocheckpoint=1000` 兜底；`t_utils::start_wal_maintenance` 常驻线程 `wal-maintenance` 每秒执行计划、TRUNCATE 前释放 idle 连接、写背压原子并节流记录 `[wal]` 日志；退出/切库 `stop_wal_maintenance`；旧 `checkpoint_if_idle(force)` 改为委托 `plan_checkpoint`。 |
+| Task 2（`962c60bd`、`0248274c`） | 共享可见性作用域：最终实现为 `t_sqlite_paging::visibility_folder_subquery/visibility_folder_join`——把每个文件夹的 album 属性、`excluded_folders`、`file_types`、`small_image_filter` 与 search exclusion 结果收拢为一个派生表，并在子查询末尾加承重的 `LIMIT -1` 强制规划器只做一次 `MATERIALIZE vf` / `CO-ROUTINE vf`（去掉 LIMIT 会被展平回逐行相关子查询；SQLite 无 `AS MATERIALIZED` 语法）。`AFile::visibility_core_conditions` 输出相册媒体过滤（基于 `vf`）、shared join 上的 live photo companion 排除与 `vf.search_ok = 1`；count/sum、file ids、分页文件列表、`get_library_visible_counts_on` 统一引用同一 join；`defer_page_join` 在谓词含 `vf.` 时外层也带同一 join。`group_queries.rs` 重写为无 `WITH` 的单条查询：文件夹分组 `GROUP BY COALESCE(vf.path,'unknown-folder')`、组排序读 `COALESCE(b.modified_at, b.created_at, 0)`、`file_group_lookup_parts` 共享文件级条件，`build_grouped_file_ids_query` / `build_grouped_files_slice_query` 仅在 `person_id > 0` 扇出时保留 `GROUP BY a.id`。`count_files_and_visible_counts_match_legacy_sql` 以 9 组参数矩阵（all/favorite/unrated/photos/videos/folder_small/subtree_keep/date_range）对比旧标量 SQL oracle 的 count/sum、file ids、`get_query_files(0,0)`、分页与可见计数；`bulk_query_plans_materialise_visibility_once` 断言 count/list 计划含 `MATERIALIZE vf` 或 `CO-ROUTINE vf`、无 `SCAN primary_file`、无外层展平的 `CORRELATED SCALAR SUBQUERY 13`；`folder_group_query_plan_avoids_temp_distinct_and_uses_folder_index` 断言文件夹分组走文件夹索引且无 `TEMP B-TREE FOR DISTINCT`。 |
+| Task 3（`0308c250`） | 版本键缓存：`RevisionCache<T>`（键含 `db_key`、`revision`、业务 key；命中提升 LRU；revision 变化即逻辑 miss 但不清表；超 limit 淘汰最旧）；`GROUP_QUERY_CACHE_LIMIT=16`、`COUNT_QUERY_CACHE_LIMIT=64`、`VISIBLE_COUNT_CACHE_LIMIT=16`；`bump_catalog_revision()` 仅 `fetch_add(1)`；`store_*` 写入前在锁内比对 revision，防止旧并发结果覆盖新 revision；`clear_conn_pool` 仍清空缓存并失效搜索索引缓存；可见计数无 library id 时按 `visible|当天日期` 键缓存，带 id 时直查不缓存以避免外部连接串库。**bump 调用点审计结论**：现有调用点均为影响文件查询的写路径，缩略图/嵌入/情景/人脸等写入原本就不 bump，因此本轮未移除任何 bump 调用点（按“保留全部影响查询的 bump”收敛，而非删除）。 |
+| Task 4（`293b0c8a`） | 缩略图元数据批量写：`AThumb::store_thumb_pixels` 先把像素写入分片存储，`get_or_create_thumb_locked` 直接返回内存中的 `AThumb`（不再 `fetch_for_library` 回读）并把元数据 `PendingThumbUpsert { library_id, thumb }` 入队；`THUMB_UPSERT_BATCH_SIZE=64`、`THUMB_UPSERT_FLUSH_INTERVAL_MS=200`；`flush_pending_thumb_upserts` 按 `library_id` 分组（默认库走池连接，其它库按 `t_storage::get_library_db_path` 打开对应库，禁止跨库写），每库单事务 `INSERT OR REPLACE INTO athumbs`，外键冲突（文件已删）跳过该行并计数，其它错误整批回滚并把当前及后续分组 `push_front` 回队列；`fetch_for_library`/`fetch_record` 入口先 flush 保证读己之写；缩略图写入不 bump catalog revision。后台节流：新增 `t_background_pacer.rs`（`BackgroundWork::{Scan,FolderSync,ThumbBackground,Embedding}`、`delay_for(work, base, foreground_active, paused)`、`should_pace_background`、`wait_while_background_paused`——硬上限暂停轮询 100ms、≥200ms 等待；前台活跃时 Scan 80ms / FolderSync 60ms / Thumb 40ms / Embedding 200ms 退避；空闲且 WAL 正常为 0），接入 `t_thumb_queue` worker（`Interactive` 永不节流且硬上限暂停下仍落库）、`sync_dirty_folders_by_mtime`、`schedule_synced_file_processing` 与 `t_embed_queue` worker，等待均在事务与锁外。 |
+| Task 5（`b2956ca7`） | 前台查询取消 + 前端编排：`t_cmds.rs` 新增 `QueryCancelRegistration`（`Drop` guard 按 `Arc::ptr_eq` 只移除自己的条目，错误/取消/panic 路径都清理）与 `request_id: Option<String>`；`get_query_files` / `get_query_count_and_sum` / `get_query_file_ids` / `get_grouped_file_position` 返回 `Result<Option<T>, String>`，取消与未找到均返回 `None`；`file.rs` 的 `get_query_files_cancellable` 与 `t_sqlite_query.rs` 的 `get_query_count_and_sum_cancellable` / `get_query_file_ids_cancellable` / `get_grouped_file_position_cancellable` 在查询前、逐行迭代/完成后检查 flag，取消返回 `Ok(None)` 不产出部分结果，原签名保留为委托包装。前端：`api.js` 四个查询 API 仅在 `requestId` 存在时传 `requestId`（旧调用参数不变）；`queryOrchestrator.js` 新增 `ContentQueryCoordinator`（files/count/fileIds/position 四通道；同指纹同 offset/limit 单飞；新指纹取消旧指纹全部请求并 generation++；仅当前 generation 返回结果，否则 `null`；`cancelQuery` 失败/同步抛错均吞掉；`cancelAll` 清空 in-flight 且后续同 key 可重新发起）与 `CoalescedUpdater extends CoalescedRefresh`（默认 125ms）。`Content.vue` 接入：`getCurrentQueryCountAndSum`/`getCurrentQueryFiles`/`getCurrentQueryFileIds`/`resolveGroupedFileIndex` 走协调器；`updateContent`、组件卸载与切库时 `cancelAll()`；`album-accessibility-changed` / `library-total-refreshed` / `refresh-content` 的整页刷新改为 `CoalescedUpdater` 按视图 key（库 id、侧栏、pane、相册/文件夹、子文件夹开关、临时视图）合并，过期 key 跳过；`refreshLibraryTotalCount` 也合并为 125ms；`thumbnail_ready` 仍只更新对应缩略图与元数据，不触发整页重查询；同视图 `updateContent` 保留旧行/滚动直到新结果到达（切视图仍立即清空），`getFileList` 收到 `null`（取消/过期/失败）直接返回不清空磁盘列表、不弹错误。 |
+| Task 6 | 全量回归、发布构建、文档更新；真实库验证未执行（见 §7.5）。 |
+
+### 7.3 失败模式与保护
+- **SQL 语义漂移**：等价性矩阵逐字段对比旧标量 SQL oracle（count/sum、file ids、分页列表、可见计数、分组列表与切片），覆盖相册排除（含 Windows 分隔符与子树前缀）、`file_types`、`small_image_filter`、无 album/无 folder、search exclusion、live photo 主文件不可见、person 扇出去重与 date/favorite/rating 过滤；EXPLAIN 断言锁定“一次物化可见性 + 无外层展平相关子查询 + 无临时 DISTINCT”。
+- **取消后的数据正确性**：取消不返回部分列表（`Ok(None)`/`null`），UI 忽略旧 generation 结果；`QUERY_CANCELLATIONS` 条目成功/错误/取消路径均由 Drop guard 清理，不误取消其它请求。
+- **WAL/背压**：维护线程在事务与锁外执行 checkpoint 与等待；TRUNCATE 前先释放 idle 连接，busy 时下一个 tick 重试或降级 PASSIVE；硬上限只暂停后台写入，Interactive 缩略图与前台保存不受影响；恢复需回落到 soft 以下（迟滞）；`wal_autocheckpoint=1000` 兜底；未触碰真实库文件。
+- **缩略图批写**：按 `library_id` 路由到对应库路径；同库单事务；FK 冲突单行跳过、非 FK 错误回滚并恢复队列；读取入口先 flush 保证读己之写；缩略图写不 bump revision。
+- **缓存一致性与有界性**：缓存键含 db key + revision + 业务 key/日期；revision 变化逻辑失效不清表；存取均在锁内比较 revision；容量上限真实淘汰最旧；相册/文件夹/标签/删除/导入等影响查询的写路径全部保留 bump。
+
+### 7.4 验证方法与证据
+- **Rust 串行全量**：`cargo test -- --test-threads=1` → **715 passed / 0 failed / 17 ignored**（忽略项与上轮基线相同，无新增 `#[ignore]` 掩盖失败）；新增测试均在模块内 `#[cfg(test)]`（`visibility_equivalence_tests` 4 项、`query_cancel_tests` 2 项、`thumb_store_integration_tests` 新增 3 项、`t_background_pacer` 3 项、`RevisionCache`/缓存失效 2 项、`plan_checkpoint`/`next_background_pause` 等 WAL 测试）。
+- **clippy**：`cargo clippy --all-targets -- -D warnings` → 0 告警。
+- **前端门禁**：`.verify/run_frontend_gates.ps1` → `FRONTEND GATES OK`（typecheck×3 = 0、`test:all` 599 passed、`test:component` 18 文件/95 用例、`test:locales` 3 passed、build、GUI 浏览器 e2e）；`content-query-orchestration.test.mjs` 与 `queryCancellation.test.mjs` 合并 25 passed（含协调器单飞/取消/`CoalescedUpdater` 125ms/`api.js` 可选 `requestId` 测试）。
+- **发布构建**：`.verify/run_release_build.ps1` 成功，`src-tauri/target/release/Lap.exe` 版本保持 0.0.13；版本文件（`Cargo.toml` / `Cargo.lock` / `package.json` / `src-tauri/tauri.conf.json`）无 diff。
+- **文档编码**：`README.md` 保持 UTF-16LE BOM；本文与 `PROJECT_STATUS.md` 为 UTF-8 LF；不写真实图库准确率/性能基准数字。
+
+### 7.5 遗留风险与待办
+- **真实图库写入性验证未执行**：标记为“待用户同意后执行”——需用户关闭运行中的旧实例、备份 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db*` 后，用新构建 `Lap.exe` 做有限操作并只读检查日志（WAL 不再单调无界增长、维护线程出现 PASSIVE/TRUNCATE 记录、相同查询不重复、无崩溃）。不得据此宣称真实图库已验证修复。
+- **Task 3 bump 收敛范围**：审计后未删除任何 `bump_catalog_revision` 调用点（现有调用点均影响查询结果；缩略图/嵌入/情景/人脸写入原本就不 bump），因此没有“移除调用点”对应的回归断言。
+- **取消为协作式**：未使用 `sqlite3_interrupt`；已开始执行的重聚合 SQL 在取消后仍会跑完当前语句，但返回值被丢弃为 `None`，不会泄露部分结果；行循环类查询（分页列表、file ids）在下一行即停止。
+- **缩略图批写队列为进程内队列**：进程崩溃时未 flush 的元数据条目会丢失（像素已写入分片存储，后续访问可重新生成条目）；非 FK 错误回滚后条目恢复重试。
+- **缩略图队列测试保留旧同步路径**：`AThumb::insert()` 标为 `#[cfg(test)]` 供旧测试/夹具使用，生产路径全部走 `store_thumb_pixels` + 队列 + `flush_pending_thumb_upserts`。
+- **前端事件合并的测试适配**：`offlineCatalog.test.mjs` 中“album selection refresh is not duplicated by the accessibility event”改为注入 `scheduleContentEventRefresh`（与原 `updateContent` 语义一致：同一事件仍只触发一次刷新），因为事件处理器现在统一经 `CoalescedUpdater` 调度。

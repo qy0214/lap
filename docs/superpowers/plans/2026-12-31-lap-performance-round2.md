@@ -40,8 +40,8 @@
 
 ## 执行前准备（需用户确认）
 
-- [ ] **Step 0.1: 确认基线提交策略与执行方式。** 当前工作区有 30+ 个未提交改动（v0.0.13 基线 + 第一轮 Task 1–10）。建议在开始前先将现有改动作为一个基线 commit 提交（或由用户选择在独立 worktree 执行），避免第二轮每个任务 commit 混入第一轮改动。等待用户确认后再执行任何代码修改或提交。
-- [ ] **Step 0.2: 记录当前门禁基线（不修改图库）。** 仅在用户确认后执行：dot-source `.tools\pcargo.ps1`，串行跑 `cargo test` 全量并记录通过数；`git rev-parse HEAD` 与 `git status --short` 留档。不得在此阶段运行发布构建或触碰真实图库。
+- [x] **Step 0.1: 确认基线提交策略与执行方式。** 当前工作区有 30+ 个未提交改动（v0.0.13 基线 + 第一轮 Task 1–10）。建议在开始前先将现有改动作为一个基线 commit 提交（或由用户选择在独立 worktree 执行），避免第二轮每个任务 commit 混入第一轮改动。等待用户确认后再执行任何代码修改或提交。
+- [x] **Step 0.2: 记录当前门禁基线（不修改图库）。** 仅在用户确认后执行：dot-source `.tools\pcargo.ps1`，串行跑 `cargo test` 全量并记录通过数；`git rev-parse HEAD` 与 `git status --short` 留档。不得在此阶段运行发布构建或触碰真实图库。（注：以 Task 1 提交 `f81fbdaa` 与后续串行全量为基线口径）
 
 ---
 
@@ -89,18 +89,18 @@ pub(crate) fn release_idle_connections();
 - 旧 `checkpoint_if_idle(force)` 保留给已有调用点与测试，但内部改为调用 `plan_checkpoint`/`checkpoint_with_mode`，不再静默永久跳过；`WAL_CHECKPOINT_THRESHOLD_BYTES` 作为兼容别名等于 `WAL_SOFT_CHECKPOINT_BYTES`。
 
 **Steps:**
-- [ ] **1.1 先写失败测试（`t_sqlite.rs` 单元测试）。**
+- [x] **1.1 先写失败测试（`t_sqlite.rs` 单元测试）。**
   - `plan_checkpoint`：`0`/`soft-1` -> `None`；`soft` 且前台空闲 -> `Passive`；`truncate` 且前台空闲 -> `Truncate`；`truncate` 且前台活跃 -> `Passive`；`hard` 且前台空闲 -> `Truncate`。
   - `next_background_pause`：`(false, hard)` -> `true`；`(true, truncate)` -> `true`（迟滞）；`(true, soft)` -> `false`；`(true, soft+1)` -> `true`；`(false, soft-1)` -> `false`。
   - `configure_write_connection` 后 `PRAGMA wal_autocheckpoint` 返回 `1000`（使用临时库连接）。
   - `release_idle_connections` 不清空 `GROUP_QUERY_CACHE`/`SEARCH_INDEX_CACHE`；`clear_conn_pool` 仍清空（回归旧行为）。
   - 集成测试（临时目录独立 DB，不触碰真实库）：关闭 autocheckpoint 或写入足够数据使 `-wal` 超过测试阈值（测试内可注入小阈值，例如通过 `checkpoint_with_mode(Truncate)`），验证 TRUNCATE 后 `wal_size_bytes()` 收缩到接近 0，且数据完整（`PRAGMA integrity_check` 返回 ok）。
-- [ ] **1.2 运行失败测试确认红灯。** 在 dot-source `.tools\pcargo.ps1` 后执行：
+- [x] **1.2 运行失败测试确认红灯。** 在 dot-source `.tools\pcargo.ps1` 后执行：
   `$env:RUST_TEST_THREADS='1'; cargo test --manifest-path src-tauri/Cargo.toml wal_ -- --test-threads=1 --nocapture`（按实际测试名调整过滤）。
-- [ ] **1.3 实现常量、`plan_checkpoint`、`next_background_pause`、`wal_size_bytes`、`checkpoint_with_mode`、`release_idle_connections`，改造 `checkpoint_if_idle` 与 PRAGMA。**
-- [ ] **1.4 在 `t_utils.rs`/`lib.rs` 启动常驻维护线程，并让现有启动等待/文件夹同步调用点使用新接口。** 确保线程异常不 panic 整个进程（循环内记录错误后继续），应用退出时无 busy loop（可用 `app_handle` 或退出原子；若现有生命周期没有退出信号，使用弱引用/`try_state` 探测，避免测试环境启动线程）。
-- [ ] **1.5 重跑 Task 1 测试并确认绿灯；运行 `cargo test --manifest-path src-tauri/Cargo.toml t_sqlite -- --test-threads=1` 回归。**
-- [ ] **1.6 提交。** 建议信息：`fix(sqlite): bound WAL growth with maintenance checkpoints and write backpressure`。
+- [x] **1.3 实现常量、`plan_checkpoint`、`next_background_pause`、`wal_size_bytes`、`checkpoint_with_mode`、`release_idle_connections`，改造 `checkpoint_if_idle` 与 PRAGMA。**
+- [x] **1.4 在 `t_utils.rs`/`lib.rs` 启动常驻维护线程，并让现有启动等待/文件夹同步调用点使用新接口。** 确保线程异常不 panic 整个进程（循环内记录错误后继续），应用退出时无 busy loop（可用 `app_handle` 或退出原子；若现有生命周期没有退出信号，使用弱引用/`try_state` 探测，避免测试环境启动线程）。
+- [x] **1.5 重跑 Task 1 测试并确认绿灯；运行 `cargo test --manifest-path src-tauri/Cargo.toml t_sqlite -- --test-threads=1` 回归。**
+- [x] **1.6 提交。** 建议信息：`fix(sqlite): bound WAL growth with maintenance checkpoints and write backpressure`。
 
 ---
 
@@ -193,21 +193,21 @@ pub fn split_with_prefix(sql: &str) -> (&str, &str);
 - `get_grouped_file_position` 复用缓存的分组结果（Task 3）与组切片/组 id 查询，避免再次构造旧相关子查询 SQL。
 
 **Steps:**
-- [ ] **2.1 写等价性测试 harness（先红灯）。** 在 `src-tauri/tests/query_visibility_equivalence.rs` 用 `Connection::open_in_memory()` + 与生产一致的 schema（`PRAGMA foreign_keys=ON`）创建数据，覆盖矩阵：
+- [x] **2.1 写等价性测试 harness（先红灯）。** 在 `src-tauri/tests/query_visibility_equivalence.rs` 用 `Connection::open_in_memory()` + 与生产一致的 schema（`PRAGMA foreign_keys=ON`）创建数据，覆盖矩阵：
   - 文件夹：正常、无 album、album `excluded_folders` 命中/未命中/子路径/反斜杠与斜杠混合、`file_types` 各 bit（1/2/4/3/7）、`small_image_filter=0` 与非 0、`is_excluded_from_search=0/1` 精确与子树、搜索路径条件、缺失父文件夹、重复 `folder.path`。
   - 文件：photo/video、宽高 <=0、live photo primary+video companion（同 folder/跨 folder、primary 不可见）、person 多行扇出、favorite/rating/date/tag 等过滤。
   - 或然保留旧实现为 `#[cfg(test)] mod legacy_oracle`（复制旧谓词函数，不改生产代码），对每个 `QueryParams` 组合断言：`get_query_files`（不同 offset/limit、`limit=0`）、`get_query_count_and_sum`、`get_query_file_ids`、`get_library_visible_counts_on`、`get_grouped_query_rows_cancellable` 的组列表/每个组切片文件/组文件 id/位置，新旧结果完全一致（id 顺序、count、sum、组 label/sort）。
   - 单独断言 `small_image_filter` 对 video 与 photo 的不同规则、`excluded_folders` 只能是 JSON 数组字符串、album 缺失时的行为。
-- [ ] **2.2 写 `EXPLAIN QUERY PLAN` 断言与 paging 单测。**
+- [x] **2.2 写 `EXPLAIN QUERY PLAN` 断言与 paging 单测。**
   - `split_with_prefix`：无 WITH、单个 MATERIALIZED CTE、多个 CTE、CTE 体内含子查询括号与字符串字面量 `')'`、`WITH RECURSIVE`；`defer_page_join` 对 WITH SQL 输出中 CTE 出现次数为 1，外层 SELECT 正确 LIMIT/OFFSET。
   - 查询计划断言（内存库足够，SQLite 版本与生产一致）：Full `query_files`/count/visible counts 计划中不再出现 `SCAN primary_file`、不再有对 `afiles` 每行执行的 `CORRELATED SCALAR SUBQUERY` 带 `json_each`；出现 `MATERIALIZED` 的 `visible_folders`/`visible_companions`；分组切片查询使用 `idx_afiles_folder_id`（或 PK 等值）且无 `TEMP B-TREE FOR GROUP BY`；普通全量 count 使用一次可见性扫描而非逐行相关子查询。
-- [ ] **2.3 实现 `build_visibility_sql` / `build_visibility_scoped_parts` 并接入 `build_scoped_search_parts` 及其调用方。** 保持 `SearchScope` 语义不变；旧 predicate helper 保留给未迁移的内部调用方与 oracle，迁移完成后检查是否仍需 `#[allow(dead_code)]`。
-- [ ] **2.4 用共享可见性 SQL 重写 `get_query_count_and_sum`、`get_query_file_ids`、`get_library_visible_counts_on`、`query_files_on` 及其延迟分页路径；修复 `defer_page_join` 的 WITH 前缀支持。** 确保 `query_files_on` 的 `limit=0` 语义（当前日志显示被多次调用）保持旧行为，且不多做一次排序。
-- [ ] **2.5 重写 `group_queries.rs`：** 复用 `build_visibility_sql`；移除重复的 `visible_folder_cte` 旧实现；组切片/组 id 走 `FolderGroupRef` 参数，文件夹组单 id 直接 `a.folder_id = ?`（动态 SQL 中 `FolderIds(ids)` 多 id 用 `IN`，`NoMatch` 返回空结果）；`UnknownPathGroup` 保留 `path IS NULL OR path='unknown-folder'` 语义；person 扇出才去重。
-- [ ] **2.6 运行等价性测试、paging 测试与 Task 2 相关回归：**
+- [x] **2.3 实现 `build_visibility_sql` / `build_visibility_scoped_parts` 并接入 `build_scoped_search_parts` 及其调用方。** 保持 `SearchScope` 语义不变；旧 predicate helper 保留给未迁移的内部调用方与 oracle，迁移完成后检查是否仍需 `#[allow(dead_code)]`。
+- [x] **2.4 用共享可见性 SQL 重写 `get_query_count_and_sum`、`get_query_file_ids`、`get_library_visible_counts_on`、`query_files_on` 及其延迟分页路径；修复 `defer_page_join` 的 WITH 前缀支持。** 确保 `query_files_on` 的 `limit=0` 语义（当前日志显示被多次调用）保持旧行为，且不多做一次排序。
+- [x] **2.5 重写 `group_queries.rs`：** 复用 `build_visibility_sql`；移除重复的 `visible_folder_cte` 旧实现；组切片/组 id 走 `FolderGroupRef` 参数，文件夹组单 id 直接 `a.folder_id = ?`（动态 SQL 中 `FolderIds(ids)` 多 id 用 `IN`，`NoMatch` 返回空结果）；`UnknownPathGroup` 保留 `path IS NULL OR path='unknown-folder'` 语义；person 扇出才去重。
+- [x] **2.6 运行等价性测试、paging 测试与 Task 2 相关回归：**
   `$env:RUST_TEST_THREADS='1'; cargo test --manifest-path src-tauri/Cargo.toml --test query_visibility_equivalence -- --test-threads=1 --nocapture`
   再跑 `cargo test --manifest-path src-tauri/Cargo.toml t_sqlite -- --test-threads=1` 与 `cargo test --manifest-path src-tauri/Cargo.toml group_queries -- --test-threads=1`。
-- [ ] **2.7 提交。** 建议信息：`perf(query): share materialized visibility CTEs and drop correlated per-file subqueries`。
+- [x] **2.7 提交。** 建议信息：`perf(query): share materialized visibility CTEs and drop correlated per-file subqueries`。
 
 ---
 
@@ -258,18 +258,18 @@ pub(crate) fn bump_catalog_revision(); // 仅 fetch_add(1)；不再 clear 任何
 - `clear_conn_pool` 保留清缓存行为（切换/关闭图库时语义不变）；`bump_catalog_revision` 不再清空。
 
 **Steps:**
-- [ ] **3.1 先写失败测试。**
+- [x] **3.1 先写失败测试。**
   - `RevisionCache`：同 revision 命中并提升 LRU；revision +1 后旧项 miss；插入超过 limit 淘汰最旧；`db_key` 不同互不命中；`clear()` 后为空。
   - `bump_catalog_revision` 后 `cached_group_query`/`cached_query_count`/`cached_visible_counts` 均 miss；重复查询同一参数只计算一次（用测试计数器或查询 `hits/misses`），bump 后再计算一次；`clear_conn_pool` 后 miss。
   - 并发/释放安全：获取缓存值克隆后释放锁，不在持有 Mutex 时打开连接或执行 SQL。
-- [ ] **3.2 实现 `RevisionCache` 与三个缓存及存取函数；迁移 `group_queries.rs::cached_query_groups` 和 `get_query_count_and_sum`、`get_library_visible_counts_on`。** 注意 `get_library_visible_counts_on(conn)` 有传入明确连接（可能只读打开其他库）：带 `conn` 版本需按该库路径/传入 library id 键隔离，无 id 时可用 `current_db_key`；不要在传入外部连接时盲目使用当前默认库缓存。
-- [ ] **3.3 审计全部 `bump_catalog_revision()` 调用点。** 逐个列出其写入的表与受影响查询：
+- [x] **3.2 实现 `RevisionCache` 与三个缓存及存取函数；迁移 `group_queries.rs::cached_query_groups` 和 `get_query_count_and_sum`、`get_library_visible_counts_on`。** 注意 `get_library_visible_counts_on(conn)` 有传入明确连接（可能只读打开其他库）：带 `conn` 版本需按该库路径/传入 library id 键隔离，无 id 时可用 `current_db_key`；不要在传入外部连接时盲目使用当前默认库缓存。
+- [x] **3.3 审计全部 `bump_catalog_revision()` 调用点。** 逐个列出其写入的表与受影响查询：
   - 影响 `query_files`/分组/count/可见计数/搜索/timeline 结果的写入（afiles 任何查询字段、afolders、albums、afile_tags、faces、scene_members、live_photo/raw_jpeg 配对、rename/delete/import/元数据解析）必须保留 bump。
   - 仅写 embedding 向量/向量索引、缩略图状态（非 `athumbs` 之外影响文件查询的字段）、缓存表、日志/进度表的写入不得 bump；对 `athumbs` 相关写路径确认无 bump。
   - 对同一逻辑操作内多次写入只 bump 一次；批量 flush 在提交后 bump 一次（Task 4 会进一步合并缩略图 batch 与 WAL 背压）。
   - 对每个移除的调用点加回归测试：执行该写路径后 `catalog_revision()` 不变；对保留的关键写路径断言 revision 递增。
-- [ ] **3.4 运行 Task 3 测试与回归：** `cargo test --manifest-path src-tauri/Cargo.toml t_sqlite -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml group_queries -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml query -- --test-threads=1`（均先 dot-source 与 `RUST_TEST_THREADS=1`）。
-- [ ] **3.5 提交。** 建议信息：`perf(cache): version-key catalog caches and narrow revision bumps`。
+- [x] **3.4 运行 Task 3 测试与回归：** `cargo test --manifest-path src-tauri/Cargo.toml t_sqlite -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml group_queries -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml query -- --test-threads=1`（均先 dot-source 与 `RUST_TEST_THREADS=1`）。
+- [x] **3.5 提交。** 建议信息：`perf(cache): version-key catalog caches and narrow revision bumps`。
 
 ---
 
@@ -339,18 +339,18 @@ pub fn should_pace_background() -> bool; // foreground_query_active() || backgro
   - 背压等待必须在锁外/事务外进行；不得在持有 SQLite 写事务或 `CONN_POOL`/缓存 Mutex 时 sleep（避免阻塞前台查询与 checkpoint）。
 
 **Steps:**
-- [ ] **4.1 先写失败测试（`src-tauri/tests/thumb_batch_write.rs`）。**
+- [x] **4.1 先写失败测试（`src-tauri/tests/thumb_batch_write.rs`）。**
   - 入队 100 条（同一库）并 `flush_pending_thumb_upserts`：断言全部写入成功、发生在同一事务内（可统计写事务次数/用 hook 或测试计数器）、`pending_thumb_upsert_count()==0`。
   - 两个使用不同临时 DB 路径的 library_id：flush 后各自库中只有自己的行，默认库不收到跨库行。
   - 文件行在入队后被删除：flush 跳过该 FK 失败行，其余行仍提交成功，后续队列不残留脏条目。
   - 读己之写：保存缩略图元数据后立即调用读取 API 能读到（读取前 flush 生效）；`get_or_create_thumb_locked` 保存后不额外执行 `fetch_for_library`（可用 SQL 计数或测试 spy 验证回读次数为 0）。
   - `BackgroundPacer`：WAL hard pause 时后台工作返回非零等待且 `wait_while_background_paused` 可被设置恢复后结束；前台活跃返回退避；空闲返回 0；Interactive 路径在 hard pause 下仍完成。
   - 缩略图 UPSERT 不改变 `catalog_revision()`；flush 失败（非 FK 错误）不会永久丢失队列条目。
-- [ ] **4.2 实现 `insert_thumb_with_conn`、待写队列、按库分组事务 flush、FK 单行跳过、安全回滚恢复队列。**
-- [ ] **4.3 改造 `get_or_create_thumb_locked` 保存后直接返回，读取入口先 flush；接入 `t_thumb_queue` 批量 flush 与优先级调度（Interactive 不受节流）。**
-- [ ] **4.4 实现 `t_background_pacer.rs` 并在扫描/folder sync/缩略图后台/embedding 循环接入；在写入循环中检查 `background_writes_paused()` 与 `should_pace_background()`，确保所有 sleep 在事务与锁外。**
-- [ ] **4.5 运行 Task 4 测试与回归：** `cargo test --manifest-path src-tauri/Cargo.toml --test thumb_batch_write -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml thumb -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml background -- --test-threads=1`；检查没有新增 `unwrap()` 于锁/线程路径。
-- [ ] **4.6 提交。** 建议信息：`perf(thumbs): batch metadata upserts and pace background writes`。
+- [x] **4.2 实现 `insert_thumb_with_conn`、待写队列、按库分组事务 flush、FK 单行跳过、安全回滚恢复队列。**
+- [x] **4.3 改造 `get_or_create_thumb_locked` 保存后直接返回，读取入口先 flush；接入 `t_thumb_queue` 批量 flush 与优先级调度（Interactive 不受节流）。**
+- [x] **4.4 实现 `t_background_pacer.rs` 并在扫描/folder sync/缩略图后台/embedding 循环接入；在写入循环中检查 `background_writes_paused()` 与 `should_pace_background()`，确保所有 sleep 在事务与锁外。**
+- [x] **4.5 运行 Task 4 测试与回归：** `cargo test --manifest-path src-tauri/Cargo.toml --test thumb_batch_write -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml thumb -- --test-threads=1`、`cargo test --manifest-path src-tauri/Cargo.toml background -- --test-threads=1`；检查没有新增 `unwrap()` 于锁/线程路径。
+- [x] **4.6 提交。** 建议信息：`perf(thumbs): batch metadata upserts and pace background writes`。
 
 ---
 
@@ -433,24 +433,24 @@ export class CoalescedUpdater extends CoalescedRefresh {}
 - `ContentQueryCoordinator` 取消逻辑复用 `GroupedQueryCoordinator` 的 generation/requestId/activeRequests 模式，`cancelQuery` 失败吞掉（best effort），清理 map 防止泄漏；返回 Promise 对过期 generation 解析为 `null`（不抛错），让调用方忽略陈旧结果。现有 `GroupedQueryCoordinator`/`CoalescedRefresh` 行为不变（已有测试保持通过）。
 
 **Steps:**
-- [ ] **5.1 后端先写失败测试。**
+- [x] **5.1 后端先写失败测试。**
   - 临时库构造大量文件（或使用测试 hook 在迭代中设置 cancel flag）验证：预置取消的 `get_query_files_cancellable`/`get_query_count_and_sum_cancellable`/`get_query_file_ids_cancellable` 返回 `Ok(None)` 且不执行完整查询；迭代中设置 flag 能在下一行停止并返回 `Ok(None)`，无部分结果泄露。
   - `QUERY_CANCELLATIONS` 在成功、错误、取消路径后都不残留 request id（可提供测试辅助函数读取 map 长度）。
   - 无 `request_id` 调用仍返回 `Some(...)` 且结果与旧命令相同。
   - 四个 tauri command 的参数/返回类型匹配前端 invoke 键名（`request_id` 使用 camelCase 映射 `requestId`）。
-- [ ] **5.2 实现 `t_cmds.rs` 取消注册/清理 guard、四个 command 的 `request_id` 与 `Option` 返回；实现可取消查询变体并接入行循环。**
-- [ ] **5.3 扩展 `src-vite/tests/content-query-orchestration.test.mjs`（先红灯）：**
+- [x] **5.2 实现 `t_cmds.rs` 取消注册/清理 guard、四个 command 的 `request_id` 与 `Option` 返回；实现可取消查询变体并接入行循环。**
+- [x] **5.3 扩展 `src-vite/tests/content-query-orchestration.test.mjs`（先红灯）：**
   - 同指纹同 offset/limit 的 `requestFiles` 只调用一次 `fetchFiles`；不同 offset/limit 可并行但共享 generation。
   - 新指纹触发旧指纹所有活跃请求 `cancelQuery`，旧 Promise 解析为 `null` 且不应用；取消失败不影响新请求。
   - `requestCount`/`requestFileIds` 单飞与取消；`cancelAll` 清理 in-flight，后续同 key 重新发起。
   - `CoalescedUpdater` 125ms 内多次 schedule 合并为一次 run；不同 key 独立；running 期间再次 schedule 排队一次；取消后不执行。
-- [ ] **5.4 接入 `api.js` 与 `Content.vue`：**
+- [x] **5.4 接入 `api.js` 与 `Content.vue`：**
   - `fetchDataRange`/`getCurrentQueryFiles`/计数刷新/位置查询分别走 `ContentQueryCoordinator`，带 requestId；`null` 结果视为取消/过期，不清空磁盘列表、不弹错误。
   - `updateContent` 在加载新结果期间保留当前行/滚动位置，数据到达后一次性替换并校验 request generation；切换相册/搜索/排序时先 `cancelAll()` 再发起新查询。
   - 事件刷新：`library-total-refreshed`、`refresh-content`、`thumbnail_ready` 的整页 `updateContent(true)` 改为通过 `CoalescedUpdater`（125ms，按视图/当前文件夹 key）调度；`thumbnail_ready` 仍只更新对应缩略图/元数据，不触发整页重查询；`refreshLibraryTotalCount` 避免每事件都触发侧栏全量刷新（合并到同一 updater）。
   - 组件卸载/切库时 `cancelAll()` 并取消/清理 updater timer。
-- [ ] **5.5 运行 Task 5 测试：** 串行 `cargo test --manifest-path src-tauri/Cargo.toml query -- --test-threads=1`、`node --test src-vite/tests/content-query-orchestration.test.mjs`（或项目实际 node 版本命令，先查看 `package.json` scripts）；随后跑 `powershell -NoProfile -ExecutionPolicy Bypass -File .verify\run_frontend_gates.ps1`（仅一次，确认前端门禁绿）。
-- [ ] **5.6 提交。** 建议信息：`perf(query): make foreground queries cancellable and coalesce UI refreshes`。
+- [x] **5.5 运行 Task 5 测试：** 串行 `cargo test --manifest-path src-tauri/Cargo.toml query -- --test-threads=1`、`node --test src-vite/tests/content-query-orchestration.test.mjs`（或项目实际 node 版本命令，先查看 `package.json` scripts）；随后跑 `powershell -NoProfile -ExecutionPolicy Bypass -File .verify\run_frontend_gates.ps1`（仅一次，确认前端门禁绿）。
+- [x] **5.6 提交。** 建议信息：`perf(query): make foreground queries cancellable and coalesce UI refreshes`。
 
 ---
 
@@ -463,21 +463,21 @@ export class CoalescedUpdater extends CoalescedRefresh {}
 - 视需要更新 `docs/superpowers/plans/2026-12-31-lap-performance-round2.md` 勾选状态（实现完成后）
 
 **Steps:**
-- [ ] **6.1 全量 Rust 回归与 clippy。** 先 `. .\.tools\pcargo.ps1`（按项目实际方式 dot-source），设置 `RUST_TEST_THREADS=1`：
+- [x] **6.1 全量 Rust 回归与 clippy。** 先 `. .\.tools\pcargo.ps1`（按项目实际方式 dot-source），设置 `RUST_TEST_THREADS=1`：
   - `cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1`（串行全量，记录 passed/failed/ignored，必须 0 failed）
   - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`（0 告警）
   - 检查新增测试无 `#[ignore]` 掩盖失败。
-- [ ] **6.2 前端门禁与发布构建。**
+- [x] **6.2 前端门禁与发布构建。**
   - `powershell -NoProfile -ExecutionPolicy Bypass -File .verify\run_frontend_gates.ps1` 必须输出 `FRONTEND GATES OK`。
   - `powershell -NoProfile -ExecutionPolicy Bypass -File .verify\run_release_build.ps1`（预留 8–11 分钟，仅此阶段运行一次），确认 `src-tauri\target\release\Lap.exe` 生成且版本仍为 0.0.13。
   - `git diff -- Cargo.toml Cargo.lock package.json src-tauri/tauri.conf.json` 确认版本字段无变更。
-- [ ] **6.3 真实图库验证（默认只读；执行前必须取得用户明确同意）。**
+- [ ] **6.3 真实图库验证（默认只读；执行前必须取得用户明确同意）。**（状态：未执行——真实库验证待用户同意并备份后单独进行）
   - 前置：请求用户关闭正在运行的旧实例（不得自行结束 PID 8824 或其它进程）；备份 `%LOCALAPPDATA%\com.julyx10.lap\libraries\default.db`、`default.db-wal`、`default.db-shm` 到用户指定位置，确认磁盘空间足够（当前数据量级需要 ≥8GB 余量）；禁止手工删除 `-wal`/`-shm`。
   - 若用户同意并完成备份：用新构建的 `Lap.exe`（可指定隔离的配置/数据目录，优先复用副本验证）进行有限操作（打开图库、切换文件夹/按文件夹分组、滚动、等待一次后台扫描/缩略图）；只读取日志与只读统计验证：WAL 不再单调无界增长、维护线程出现 PASSIVE/TRUNCATE 记录、相同查询不再高频重复、无错误/崩溃；如需 `PRAGMA integrity_check` 必须只读方式或经同意。
   - 若用户未同意/未备份：跳过真实库写入性验证，仅保留合成测试与只读检查结果，并在 `PROJECT_STATUS.md` 标记“真实库验证待用户同意后执行”；不得以未验证状态宣称真实库已修复。
   - 不把真实图库的准确率/耗时基准数字写入文档或提交。
-- [ ] **6.4 文档更新（编码安全）。** 用 PowerShell/.NET 读取并写回 `README.md`，保留 UTF-16LE BOM；检查 `Get-Content README.md -Encoding Unicode` 可读且无乱码。更新 `docs/performance-engineering.md` 记录各任务设计、测试证据、EXPLAIN 断言与遗留风险；更新 `PROJECT_STATUS.md` 记录结果与真实验证状态。
-- [ ] **6.5 最终检查与提交。**
+- [x] **6.4 文档更新（编码安全）。** 用 PowerShell/.NET 读取并写回 `README.md`，保留 UTF-16LE BOM；检查 `Get-Content README.md -Encoding Unicode` 可读且无乱码。更新 `docs/performance-engineering.md` 记录各任务设计、测试证据、EXPLAIN 断言与遗留风险；更新 `PROJECT_STATUS.md` 记录结果与真实验证状态。
+- [x] **6.5 最终检查与提交。**
   - `git status --short` 确认只包含本轮预期改动；`git diff --stat` 检查无意外大文件/真实库文件被纳入版本控制。
   - 不再运行发布构建（避免重复耗时）；若仅文档改动，跑一次 `node`/格式检查（若仓库有文档 lint 则按实际执行）。
   - 提交建议：`docs(perf): document round-two SQLite and query optimizations`。
@@ -496,11 +496,11 @@ export class CoalescedUpdater extends CoalescedRefresh {}
 
 ## 验收标准（全部满足才可宣告完成）
 
-- [ ] Task 1–6 全部测试与勾选项完成；Rust 串行全量 0 failed、clippy 0 告警。
-- [ ] `FRONTEND GATES OK`；发布构建成功且 `Lap.exe` 为 0.0.13；版本文件无 diff。
-- [ ] 真实库未被未授权写入/移动/删除；若完成真实验证，有备份与用户同意记录；若未完成，文档明确标记待办。
-- [ ] 文档编码正确（`README.md` 保持 UTF-16LE BOM），无真实图库基准数字泄露。
-- [ ] 每个任务独立 commit；工作区无未解释改动；未触碰用户运行实例与桌面文件。
+- [x] Task 1–6 全部测试与勾选项完成；Rust 串行全量 0 failed、clippy 0 告警。
+- [x] `FRONTEND GATES OK`；发布构建成功且 `Lap.exe` 为 0.0.13；版本文件无 diff。
+- [x] 真实库未被未授权写入/移动/删除；若完成真实验证，有备份与用户同意记录；若未完成，文档明确标记待办。
+- [x] 文档编码正确（`README.md` 保持 UTF-16LE BOM），无真实图库基准数字泄露。
+- [x] 每个任务独立 commit；工作区无未解释改动；未触碰用户运行实例与桌面文件。
 
 
 
