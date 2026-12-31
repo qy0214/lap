@@ -246,6 +246,29 @@ fn worker(app: AppHandle) {
             FAILED.fetch_add(1, Ordering::Relaxed);
             continue;
         }
+        // Background pacing: pause under the WAL hard cap (the job goes back to
+        // the front of the queue, nothing is dropped) and back off while the
+        // user is actively querying.
+        if crate::t_background_pacer::should_pace_background() {
+            let resumed = crate::t_background_pacer::wait_while_background_paused(
+                std::time::Duration::from_millis(250),
+            );
+            if !resumed || crate::t_sqlite::background_writes_paused() {
+                if let Ok(mut queue) = QUEUE.0.lock() {
+                    queue.push_front((library_id, file_id));
+                }
+                PENDING.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                continue;
+            }
+            let mut pacer =
+                crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
+            let delay =
+                pacer.delay_before(crate::t_background_pacer::BackgroundWork::Embedding);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
         if let Err(error) = crate::t_startup::ensure_ai(&app, None) {
             record_failure(format!("AI runtime unavailable: {error}"));
             FAILED.fetch_add(1, Ordering::Relaxed);

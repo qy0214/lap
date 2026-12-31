@@ -63,6 +63,10 @@ pub(crate) mod folder_sync;
 pub(crate) mod scan_pipeline;
 // Thumbnail storage and cache maintenance, split out to keep this module navigable.
 mod thumb;
+pub(crate) use thumb::{
+    flush_pending_thumb_upserts, pending_thumb_upsert_count, queue_thumb_upsert,
+    THUMB_UPSERT_FLUSH_INTERVAL_MS, THUMB_UPSERT_BATCH_SIZE,
+};
 
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
 static THUMB_BACKGROUND_TASKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -2330,7 +2334,7 @@ fn thumb_tier(size: i64) -> u32 {
 }
 
 /// Define the album thumbnail struct
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AThumb {
     pub id: Option<i64>, // unique id (autoincrement by db)
     pub file_id: i64,    // file id (from files table)
@@ -3224,6 +3228,7 @@ impl<T> RevisionCache<T> {
         self.entries.push((db_key, revision, key, value));
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -7089,5 +7094,97 @@ mod thumb_store_integration_tests {
         assert_eq!(GROUP_QUERY_CACHE.lock().unwrap().len(), 0);
         assert_eq!(COUNT_QUERY_CACHE.lock().unwrap().len(), 0);
         assert_eq!(VISIBLE_COUNT_CACHE.lock().unwrap().len(), 0);
+    }
+
+
+    fn sample_thumb(file_id: i64, thumb_size: i64) -> AThumb {
+        AThumb {
+            id: None,
+            file_id,
+            error_code: 0,
+            thumb_data: None,
+            thumb_key: Some(format!("key-{file_id}-{thumb_size}")),
+            thumb_mtime: Some(1),
+            thumb_size: Some(thumb_size),
+            updated_at: Some(1),
+            thumb_data_base64: None,
+        }
+    }
+
+    #[test]
+    fn queued_thumb_upserts_are_batched_flushed_and_visible_to_reads() {
+        let (_fixture, _file, id, _path) = catalog_photo("batch.jpg");
+        flush_pending_thumb_upserts().unwrap();
+        let revision_before = catalog_revision();
+        let library = AThumb::get_current_library_id();
+        for index in 0..3i64 {
+            queue_thumb_upsert(&library, sample_thumb(id, 64 + index));
+        }
+        assert_eq!(pending_thumb_upsert_count(), 3);
+        // Queued rows are not in the catalog until flushed...
+        {
+            let conn = open_conn().unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM athumbs WHERE file_id=?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+        // ...but a read path flushes first (read-your-writes).
+        let fetched = AThumb::fetch_record(id).unwrap().expect("queued row must be visible");
+        assert_eq!(fetched.0.thumb_size, Some(66));
+        assert_eq!(pending_thumb_upsert_count(), 0);
+        assert_eq!(
+            catalog_revision(),
+            revision_before,
+            "thumbnail metadata upserts must not bump the catalog revision"
+        );
+    }
+
+    #[test]
+    fn flush_skips_rows_whose_file_was_deleted() {
+        flush_pending_thumb_upserts().unwrap();
+        let (_fixture, _file, id, _path) = catalog_photo("fk.jpg");
+        let library = AThumb::get_current_library_id();
+        queue_thumb_upsert(&library, sample_thumb(id, 64));
+        queue_thumb_upsert(&library, sample_thumb(9_000_000, 64)); // file row does not exist
+        let written = flush_pending_thumb_upserts().unwrap();
+        assert_eq!(written, 1, "only the valid row is written");
+        assert_eq!(pending_thumb_upsert_count(), 0, "skipped rows are not retried forever");
+        let conn = open_conn().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM athumbs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn generated_thumbnail_is_returned_directly_and_queued_for_batch() {
+        flush_pending_thumb_upserts().unwrap();
+        let (_fixture, _file, id, path) = catalog_photo("direct.jpg");
+        let library = AThumb::get_current_library_id();
+        let thumb = AThumb::create_cache_backed_thumb_for_library(
+            id,
+            path.to_str().unwrap(),
+            1,
+            1,
+            64,
+            RawDisplayOptions::default(),
+            &library,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .expect("thumbnail generated");
+        assert!(
+            thumb.thumb_data_base64.is_some(),
+            "response carries pixels without a read-after-write round trip"
+        );
+        let row = AThumb::fetch_record(id).unwrap();
+        assert!(row.is_some(), "queued metadata must be readable after flush");
     }
 }

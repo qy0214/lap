@@ -3377,6 +3377,22 @@ fn sync_dirty_folders_by_mtime(
         {
             continue;
         }
+        // Yield to foreground queries and to the WAL hard pause; a paused pass
+        // stops here and the next maintenance cycle picks the remaining folders.
+        if !crate::t_background_pacer::wait_while_background_paused(
+            std::time::Duration::from_millis(150),
+        ) {
+            break;
+        }
+        {
+            let mut pacer =
+                crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
+            let delay =
+                pacer.delay_before(crate::t_background_pacer::BackgroundWork::FolderSync);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
         if !sync_generation_valid(generation) {
             return Ok((FolderMtimeSyncResult::default(), Vec::new()));
         }
@@ -4982,6 +4998,18 @@ where
 }
 
 fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFileTask) {
+    // Back off dispatching background sync work while the user is querying or
+    // the WAL hard cap is engaged.
+    if crate::t_background_pacer::should_pace_background() {
+        let _ = crate::t_background_pacer::wait_while_background_paused(
+            std::time::Duration::from_millis(150),
+        );
+        let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
+        let delay = pacer.delay_before(crate::t_background_pacer::BackgroundWork::Scan);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+    }
     let job = crate::t_thumb_queue::ThumbnailJob {
         library_id: task.library_id,
         album_id: task.album_id,

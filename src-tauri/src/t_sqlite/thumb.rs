@@ -550,41 +550,31 @@ impl AThumb {
     //     )
     // }
 
-    /// insert a thumbnail into db
+    /// Move pixels to the sharded store when the row carries both a key and
+    /// data; returns `true` when the caller must clear `thumb_data` before
+    /// writing the metadata row. The pixels live outside the catalog so list
+    /// queries stay fast and dropping the cache never changes catalog state.
+    pub(super) fn store_thumb_pixels(library_id: &str, thumb: &Self) -> Result<bool, String> {
+        if let (Some(key), Some(data)) = (thumb.thumb_key.as_deref(), thumb.thumb_data.as_deref()) {
+            let tier = thumb_tier(thumb.thumb_size.unwrap_or(0));
+            crate::t_thumb_store::put(library_id, key, tier, data).map_err(|error| {
+                format!("Failed to store thumbnail in sharded store: {error}")
+            })?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// insert a thumbnail into db immediately (synchronous paths / tests)
+    #[cfg(test)]
     pub(super) fn insert(&self) -> Result<usize, String> {
+        let library_id = Self::get_current_library_id();
+        let mut row = self.clone();
+        if Self::store_thumb_pixels(&library_id, self)? {
+            row.thumb_data = None;
+        }
         let conn = open_conn()?;
-        // The pixels go to the sharded store outside the catalog. Keeping the
-        // catalog metadata-only is what lets list queries stay fast, and it also
-        // means dropping the cache never changes catalog state — so clearing the
-        // cache can no longer trigger a rescan. A failed shard write is reported
-        // instead of silently falling back to an inline catalog BLOB.
-        let stored_blob = match (self.thumb_key.as_deref(), self.thumb_data.as_deref()) {
-            (Some(key), Some(data)) => {
-                let library_id = Self::get_current_library_id();
-                let tier = thumb_tier(self.thumb_size.unwrap_or(0));
-                crate::t_thumb_store::put(&library_id, key, tier, data).map_err(|error| {
-                    format!("Failed to store thumbnail in sharded store: {error}")
-                })?;
-                None
-            }
-            (_, data) => data,
-        };
-        let result = conn
-            .execute(
-                "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at) 
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    self.file_id,
-                    self.error_code,
-                    stored_blob,
-                    self.thumb_key,
-                    self.thumb_mtime,
-                    self.thumb_size,
-                    self.updated_at,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(result) // 0: already exists, ignore, 1: inserted
+        insert_thumb_with_conn(&conn, &row).map_err(|e| e.to_string())
     }
 
     fn encode_output_bytes(mut thumb: Self) -> Self {
@@ -637,6 +627,9 @@ impl AThumb {
 
     /// fetch a thumbnail from db by file_id
     pub(crate) fn fetch_record(file_id: i64) -> Result<Option<(Self, bool)>, String> {
+        if let Err(error) = flush_pending_thumb_upserts() {
+            crate::t_log::lap_warn!("thumb upsert flush before record read failed: {error}");
+        }
         Self::fetch_record_on(&*open_conn()?, file_id)
     }
 
@@ -797,6 +790,10 @@ impl AThumb {
     }
 
     pub fn fetch_for_library(file_id: i64, library_id: &str) -> Result<Option<Self>, String> {
+        // Read-your-writes: batched metadata upserts must land before a read.
+        if let Err(error) = flush_pending_thumb_upserts() {
+            crate::t_log::lap_warn!("thumb upsert flush before read failed: {error}");
+        }
         let conn = open_conn()?;
         let result = conn
             .query_row(
@@ -1039,8 +1036,16 @@ impl AThumb {
             // maintenance.
         }
 
-        athumb.insert()?;
-        Self::fetch_for_library(file_id, library_id)
+        // Pixels go to the sharded store; the metadata row is queued for a
+        // batched UPSERT. The in-memory thumbnail is returned directly — no
+        // read-after-write round trip is needed to answer this request, and any
+        // later read flushes the queue first (read-your-writes).
+        let mut pending = athumb.clone();
+        if Self::store_thumb_pixels(library_id, &athumb)? {
+            pending.thumb_data = None;
+        }
+        queue_thumb_upsert(library_id, pending);
+        Ok(Some(Self::encode_output_bytes(athumb)))
     }
 
     /// Browsing only fills missing cache entries. Source changes and explicit
@@ -1369,4 +1374,171 @@ mod tests {
 
         let _ = fs::remove_dir_all(crate::t_cache_storage::root().unwrap().join(&library_id));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Batched thumbnail metadata upserts (round2 Task 4)
+// ---------------------------------------------------------------------------
+
+pub(crate) const THUMB_UPSERT_BATCH_SIZE: usize = 64;
+pub(crate) const THUMB_UPSERT_FLUSH_INTERVAL_MS: u64 = 200;
+
+const THUMB_UPSERT_SQL: &str = "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at) \
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+#[derive(Debug)]
+pub(crate) struct PendingThumbUpsert {
+    pub library_id: String,
+    pub thumb: AThumb,
+}
+
+static THUMB_UPSERT_QUEUE: Mutex<std::collections::VecDeque<PendingThumbUpsert>> =
+    Mutex::new(std::collections::VecDeque::new());
+static THUMB_UPSERT_QUEUE_LEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Single-connection form of the athumbs UPSERT, kept in one place so the
+/// synchronous `insert()` and tests share the exact same SQL as the batch.
+#[allow(dead_code)]
+pub(crate) fn insert_thumb_with_conn(conn: &Connection, thumb: &AThumb) -> rusqlite::Result<usize> {
+    conn.execute(
+        THUMB_UPSERT_SQL,
+        params![
+            thumb.file_id,
+            thumb.error_code,
+            thumb.thumb_data,
+            thumb.thumb_key,
+            thumb.thumb_mtime,
+            thumb.thumb_size,
+            thumb.updated_at,
+        ],
+    )
+}
+
+/// Enqueue one metadata write. Flushes inline once the batch is full.
+pub(crate) fn queue_thumb_upsert(library_id: &str, thumb: AThumb) {
+    let should_flush = {
+        let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() else {
+            return;
+        };
+        queue.push_back(PendingThumbUpsert { library_id: library_id.to_string(), thumb });
+        THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
+        queue.len() >= THUMB_UPSERT_BATCH_SIZE
+    };
+    if should_flush {
+        if let Err(error) = flush_pending_thumb_upserts() {
+            crate::t_log::lap_warn!("thumb upsert batch flush failed: {error}");
+        }
+    }
+}
+
+pub(crate) fn pending_thumb_upsert_count() -> usize {
+    THUMB_UPSERT_QUEUE_LEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn write_thumb_batch(conn: &Connection, thumbs: &[AThumb]) -> Result<(usize, usize), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+    {
+        let mut stmt = tx.prepare(THUMB_UPSERT_SQL).map_err(|e| e.to_string())?;
+        for thumb in thumbs {
+            match stmt.execute(params![
+                thumb.file_id,
+                thumb.error_code,
+                thumb.thumb_data,
+                thumb.thumb_key,
+                thumb.thumb_mtime,
+                thumb.thumb_size,
+                thumb.updated_at,
+            ]) {
+                Ok(_) => written += 1,
+                // The file row vanished while the thumbnail was in flight: a
+                // foreign-key miss only drops that row, never the batch.
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    skipped += 1;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((written, skipped))
+}
+
+fn flush_library_thumb_upserts(
+    library_id: &str,
+    current_library: &str,
+    thumbs: &[AThumb],
+) -> Result<(usize, usize), String> {
+    if library_id == current_library {
+        let conn = open_conn()?;
+        return write_thumb_batch(&conn, thumbs);
+    }
+    // Never write another library through the current catalog connection.
+    let path = t_storage::get_library_db_path(library_id)?;
+    let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    configure_write_connection(&conn)?;
+    write_thumb_batch(&conn, thumbs)
+}
+
+/// Flush all queued thumbnail metadata, one transaction per library. Rows whose
+/// file was deleted are skipped; any other error rolls that library's batch
+/// back and restores the unwritten entries (current batch and later groups) to
+/// the front of the queue so no metadata is lost.
+pub(crate) fn flush_pending_thumb_upserts() -> Result<usize, String> {
+    let pending: Vec<PendingThumbUpsert> = {
+        let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() else {
+            return Ok(0);
+        };
+        let items = queue.drain(..).collect();
+        THUMB_UPSERT_QUEUE_LEN.store(0, std::sync::atomic::Ordering::Relaxed);
+        items
+    };
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let current_library = AThumb::get_current_library_id();
+    let mut groups: Vec<(String, Vec<AThumb>)> = Vec::new();
+    for item in pending {
+        if let Some((_, thumbs)) = groups.iter_mut().find(|(lib, _)| *lib == item.library_id) {
+            thumbs.push(item.thumb);
+        } else {
+            groups.push((item.library_id, vec![item.thumb]));
+        }
+    }
+    let mut written = 0usize;
+    let mut groups = groups.into_iter();
+    while let Some((library_id, thumbs)) = groups.next() {
+        match flush_library_thumb_upserts(&library_id, &current_library, &thumbs) {
+            Ok((ok, skipped)) => {
+                written += ok;
+                if skipped > 0 {
+                    crate::t_log::lap_warn!("thumb upsert skipped {skipped} rows whose file no longer exists");
+                }
+            }
+            Err(error) => {
+                if let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() {
+                    let mut restore: Vec<PendingThumbUpsert> = thumbs
+                        .into_iter()
+                        .map(|thumb| PendingThumbUpsert { library_id: library_id.clone(), thumb })
+                        .collect();
+                    for (later_library, later_thumbs) in groups {
+                        restore.extend(later_thumbs.into_iter().map(|thumb| PendingThumbUpsert {
+                            library_id: later_library.clone(),
+                            thumb,
+                        }));
+                    }
+                    for item in restore.into_iter().rev() {
+                        queue.push_front(item);
+                    }
+                    THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(written)
 }

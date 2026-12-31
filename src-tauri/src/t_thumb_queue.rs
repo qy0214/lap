@@ -528,10 +528,46 @@ impl PendingThumbEvents {
 fn worker(app: AppHandle) {
     let mut pending = PendingThumbEvents::default();
     loop {
-        let Some(job) = next_job_timeout(pending.next_wait()) else {
+        let wait = if crate::t_sqlite::pending_thumb_upsert_count() > 0 {
+            pending.next_wait().min(std::time::Duration::from_millis(
+                crate::t_sqlite::THUMB_UPSERT_FLUSH_INTERVAL_MS,
+            ))
+        } else {
+            pending.next_wait()
+        };
+        let Some(job) = next_job_timeout(wait) else {
+            // Idle tick: flush batched thumbnail metadata.
+            if crate::t_sqlite::pending_thumb_upsert_count() > 0 {
+                if let Err(error) = crate::t_sqlite::flush_pending_thumb_upserts() {
+                    crate::t_log::lap_warn!("thumb upsert flush failed: {error}");
+                }
+            }
             pending.flush_if_due(&app);
             continue;
         };
+        // Background thumbnails yield to foreground queries and to the WAL
+        // hard pause; Interactive requests are never paced.
+        if job.priority != ThumbPriority::Interactive
+            && crate::t_background_pacer::should_pace_background()
+        {
+            let resumed = crate::t_background_pacer::wait_while_background_paused(
+                std::time::Duration::from_millis(250),
+            );
+            if !resumed || crate::t_sqlite::background_writes_paused() {
+                let key = job.key();
+                let mut state = lock_queue();
+                state.scheduled.remove(&key);
+                let _ = push_priority(&mut state, job);
+                drop(state);
+                QUEUE.1.notify_one();
+                continue;
+            }
+            let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
+            let delay = pacer.delay_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+        }
         let _guard = ScheduledGuard { key: job.key() };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process_job(job)

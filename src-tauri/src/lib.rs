@@ -19,6 +19,7 @@ mod t_ai;
 mod t_ai_batch;
 mod t_embed_queue;
 mod t_thumb_queue;
+mod t_background_pacer;
 mod t_log;
 mod t_scan_timing;
 mod t_xmp_queue;
