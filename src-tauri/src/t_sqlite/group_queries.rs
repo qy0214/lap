@@ -11,7 +11,7 @@ use super::*;
 use crate::t_sqlite_query::SearchScope;
 
 type SqlWithParams = (String, Vec<Box<dyn ToSql>>);
-type FileGroupLookupParts = (String, String, String, Vec<Box<dyn ToSql>>);
+type FileGroupLookupParts = (String, String, Vec<Box<dyn ToSql>>);
 
 pub(crate) enum FolderGroupRef {
     FolderIds(Vec<i64>),
@@ -31,70 +31,16 @@ fn search_index_available_on(conn: &Connection) -> bool {
     .is_some()
 }
 
-/// Folder visibility is evaluated once per folder (album media/exclusion and
-/// search exclusion included) and then reused by indexed file aggregation.
-fn visible_folder_cte(
+/// Visibility parts shared with the bulk query builders (round2 Task 2): the
+/// folder-visibility derived join (one row per folder, evaluated once) plus
+/// the companion / album-media / search-exclusion / folder-path predicates.
+fn visibility_parts(
     params: &QueryParams,
     search_index: bool,
-) -> (String, Vec<Box<dyn ToSql>>) {
-    let (_, mut conditions, sql_params) = AFile::build_scoped_search_parts(
-        params,
-        search_index,
-        SearchScope::FolderOnly,
-        "f",
-    );
-    conditions.push(format!(
-        "NOT {}",
-        AFile::album_folder_excluded_predicate("f", "al")
-    ));
-    let where_clause = if conditions.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", conditions.join(" AND "))
-    };
-    let sql = format!(
-        "WITH visible_folders AS MATERIALIZED (
-            SELECT f.id AS folder_id,
-                   f.path AS path,
-                   f.modified_at AS modified_at,
-                   f.created_at AS created_at,
-                   al.file_types AS album_file_types,
-                   al.small_image_filter AS album_small_image_filter
-            FROM afolders f
-            JOIN albums al ON al.id = f.album_id
-            {where_clause}
-        )"
-    );
-    (sql, sql_params)
-}
-
-fn scoped_album_media_predicate(file: &str, folder_scope: &str) -> String {
-    format!(
-        "(({folder_scope}.album_file_types & CASE {file}.file_type WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 4 ELSE 0 END) != 0
-          AND ({file}.file_type = 2 OR IFNULL({file}.width, 0) <= 0 OR IFNULL({file}.height, 0) <= 0
-               OR {file}.width >= COALESCE({folder_scope}.album_small_image_filter, 0)
-               OR {file}.height >= COALESCE({folder_scope}.album_small_image_filter, 0)))"
-    )
-}
-
-fn file_scope_parts(
-    params: &QueryParams,
-    search_index: bool,
-    folder_scope_alias: &str,
 ) -> (String, Vec<String>, Vec<Box<dyn ToSql>>) {
-    let (joins, mut conditions, sql_params) = AFile::build_scoped_search_parts(
-        params,
-        search_index,
-        SearchScope::FileOnly,
-        folder_scope_alias,
-    );
-    conditions.push(scoped_album_media_predicate("a", folder_scope_alias));
-    let joins_clause = if joins.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", joins.join(" "))
-    };
-    (joins_clause, conditions, sql_params)
+    let (joins, conditions, sql_params) =
+        AFile::build_scoped_search_parts_visibility(params, search_index, SearchScope::Full);
+    (format!(" {}", joins.join(" ")), conditions, sql_params)
 }
 
 fn where_from_conditions(conditions: &[String]) -> String {
@@ -111,12 +57,18 @@ fn build_group_query_parts(
 ) -> Option<(String, Vec<Box<dyn ToSql>>)> {
     let (group_id_expr, sort_expr) =
         AFile::group_key_and_sort_expr(params.group_by, params.calendar_sort)?;
-    let (visible_sql, visible_params) = visible_folder_cte(params, search_index);
-    let (file_joins, file_conditions, file_params) =
-        file_scope_parts(params, search_index, "b");
+    let (joins, conditions, sql_params) = visibility_parts(params, search_index);
     let order = rewrite_group_order_clause(&AFile::group_order_clause(params));
-    let file_where = where_from_conditions(&file_conditions);
+    let file_where = where_from_conditions(&conditions);
     let inner_size = "a.size + COALESCE(lpv.size, 0)";
+    // `b` is the plain folder row: group key expressions (folder path groups)
+    // read `b.path` / `b.modified_at`, and the WHERE clause already restricts
+    // rows to folders that pass the visibility join `vf`.
+    let base_from = format!(
+        "FROM afiles a
+         LEFT JOIN afolders b ON a.folder_id = b.id
+         LEFT JOIN afiles lpv ON lpv.id = a.live_photo_video_id{joins}{file_where}"
+    );
 
     let sql = if params.person_id > 0 {
         let inner = format!(
@@ -125,58 +77,36 @@ fn build_group_query_parts(
              FROM (
                 SELECT DISTINCT a.id, {inner_size} AS size, {group_id_expr} AS group_id,
                        {sort_expr} AS group_sort
-                FROM afiles a
-                JOIN visible_folders b ON a.folder_id = b.folder_id
-                LEFT JOIN afiles lpv ON lpv.id = a.live_photo_video_id
-                {file_joins}{file_where}
+                {base_from}
              )
              GROUP BY group_id",
         );
         format!(
-            "{visible_sql} SELECT group_id, group_id AS label, count, size FROM ({inner}) ORDER BY {order}"
+            "SELECT group_id, group_id AS label, count, size FROM ({inner}) ORDER BY {order}"
         )
     } else if params.group_by == GROUP_BY_FOLDER_PATH {
         format!(
-            "{visible_sql}
-             SELECT COALESCE(path, 'unknown-folder') AS group_id,
-                    COALESCE(path, 'unknown-folder') AS label,
-                    SUM(cnt) AS count,
-                    SUM(total_size) AS size,
-                    MAX(sort_value) AS group_sort
-             FROM (
-                SELECT a.folder_id AS folder_id,
-                       b.path AS path,
-                       COALESCE(b.modified_at, b.created_at, 0) AS sort_value,
-                       COUNT(*) AS cnt,
-                       COALESCE(SUM({inner_size}), 0) AS total_size
-                FROM afiles a
-                JOIN visible_folders b ON a.folder_id = b.folder_id
-                LEFT JOIN afiles lpv ON lpv.id = a.live_photo_video_id
-                {file_joins}{file_where}
-                GROUP BY a.folder_id
-             ) agg
-             GROUP BY COALESCE(path, 'unknown-folder')
+            "SELECT COALESCE(vf.path, 'unknown-folder') AS group_id,
+                    COALESCE(vf.path, 'unknown-folder') AS label,
+                    COUNT(*) AS count,
+                    COALESCE(SUM({inner_size}), 0) AS size,
+                    MAX(COALESCE(b.modified_at, b.created_at, 0)) AS group_sort
+             {base_from}
+             GROUP BY COALESCE(vf.path, 'unknown-folder')
              ORDER BY {order}"
         )
     } else {
-        let inner = format!(
-            "SELECT {group_id_expr} AS group_id, COUNT(*) AS count,
-                    COALESCE(SUM({inner_size}), 0) AS size,
-                    MAX({sort_expr}) AS group_sort
-             FROM afiles a
-             JOIN visible_folders b ON a.folder_id = b.folder_id
-             LEFT JOIN afiles lpv ON lpv.id = a.live_photo_video_id
-             {file_joins}{file_where}
-             GROUP BY {group_id_expr}"
-        );
         format!(
-            "{visible_sql} SELECT group_id, group_id AS label, count, size FROM ({inner}) ORDER BY {order}"
+            "SELECT {group_id_expr} AS group_id, {group_id_expr} AS label,
+                    COUNT(*) AS count, COALESCE(SUM({inner_size}), 0) AS size,
+                    MAX({sort_expr}) AS group_sort
+             {base_from}
+             GROUP BY {group_id_expr}
+             ORDER BY {order}"
         )
     };
 
-    let mut all_params: Vec<Box<dyn ToSql>> = visible_params;
-    all_params.extend(file_params);
-    Some((sql, all_params))
+    Some((sql, sql_params))
 }
 
 fn query_groups_on_with_index(
@@ -320,32 +250,24 @@ fn file_group_lookup_parts(
     group_id: &str,
 ) -> Result<FileGroupLookupParts, String> {
     let search_index = search_index_available_on(conn);
-    let (visible_sql, mut all_params) = visible_folder_cte(params, search_index);
-    let (file_joins, mut conditions, file_params) =
-        file_scope_parts(params, search_index, "vf");
-    all_params.extend(file_params);
+    let (file_joins, mut conditions, mut all_params) = visibility_parts(params, search_index);
 
     let (group_condition, group_ids) = if params.group_by == GROUP_BY_FOLDER_PATH {
         let group_ref = resolve_folder_group(conn, group_id)?;
         folder_group_predicate(&group_ref)
     } else {
-        (String::new(), Vec::new())
-    };
-    let group_condition = if params.group_by == GROUP_BY_FOLDER_PATH {
-        group_condition
-    } else {
         let (group_id_expr, _) =
             AFile::group_key_and_sort_expr(params.group_by, params.calendar_sort)
                 .ok_or_else(|| "unsupported group".to_string())?;
         all_params.push(Box::new(group_id.to_string()));
-        format!("{group_id_expr} = ?")
+        (format!("{group_id_expr} = ?"), Vec::new())
     };
     for id in group_ids {
         all_params.push(Box::new(id));
     }
     conditions.push(group_condition);
     let where_clause = where_from_conditions(&conditions);
-    Ok((visible_sql, file_joins, where_clause, all_params))
+    Ok((file_joins, where_clause, all_params))
 }
 
 fn build_grouped_file_ids_query(
@@ -356,20 +278,20 @@ fn build_grouped_file_ids_query(
     if AFile::group_key_and_sort_expr(params.group_by, params.calendar_sort).is_none() {
         return Ok(None);
     }
-    let (visible_sql, file_joins, where_clause, all_params) =
+    let (file_joins, where_clause, all_params) =
         file_group_lookup_parts(conn, params, group_id)?;
-    let query = format!(
-        "{visible_sql}
-         SELECT a.id
+    let mut query = format!(
+        "SELECT a.id
          FROM afiles a
          LEFT JOIN afolders b ON a.folder_id = b.id
          LEFT JOIN albums c ON b.album_id = c.id
-         JOIN visible_folders vf ON a.folder_id = vf.folder_id
-         {file_joins}{where_clause}
-         GROUP BY a.id
-         ORDER BY {}",
-        AFile::build_order_clause(params)
+         {file_joins}{where_clause}"
     );
+    // Only the faces fan-out can duplicate a file row.
+    if params.person_id > 0 {
+        query.push_str(" GROUP BY a.id");
+    }
+    query.push_str(&format!(" ORDER BY {}", AFile::build_order_clause(params)));
     Ok(Some((query, all_params)))
 }
 
@@ -398,16 +320,15 @@ fn build_grouped_files_slice_query(
     if AFile::group_key_and_sort_expr(params.group_by, params.calendar_sort).is_none() {
         return Ok(None);
     }
-    let (visible_sql, file_joins, where_clause, mut all_params) =
+    let (file_joins, where_clause, mut all_params) =
         file_group_lookup_parts(conn, params, group_id)?;
 
-    let mut query = visible_sql;
-    query.push(' ');
-    query.push_str(&AFile::build_base_query());
-    query.push_str(" JOIN visible_folders vf ON a.folder_id = vf.folder_id");
+    let mut query = AFile::build_base_query();
     query.push_str(&file_joins);
     query.push_str(&where_clause);
-    query.push_str(" GROUP BY a.id");
+    if params.person_id > 0 {
+        query.push_str(" GROUP BY a.id");
+    }
     query.push_str(&format!(" ORDER BY {}", AFile::build_order_clause(params)));
     query.push_str(" LIMIT ? OFFSET ?");
     all_params.push(Box::new(limit));
@@ -774,7 +695,10 @@ mod tests {
         let (sql, sql_params) = build_group_query_parts(&params, false).unwrap();
         let plan = explain(&conn, &sql, &sql_params);
         assert!(!plan.contains("USE TEMP B-TREE FOR DISTINCT"), "{plan}");
-        assert!(plan.contains("MATERIALIZE visible_folders"), "{plan}");
+        // Folder visibility is materialised once per statement (round2 Task 2);
+        // per-file rows only probe the materialised folder table.
+        assert!(plan.contains("MATERIALIZE vf"), "{plan}");
+        assert!(!plan.contains("SCAN primary_file"), "{plan}");
         assert!(
             plan.contains("idx_afiles_folder_agg") || plan.contains("idx_afiles_folder_id"),
             "{plan}"
@@ -785,12 +709,14 @@ mod tests {
             "{plan}"
         );
 
-        // Folder path search must use the path index inside the visible scope.
+        // Folder path filters stay on the materialised visibility table (one
+        // pass over afolders per statement), never as per-file subqueries.
         let mut filtered = base_params();
         filtered.search_folder = "/root1/A".to_string();
         let (sql, sql_params) = build_group_query_parts(&filtered, false).unwrap();
         let plan = explain(&conn, &sql, &sql_params);
-        assert!(plan.contains("idx_afolders_path"), "{plan}");
+        assert!(plan.contains("MATERIALIZE vf"), "{plan}");
+        assert!(!plan.contains("SCAN primary_file"), "{plan}");
 
         // Group file lookup resolves the path to folder ids and seeks by folder_id.
         let (sql, sql_params) =

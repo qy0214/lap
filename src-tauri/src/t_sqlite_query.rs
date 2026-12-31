@@ -15,13 +15,6 @@ use crate::t_sqlite::{
     open_conn, subtree_like_pattern, AFile, ATimeLine, QueryGroup, QueryParams, SmartQueryParams,
 };
 
-/// Result of [`AFile::build_visibility_sql`]: a WITH-clause prefix plus its
-/// bind parameters (empty today; reserved for future predicates).
-pub(crate) struct VisibilitySql {
-    pub cte: String,
-    pub params: Vec<Box<dyn ToSql>>,
-}
-
 /// Which predicates a scoped search builder should emit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchScope {
@@ -266,12 +259,11 @@ impl AFile {
         params: &QueryParams,
         search_index: bool,
     ) -> (String, String, Vec<Box<dyn ToSql>>) {
-        let (joins, conditions, sql_params) = Self::build_scoped_search_parts(
-            params,
-            search_index,
-            SearchScope::Full,
-            "b",
-        );
+        // Round2 Task 2: bulk queries evaluate folder visibility through the
+        // derived-table join (per-folder) instead of per-file subqueries.
+        // Equivalence is locked by visibility_equivalence_tests.
+        let (joins, conditions, sql_params) =
+            Self::build_scoped_search_parts_visibility(params, search_index, SearchScope::Full);
         let joins_clause = if !joins.is_empty() {
             format!(" {}", joins.join(" "))
         } else {
@@ -289,96 +281,46 @@ impl AFile {
     /// group queries evaluate folder-only predicates once over `afolders` and
     /// keep the per-file predicates in the aggregation query, while preserving
     /// the exact predicate semantics of the legacy combined builder.
-    /// Shared visibility CTE for bulk queries (round2 Task 2).
+    ///
+    /// Visibility as a derived-table join (round2 Task 2).
     ///
     /// The album scan predicate mixes folder-level checks (the album exists,
-    /// the folder is not excluded) with file-level checks (media type and the
-    /// small-image filter). Splitting them keeps the semantics identical:
+    /// the folder is not in the album's excluded_folders list) with file-level
+    /// checks (media type and the small-image filter). The derived table below
+    /// evaluates the folder-level parts once per folder — they only read
+    /// folder columns, so per-folder evaluation equals the previous per-file
+    /// correlated subqueries — and carries the owning album's
+    /// `file_types` / `small_image_filter` columns so the file-level media
+    /// predicate can be recombined through `vf`.
     ///
-    /// - `visible_folders` holds one row per folder with the folder-level
-    ///   booleans plus the owning album's `file_types` / `small_image_filter`
-    ///   columns (LEFT JOIN: a folder without an album yields NULL columns so
-    ///   the media predicate fails exactly like the original EXISTS did);
-    /// - `visible_companions` materialises the live-photo video ids excluded
-    ///   by the companion rule, computed over primaries that pass the album
-    ///   scan predicate through their folder row.
-    ///
-    /// Both predicates used to run as per-file correlated subqueries; per-
-    /// folder evaluation is equivalent because every folder-level part reads
-    /// folder columns only. The builder currently emits no bind parameters;
-    /// the `params` field is kept so callers can concatenate parameter lists
-    /// uniformly if a future predicate needs binds.
-    pub(crate) fn build_visibility_sql(
-        _params: &QueryParams,
-        _search_index: bool,
-    ) -> Result<VisibilitySql, String> {
-        let album_exists = format!(
-            "EXISTS (SELECT 1 FROM afolders scope_folder
-                JOIN albums scope_album ON scope_album.id = scope_folder.album_id
-                WHERE scope_folder.id = b.id)"
-        );
-        // Self-contained NOT IN form of the album's excluded-folder list,
-        // matching the tail of AFile::album_query_predicate.
-        let folder_allowed = format!(
-            "(b.id NOT IN (
-                SELECT excluded_folder.id FROM afolders excluded_folder
-                JOIN albums excluded_album ON excluded_album.id = excluded_folder.album_id
-                WHERE excluded_album.excluded_folders != '[]'
-                  AND {excluded}
-            ))",
-            excluded = Self::album_folder_excluded_predicate("excluded_folder", "excluded_album"),
-        );
-        let cte = format!(
-            "WITH visible_folders AS (
-                SELECT b.id AS folder_id, b.path,
-                       ({album_exists}) AS album_exists,
-                       ({folder_allowed}) AS folder_allowed,
-                       sa.file_types AS file_types,
-                       sa.small_image_filter AS small_image_filter,
-                       {search_ok} AS search_ok
-                FROM afolders b
-                LEFT JOIN albums sa ON sa.id = b.album_id
-             ),
-             visible_companions AS (
-                SELECT DISTINCT a.live_photo_video_id AS video_id
-                FROM afiles a
-                JOIN visible_folders vf ON a.folder_id = vf.folder_id
-                WHERE a.live_photo_video_id IS NOT NULL
-                  AND vf.album_exists = 1
-                  AND vf.folder_allowed = 1
-                  AND {media}
-             )",
-            album_exists = album_exists,
-            folder_allowed = folder_allowed,
-            search_ok = Self::search_exclusion_condition("b"),
-            media = Self::album_media_predicate("a", "vf"),
-        );
-        Ok(VisibilitySql { cte, params: Vec::new() })
+    /// A derived join was chosen over a WITH prefix on purpose: the statement
+    /// stays a plain SELECT, so [`crate::t_sqlite_paging::defer_page_join`]
+    /// keeps working unchanged. The subquery carries `LIMIT -1` to stop the
+    /// planner flattening it back into per-row expressions (see
+    /// [`crate::t_sqlite_paging::visibility_folder_subquery`]).
+    pub(crate) fn visibility_folder_join() -> String {
+        crate::t_sqlite_paging::visibility_folder_join()
     }
 
-    /// File-level joins/conditions for a query that has the visibility CTE
-    /// attached. Conditions reference the `vf` (visible_folders) alias for
-    /// folder-scoped predicates and recombine the album scan predicate from
-    /// its folder-level booleans plus the file-level media predicate. Bind
-    /// parameters from this builder come AFTER any CTE parameters, in order.
-    pub(crate) fn build_visibility_scoped_parts(
-        params: &QueryParams,
-        _search_index: bool,
-        scope: SearchScope,
-        _file_alias: &str,
-        _folder_scope_alias: &str,
-    ) -> Result<(Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>), String> {
-        let mut joins = Vec::new();
+    /// Scope-wide visibility predicates that only depend on the visibility
+    /// join, not on `QueryParams`. Used by the library-wide counts query,
+    /// which has no user filter at all.
+    pub(crate) fn visibility_core_conditions(scope: SearchScope) -> Vec<String> {
         let mut conditions: Vec<String> = Vec::new();
-        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
-
-        joins.push("JOIN visible_folders vf ON a.folder_id = vf.folder_id".to_string());
-
         if scope.includes_file() {
-            conditions.push(
-                "NOT EXISTS (SELECT 1 FROM visible_companions vc WHERE vc.video_id = a.id)"
-                    .to_string(),
-            );
+            conditions.push(format!(
+                "a.id NOT IN (
+                    SELECT a.live_photo_video_id
+                    FROM afiles a
+                    {folder_join}
+                    WHERE a.live_photo_video_id IS NOT NULL
+                      AND vf.album_exists = 1
+                      AND vf.folder_allowed = 1
+                      AND {media}
+                )",
+                folder_join = Self::visibility_folder_join(),
+                media = Self::album_media_predicate("a", "vf"),
+            ));
         }
 
         if scope.includes_album_filter() {
@@ -391,11 +333,22 @@ impl AFile {
         if scope.includes_search_exclusion() {
             conditions.push("vf.search_ok = 1".to_string());
         }
+        conditions
+    }
+
+    /// File-level conditions that recombine the visibility pieces for one
+    /// scope. Companion exclusion uses the same derived folder table inside
+    /// its NOT IN, so primaries that pass the album scan predicate mark their
+    /// live-photo video files exactly like the legacy rule did.
+    pub(crate) fn build_visibility_conditions(
+        params: &QueryParams,
+        scope: SearchScope,
+    ) -> (Vec<String>, Vec<Box<dyn ToSql>>) {
+        let mut conditions = Self::visibility_core_conditions(scope);
+        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
 
         if scope.includes_folder() && !params.search_all_subfolders.is_empty() {
-            conditions.push(format!(
-                "(vf.path = ? OR vf.path LIKE ? ESCAPE '\\')"
-            ));
+            conditions.push("(vf.path = ? OR vf.path LIKE ? ESCAPE '\\')".to_string());
             sql_params.push(Box::new(params.search_all_subfolders.clone()));
             sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
         }
@@ -405,24 +358,48 @@ impl AFile {
             sql_params.push(Box::new(params.search_folder.clone()));
         }
 
-        Ok((joins, conditions, sql_params))
+        (conditions, sql_params)
     }
 
-    pub(crate) fn build_scoped_search_parts(
+    /// Scoped conditions composed from the visibility derived join: the same
+    /// tuple shape as [`Self::build_scoped_search_parts`], with the folder-
+    /// level subqueries replaced by the per-folder derived table.
+    pub(crate) fn build_scoped_search_parts_visibility(
         params: &QueryParams,
         search_index: bool,
         scope: SearchScope,
-        folder_alias: &str,
+    ) -> (Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>) {
+        let mut joins = vec![Self::visibility_folder_join()];
+        let mut conditions: Vec<String> = Vec::new();
+        let (visibility_conditions, mut sql_params) =
+            Self::build_visibility_conditions(params, scope);
+        conditions.extend(visibility_conditions);
+
+        let include_file = scope.includes_file();
+        let (file_joins, file_conditions, file_params) =
+            Self::build_file_level_conditions(params, search_index, include_file);
+        joins.extend(file_joins);
+        conditions.extend(file_conditions);
+        sql_params.extend(file_params);
+
+        (joins, conditions, sql_params)
+    }
+
+    /// Conditions that only read `a.*` columns (plus their own private sub-
+    /// queries) and the optional `faces` join: text search, media kind,
+    /// dates, gear, location, GPS, favourite/rating/culling, tags, person
+    /// and scene. Shared by the legacy scoped builder and the visibility
+    /// builder so the two paths cannot drift.
+    pub(crate) fn build_file_level_conditions(
+        params: &QueryParams,
+        search_index: bool,
+        include_file: bool,
     ) -> (Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>) {
         let mut joins = Vec::new();
         let mut conditions: Vec<String> = Vec::new();
         let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
-        let include_file = scope.includes_file();
-        let include_folder = scope.includes_folder();
-
-        if include_file {
-            conditions.push(Self::live_photo_companion_exclusion_condition());
-        }
+        let _ = search_index;
+        let _ = include_file;
 
         if include_file && !params.search_file_name.is_empty() {
             let columns = [
@@ -463,22 +440,6 @@ impl AFile {
             if let Some(condition) = Self::build_browser_file_type_condition(params.search_file_type) {
                 conditions.push(condition);
             }
-        }
-
-        if scope.includes_album_filter() {
-            Self::append_album_filter(&mut conditions);
-        }
-
-        if include_folder && !params.search_all_subfolders.is_empty() {
-            // Match path that starts with search_folder followed by '/' or end of string
-            conditions.push(format!("({folder_alias}.path = ? OR {folder_alias}.path LIKE ? ESCAPE '\\')"));
-            sql_params.push(Box::new(params.search_all_subfolders.clone()));
-            sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
-        }
-
-        if include_folder && !params.search_folder.is_empty() {
-            conditions.push(format!("({folder_alias}.path = ?)"));
-            sql_params.push(Box::new(params.search_folder.clone()));
         }
 
         if include_file {
@@ -616,6 +577,49 @@ impl AFile {
             );
             sql_params.push(Box::new(params.scene_id));
         }
+        }
+
+
+        (joins, conditions, sql_params)
+    }
+
+    pub(crate) fn build_scoped_search_parts(
+        params: &QueryParams,
+        search_index: bool,
+        scope: SearchScope,
+        folder_alias: &str,
+    ) -> (Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>) {
+        let mut joins = Vec::new();
+        let mut conditions: Vec<String> = Vec::new();
+        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
+        let include_file = scope.includes_file();
+        let include_folder = scope.includes_folder();
+
+        if include_file {
+            conditions.push(Self::live_photo_companion_exclusion_condition());
+        }
+
+        let (file_joins, file_conditions, file_sql_params) =
+            Self::build_file_level_conditions(params, search_index, include_file);
+        joins.extend(file_joins);
+        conditions.extend(file_conditions);
+        sql_params.extend(file_sql_params);
+
+        if scope.includes_album_filter() {
+            Self::append_album_filter(&mut conditions);
+        }
+
+        if include_folder && !params.search_all_subfolders.is_empty() {
+            conditions.push(format!(
+                "({folder_alias}.path = ? OR {folder_alias}.path LIKE ? ESCAPE '\\')"
+            ));
+            sql_params.push(Box::new(params.search_all_subfolders.clone()));
+            sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
+        }
+
+        if include_folder && !params.search_folder.is_empty() {
+            conditions.push(format!("({folder_alias}.path = ?)"));
+            sql_params.push(Box::new(params.search_folder.clone()));
         }
 
         if scope.includes_search_exclusion() {
@@ -1543,20 +1547,15 @@ mod visibility_equivalence_tests {
         ids
     }
 
-    /// New path: shared visibility CTE + scoped conditions.
-    fn cte_ids(params: &QueryParams) -> Vec<i64> {
-        let visibility = AFile::build_visibility_sql(params, false).unwrap();
-        let (joins, conditions, mut sql_params) = AFile::build_visibility_scoped_parts(
-            params, false, SearchScope::Full, "a", "vf",
-        )
-        .unwrap();
-        assert!(visibility.params.is_empty(), "CTE binds are reserved");
+    /// New path: visibility derived join + scoped conditions.
+    fn visibility_ids(params: &QueryParams) -> Vec<i64> {
+        let (joins, conditions, sql_params) =
+            AFile::build_scoped_search_parts_visibility(params, false, SearchScope::Full);
         let sql = format!(
-            "{cte} SELECT a.id FROM afiles a
+            "SELECT a.id FROM afiles a
              LEFT JOIN afolders b ON a.folder_id = b.id
              LEFT JOIN albums c ON b.album_id = c.id
              {joins}{where_clause}",
-            cte = visibility.cte,
             joins = joins.iter().map(|j| format!(" {j}")).collect::<String>(),
             where_clause = if conditions.is_empty() {
                 String::new()
@@ -1581,7 +1580,7 @@ mod visibility_equivalence_tests {
         let _f = Fixture::new();
         seed();
         let params = base_params();
-        assert_eq!(legacy_ids(&params), cte_ids(&params));
+        assert_eq!(legacy_ids(&params), visibility_ids(&params));
     }
 
     #[test]
@@ -1590,10 +1589,200 @@ mod visibility_equivalence_tests {
         seed();
         let mut subtree = base_params();
         subtree.search_all_subfolders = "keep".to_string();
-        assert_eq!(legacy_ids(&subtree), cte_ids(&subtree));
+        assert_eq!(legacy_ids(&subtree), visibility_ids(&subtree));
 
         let mut exact = base_params();
         exact.search_folder = "small".to_string();
-        assert_eq!(legacy_ids(&exact), cte_ids(&exact));
+        assert_eq!(legacy_ids(&exact), visibility_ids(&exact));
+    }
+
+    /// Legacy bulk SQL composed from the old per-file correlated predicates.
+    fn legacy_scalar_sql(select: &str, tail: &str, params: &QueryParams) -> (String, Vec<Box<dyn ToSql>>) {
+        let (joins, conditions, sql_params) =
+            AFile::build_scoped_search_parts(params, false, SearchScope::Full, "b");
+        let sql = format!(
+            "{select} FROM afiles a
+             LEFT JOIN afolders b ON a.folder_id = b.id
+             LEFT JOIN albums c ON b.album_id = c.id
+             {joins}{where_clause}{tail}",
+            joins = joins.iter().map(|j| format!(" {j}")).collect::<String>(),
+            where_clause = if conditions.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", conditions.join(" AND "))
+            },
+        );
+        (sql, sql_params)
+    }
+
+    fn matrix() -> Vec<(&'static str, QueryParams)> {
+        let mut cases = vec![("all", base_params())];
+        let mut p = base_params();
+        p.is_favorite = true;
+        cases.push(("favorite", p));
+        let mut p = base_params();
+        p.rating = 0;
+        cases.push(("unrated", p));
+        let mut p = base_params();
+        p.search_file_type = 1;
+        cases.push(("photos", p));
+        let mut p = base_params();
+        p.search_file_type = 2;
+        cases.push(("videos", p));
+        let mut p = base_params();
+        p.search_folder = "small".to_string();
+        cases.push(("folder_small", p));
+        let mut p = base_params();
+        p.search_all_subfolders = "keep".to_string();
+        cases.push(("subtree_keep", p));
+        let mut p = base_params();
+        p.start_date = 1;
+        p.end_date = 2_000_000_000;
+        cases.push(("date_range", p));
+        cases
+    }
+
+    fn legacy_count_and_sum(params: &QueryParams) -> (i64, i64) {
+        let (sql, sql_params) = legacy_scalar_sql(
+            "SELECT COUNT(*), COALESCE(SUM(a.size + COALESCE((SELECT size FROM afiles WHERE id = a.live_photo_video_id), 0)), 0)",
+            "",
+            params,
+        );
+        let final_params: Vec<&dyn rusqlite::ToSql> =
+            sql_params.iter().map(|p| p.as_ref() as &dyn rusqlite::ToSql).collect();
+        let conn = open_conn().unwrap();
+        conn.query_row(&sql, &final_params[..], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    }
+
+    fn legacy_visible_counts() -> crate::t_sqlite::LibraryVisibleCounts {
+        let conn = open_conn().unwrap();
+        let today = chrono::Local::now().format("%m-%d").to_string();
+        let query = format!(
+            "SELECT COUNT(*),
+                COALESCE(SUM(a.is_favorite=1),0),
+                COALESCE(SUM(strftime('%m-%d',a.taken_date,'unixepoch','localtime')=?1),0),
+                COALESCE(SUM(a.rating>0),0),
+                COALESCE(SUM(a.rating=0),0),
+                COALESCE(SUM(a.rating=1),0),
+                COALESCE(SUM(a.rating=2),0),
+                COALESCE(SUM(a.rating=3),0),
+                COALESCE(SUM(a.rating=4),0),
+                COALESCE(SUM(a.rating=5),0),
+                COALESCE(SUM(a.culling_flag=1),0),
+                COALESCE(SUM(a.culling_flag=2),0),
+                COALESCE(SUM(a.culling_flag=0),0),
+                COALESCE(SUM(a.added_at >= ?2),0)
+             FROM afiles a JOIN afolders b ON b.id=a.folder_id
+             WHERE {} AND {}{}",
+            AFile::search_exclusion_condition("b"),
+            AFile::live_photo_companion_exclusion_condition(),
+            AFile::album_filter_sql("a")
+        );
+        conn.query_row(
+            &query,
+            rusqlite::params![today, chrono::Utc::now().timestamp() - 30 * 24 * 60 * 60],
+            |r| {
+                Ok(crate::t_sqlite::LibraryVisibleCounts {
+                    all: r.get(0)?,
+                    favorite: r.get(1)?,
+                    today: r.get(2)?,
+                    rated: r.get(3)?,
+                    unrated: r.get(4)?,
+                    rating_1: r.get(5)?,
+                    rating_2: r.get(6)?,
+                    rating_3: r.get(7)?,
+                    rating_4: r.get(8)?,
+                    rating_5: r.get(9)?,
+                    pick: r.get(10)?,
+                    reject: r.get(11)?,
+                    unreviewed: r.get(12)?,
+                    recently_added: r.get(13)?,
+                })
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn count_files_and_visible_counts_match_legacy_sql() {
+        let _f = Fixture::new();
+        seed();
+        open_conn().unwrap().execute_batch(
+            "UPDATE afiles SET is_favorite = 1, rating = 4, added_at = strftime('%s','now') WHERE name = 'keep/a.jpg';
+             UPDATE afiles SET rating = 2, culling_flag = 1 WHERE name = 'small/tiny.jpg';
+             UPDATE afiles SET culling_flag = 2 WHERE name = 'keep/video.mov';",
+        )
+        .unwrap();
+        for (label, params) in matrix() {
+            let expected_ids = legacy_ids(&params);
+            let actual_ids = AFile::get_query_file_ids(&params).unwrap();
+            let mut sorted = actual_ids.clone();
+            sorted.sort();
+            assert_eq!(sorted, expected_ids, "{label}: file ids");
+
+            let expected_count = legacy_count_and_sum(&params);
+            let actual_count = AFile::get_query_count_and_sum(&params).unwrap();
+            assert_eq!(actual_count, expected_count, "{label}: count and sum");
+
+            let all_files = AFile::get_query_files(&params, 0, 0).unwrap();
+            assert_eq!(all_files.len(), expected_ids.len(), "{label}: full list size");
+            let page = AFile::get_query_files(&params, 1, 2).unwrap();
+            assert!(page.len() <= 2, "{label}: page size");
+            for file in &page {
+                assert!(expected_ids.contains(&file.id.unwrap()), "{label}: page member");
+            }
+        }
+        let actual_counts = AFile::get_library_visible_counts(None).unwrap();
+        let expected_counts = legacy_visible_counts();
+        assert_eq!(
+            serde_json::to_value(&actual_counts).unwrap(),
+            serde_json::to_value(&expected_counts).unwrap()
+        );
+    }
+
+    #[test]
+    fn bulk_query_plans_materialise_visibility_once() {
+        let _f = Fixture::new();
+        seed();
+        let params = base_params();
+        let conn = open_conn().unwrap();
+        let (joins, where_clause, sql_params) =
+            AFile::build_search_query_parts_with_index(&params, false);
+
+        let count_sql = format!("{}{}{}", AFile::build_count_query(), joins, where_clause);
+        let mut list_sql = AFile::build_base_query();
+        list_sql.push_str(&joins);
+        list_sql.push_str(&where_clause);
+        list_sql.push_str(" ORDER BY a.taken_date ASC, a.id ASC LIMIT ? OFFSET ?");
+
+        let count_binds: Vec<&dyn ToSql> = sql_params.iter().map(|p| p.as_ref() as &dyn ToSql).collect();
+        let limit = -1i64;
+        let offset = 0i64;
+        let mut list_binds = count_binds.clone();
+        list_binds.push(&limit);
+        list_binds.push(&offset);
+
+        for (label, sql, binds) in [
+            ("count", count_sql.as_str(), count_binds),
+            ("list", list_sql.as_str(), list_binds),
+        ] {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(&binds[..], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let plan = plan.join("\n");
+            assert!(
+                plan.contains("MATERIALIZE vf") || plan.contains("CO-ROUTINE vf"),
+                "{label}: visibility table must be built once: {plan}"
+            );
+            assert!(!plan.contains("SCAN primary_file"), "{label}: {plan}");
+            assert!(
+                !plan.contains("CORRELATED SCALAR SUBQUERY 13"),
+                "{label}: visibility join was flattened back into per-row expressions: {plan}"
+            );
+        }
     }
 }

@@ -28,6 +28,8 @@ impl AFile {
 
     pub(super) fn get_library_visible_counts_on(conn: &Connection) -> Result<LibraryVisibleCounts, String> {
         let today = chrono::Local::now().format("%m-%d").to_string();
+        let joins = Self::visibility_folder_join();
+        let conditions = Self::visibility_core_conditions(crate::t_sqlite_query::SearchScope::Full);
         let query = format!(
             "SELECT COUNT(*),
                 COALESCE(SUM(a.is_favorite=1),0),
@@ -43,11 +45,9 @@ impl AFile {
                 COALESCE(SUM(a.culling_flag=2),0),
                 COALESCE(SUM(a.culling_flag=0),0),
                 COALESCE(SUM(a.added_at >= ?2),0)
-             FROM afiles a JOIN afolders b ON b.id=a.folder_id
-             WHERE {} AND {}{}",
-            Self::search_exclusion_condition("b"),
-            Self::live_photo_companion_exclusion_condition(),
-            Self::album_filter_sql("a")
+             FROM afiles a {joins}
+             WHERE {}",
+            conditions.join(" AND ")
         );
         conn.query_row(
             &query,
