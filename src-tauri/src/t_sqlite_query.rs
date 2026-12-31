@@ -15,7 +15,9 @@ use crate::t_sqlite::{
     open_conn, subtree_like_pattern, AFile, ATimeLine, QueryGroup, QueryParams, SmartQueryParams,
 };
 
-/// Which predicates a scoped search builder should emit.
+/// Which predicates a scoped search builder should emit. `FolderOnly` and
+/// `FileOnly` remain for the legacy builder used as the equivalence oracle.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchScope {
     /// Legacy combined file + folder query.
@@ -583,6 +585,7 @@ impl AFile {
         (joins, conditions, sql_params)
     }
 
+    #[cfg(test)]
     pub(crate) fn build_scoped_search_parts(
         params: &QueryParams,
         search_index: bool,
@@ -630,6 +633,14 @@ impl AFile {
     }
 
     pub fn get_query_count_and_sum(params: &QueryParams) -> Result<(i64, i64), String> {
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        if let Some(value) =
+            crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key)
+        {
+            return Ok(value);
+        }
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
 
         let sql = if params.person_id > 0 {
@@ -647,7 +658,9 @@ impl AFile {
         };
 
         let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
-        Self::query_count_and_sum(&sql, &final_params)
+        let value = Self::query_count_and_sum(&sql, &final_params)?;
+        crate::t_sqlite::store_query_count_at(&db_key, revision, cache_key, value);
+        Ok(value)
     }
 
     pub(crate) fn query_groups(params: &QueryParams) -> Result<Vec<QueryGroup>, String> {

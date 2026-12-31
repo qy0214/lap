@@ -194,48 +194,25 @@ pub(crate) fn query_groups_on(
 }
 
 fn group_cache_key(params: &QueryParams) -> String {
-    let db_key = current_db_key().unwrap_or_default();
-    let normalized = serde_json::to_string(params).unwrap_or_default();
-    format!("{}|{}|{}", catalog_revision(), db_key, normalized)
+    serde_json::to_string(params).unwrap_or_default()
 }
 
-fn cached_groups_for_key(key: &str) -> Option<Vec<QueryGroup>> {
-    GROUP_QUERY_CACHE
-        .lock()
-        .ok()
-        .and_then(|cache| {
-            cache
-                .iter()
-                .find(|(cached_key, _)| cached_key == key)
-                .map(|(_, groups)| groups.clone())
-        })
-}
-
-fn store_cached_groups(key: String, groups: &[QueryGroup]) {
-    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
-        if cache.iter().any(|(cached_key, _)| *cached_key == key) {
-            return;
-        }
-        if cache.len() >= GROUP_QUERY_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.push((key, groups.to_vec()));
-    }
-}
-
-/// Cached group aggregates keyed by catalog revision, database identity and
+/// Cached group aggregates keyed by database identity, catalog revision and
 /// normalized query parameters. Bounded to [`GROUP_QUERY_CACHE_LIMIT`] entries
-/// and cleared on every catalog write / library switch.
+/// (LRU); a catalog write bumps the revision so old entries stop matching
+/// without clearing the cache, and library switches clear it.
 pub(crate) fn cached_query_groups_on(
     conn: &Connection,
     params: &QueryParams,
 ) -> Result<Vec<QueryGroup>, String> {
+    let db_key = catalog_db_key();
+    let revision = catalog_revision();
     let key = group_cache_key(params);
-    if let Some(groups) = cached_groups_for_key(&key) {
+    if let Some(groups) = cached_group_query_at(&db_key, revision, &key) {
         return Ok(groups);
     }
     let groups = query_groups_on(conn, params)?;
-    store_cached_groups(key, &groups);
+    store_group_query_at(&db_key, revision, key, groups.clone());
     Ok(groups)
 }
 

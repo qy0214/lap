@@ -2273,7 +2273,7 @@ pub struct ImageSearchParams {
     pub file_type: i64, // file type bitmask (0=all, 1=image, 2=video, 4=raw)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryVisibleCounts {
     pub all: i64,
@@ -3172,7 +3172,83 @@ fn create_conn() -> Result<(String, Connection), String> {
 
 static CATALOG_REVISION: AtomicU64 = AtomicU64::new(1);
 pub(crate) const GROUP_QUERY_CACHE_LIMIT: usize = 16;
-pub(crate) static GROUP_QUERY_CACHE: Mutex<Vec<(String, Vec<QueryGroup>)>> = Mutex::new(Vec::new());
+pub(crate) const COUNT_QUERY_CACHE_LIMIT: usize = 64;
+pub(crate) const VISIBLE_COUNT_CACHE_LIMIT: usize = 16;
+
+/// Bounded cache whose entries are tagged with `(db_key, revision, key)`.
+/// A catalog write bumps the revision, which logically invalidates every
+/// older entry without clearing memory (the next insert naturally evicts the
+/// oldest entry). Access is serialised by the `Mutex` wrapping each cache;
+/// callers clone the value out and never hold the lock while running SQL.
+pub(crate) struct RevisionCache<T> {
+    entries: Vec<(String, u64, String, T)>,
+    limit: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl<T> RevisionCache<T> {
+    pub(crate) const fn new(limit: usize) -> Self {
+        Self { entries: Vec::new(), limit, hits: 0, misses: 0 }
+    }
+
+    /// Look up an entry; a hit moves it to the most-recent position.
+    pub(crate) fn get(&mut self, db_key: &str, revision: u64, key: &str) -> Option<&T> {
+        let found = self
+            .entries
+            .iter()
+            .position(|(db, rev, k, _)| db == db_key && *rev == revision && k == key);
+        match found {
+            Some(pos) => {
+                let entry = self.entries.remove(pos);
+                self.entries.push(entry);
+                self.hits += 1;
+                self.entries.last().map(|entry| &entry.3)
+            }
+            None => {
+                self.misses += 1;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn insert(&mut self, db_key: String, revision: u64, key: String, value: T) {
+        if self.limit == 0 {
+            return;
+        }
+        self.entries
+            .retain(|(db, _, k, _)| !(db == &db_key && k == &key));
+        while self.entries.len() >= self.limit {
+            self.entries.remove(0);
+        }
+        self.entries.push((db_key, revision, key, value));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn misses(&self) -> u64 {
+        self.misses
+    }
+}
+
+pub(crate) static GROUP_QUERY_CACHE: Mutex<RevisionCache<Vec<QueryGroup>>> =
+    Mutex::new(RevisionCache::new(GROUP_QUERY_CACHE_LIMIT));
+pub(crate) static COUNT_QUERY_CACHE: Mutex<RevisionCache<(i64, i64)>> =
+    Mutex::new(RevisionCache::new(COUNT_QUERY_CACHE_LIMIT));
+pub(crate) static VISIBLE_COUNT_CACHE: Mutex<RevisionCache<LibraryVisibleCounts>> =
+    Mutex::new(RevisionCache::new(VISIBLE_COUNT_CACHE_LIMIT));
 
 /// Monotonic catalog revision; bumped after any write that can change which
 /// files or groups a query returns.
@@ -3180,11 +3256,16 @@ pub fn catalog_revision() -> u64 {
     CATALOG_REVISION.load(Ordering::Relaxed)
 }
 
+/// Invalidate every cached query result. Only the revision moves: caches are
+/// not cleared (no thundering-herd rebuild storms after every write batch);
+/// stale entries are ignored on read and evicted by capacity.
 pub(crate) fn bump_catalog_revision() {
     CATALOG_REVISION.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
-        cache.clear();
-    }
+}
+
+/// Stable identity of the current catalog, used as the cache key.
+pub(crate) fn catalog_db_key() -> String {
+    current_db_key().unwrap_or_default()
 }
 
 /// Drop idle pooled connections so SQLite can reclaim WAL frames, without
@@ -3200,7 +3281,76 @@ pub(crate) fn clear_conn_pool() {
     if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
         cache.clear();
     }
+    if let Ok(mut cache) = COUNT_QUERY_CACHE.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = VISIBLE_COUNT_CACHE.lock() {
+        cache.clear();
+    }
     invalidate_search_index_cache();
+}
+
+/// Group rows cache, keyed by `(db_key, revision, normalized params)`.
+pub(crate) fn cached_group_query_at(db_key: &str, revision: u64, key: &str) -> Option<Vec<QueryGroup>> {
+    GROUP_QUERY_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(db_key, revision, key).cloned())
+}
+
+pub(crate) fn store_group_query_at(db_key: &str, revision: u64, key: String, groups: Vec<QueryGroup>) {
+    // Never write a result computed under an older revision as if it were
+    // fresh: if a write landed meanwhile the next read will just miss.
+    if catalog_revision() != revision {
+        return;
+    }
+    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
+        cache.insert(db_key.to_string(), revision, key, groups);
+    }
+}
+
+/// `(count, sum)` cache for the current query parameters.
+pub(crate) fn cached_query_count_at(db_key: &str, revision: u64, key: &str) -> Option<(i64, i64)> {
+    COUNT_QUERY_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(db_key, revision, key).copied())
+}
+
+pub(crate) fn store_query_count_at(db_key: &str, revision: u64, key: String, value: (i64, i64)) {
+    if catalog_revision() != revision {
+        return;
+    }
+    if let Ok(mut cache) = COUNT_QUERY_CACHE.lock() {
+        cache.insert(db_key.to_string(), revision, key, value);
+    }
+}
+
+/// Sidebar visible counts for the current library (includes the "today"
+/// bucket, so the key carries the local date).
+pub(crate) fn cached_visible_counts_at(
+    db_key: &str,
+    revision: u64,
+    key: &str,
+) -> Option<LibraryVisibleCounts> {
+    VISIBLE_COUNT_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(db_key, revision, key).cloned())
+}
+
+pub(crate) fn store_visible_counts_at(
+    db_key: &str,
+    revision: u64,
+    key: String,
+    value: LibraryVisibleCounts,
+) {
+    if catalog_revision() != revision {
+        return;
+    }
+    if let Ok(mut cache) = VISIBLE_COUNT_CACHE.lock() {
+        cache.insert(db_key.to_string(), revision, key, value);
+    }
 }
 
 /// Cached answer of "does the current catalog have the FTS5 search index",
@@ -6154,7 +6304,7 @@ mod wal_tests {
         {
             let mut cache = GROUP_QUERY_CACHE.lock().unwrap();
             cache.clear();
-            cache.push(("sentinel".to_string(), Vec::new()));
+            cache.insert("sentinel".to_string(), 1, "k".to_string(), Vec::new());
         }
         {
             let mut cache = SEARCH_INDEX_CACHE.lock().unwrap();
@@ -6180,7 +6330,7 @@ mod wal_tests {
             "release_idle_connections must keep SEARCH_INDEX_CACHE"
         );
         clear_conn_pool();
-        assert!(GROUP_QUERY_CACHE.lock().unwrap().is_empty());
+        assert_eq!(GROUP_QUERY_CACHE.lock().unwrap().len(), 0);
         assert!(SEARCH_INDEX_CACHE.lock().unwrap().is_none());
     }
 
@@ -6874,5 +7024,70 @@ mod thumb_store_integration_tests {
             size_after < size_before,
             "VACUUM must shrink the main catalog file in WAL mode: {size_before} -> {size_after}"
         );
+    }
+
+
+    fn empty_visible_counts() -> LibraryVisibleCounts {
+        LibraryVisibleCounts {
+            all: 0, favorite: 0, today: 0, rated: 0, unrated: 0, recently_added: 0,
+            rating_1: 0, rating_2: 0, rating_3: 0, rating_4: 0, rating_5: 0,
+            pick: 0, reject: 0, unreviewed: 0,
+        }
+    }
+
+    #[test]
+    fn revision_cache_hits_promote_and_revision_or_db_key_misses() {
+        let mut cache: RevisionCache<Vec<u32>> = RevisionCache::new(2);
+        cache.insert("db".to_string(), 1, "a".to_string(), vec![1]);
+        cache.insert("db".to_string(), 1, "b".to_string(), vec![2]);
+        assert_eq!(cache.get("db", 1, "a"), Some(&vec![1]));
+        assert_eq!(cache.hits(), 1);
+        // "a" was promoted; inserting "c" must evict "b" (the oldest).
+        cache.insert("db".to_string(), 1, "c".to_string(), vec![3]);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get("db", 1, "b"), None);
+        assert_eq!(cache.misses(), 1);
+        assert_eq!(cache.get("db", 1, "a"), Some(&vec![1]));
+        // A new revision misses without clearing the stored entries.
+        assert_eq!(cache.get("db", 2, "a"), None);
+        assert_eq!(cache.len(), 2);
+        // Another database identity never matches.
+        assert_eq!(cache.get("other", 1, "a"), None);
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn bump_invalidates_query_caches_without_clearing_and_clear_pool_clears() {
+        GROUP_QUERY_CACHE.lock().unwrap().clear();
+        COUNT_QUERY_CACHE.lock().unwrap().clear();
+        VISIBLE_COUNT_CACHE.lock().unwrap().clear();
+        let revision = catalog_revision();
+        store_group_query_at("db", revision, "k".to_string(), Vec::new());
+        store_query_count_at("db", revision, "k".to_string(), (1, 2));
+        store_visible_counts_at("db", revision, "k".to_string(), empty_visible_counts());
+        assert!(cached_group_query_at("db", revision, "k").is_some());
+        assert_eq!(cached_query_count_at("db", revision, "k"), Some((1, 2)));
+        assert!(cached_visible_counts_at("db", revision, "k").is_some());
+
+        bump_catalog_revision();
+        let bumped = catalog_revision();
+        assert!(bumped > revision);
+        assert!(cached_group_query_at("db", bumped, "k").is_none());
+        assert_eq!(cached_query_count_at("db", bumped, "k"), None);
+        assert!(cached_visible_counts_at("db", bumped, "k").is_none());
+        // Logical invalidation only: stale entries stay resident until capacity
+        // evicts them, so a write storm cannot cause a rebuild storm.
+        assert_eq!(GROUP_QUERY_CACHE.lock().unwrap().len(), 1);
+        assert_eq!(COUNT_QUERY_CACHE.lock().unwrap().len(), 1);
+        assert_eq!(VISIBLE_COUNT_CACHE.lock().unwrap().len(), 1);
+        // A result computed under the old revision is never stored as fresh.
+        store_query_count_at("db", revision, "late".to_string(), (9, 9));
+        assert_eq!(cached_query_count_at("db", bumped, "late"), None);
+
+        clear_conn_pool();
+        assert_eq!(GROUP_QUERY_CACHE.lock().unwrap().len(), 0);
+        assert_eq!(COUNT_QUERY_CACHE.lock().unwrap().len(), 0);
+        assert_eq!(VISIBLE_COUNT_CACHE.lock().unwrap().len(), 0);
     }
 }

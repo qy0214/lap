@@ -22,8 +22,18 @@ impl AFile {
             ).map_err(|e| e.to_string())?;
             return Self::get_library_visible_counts_on(&conn);
         }
+        // Sidebar counts for the current catalog are hot: key them by db,
+        // revision and local date (the "today" bucket depends on the clock).
+        let revision = catalog_revision();
+        let db_key = catalog_db_key();
+        let key = format!("visible|{}", chrono::Local::now().format("%Y-%m-%d"));
+        if let Some(value) = cached_visible_counts_at(&db_key, revision, &key) {
+            return Ok(value);
+        }
         let conn = open_conn()?;
-        Self::get_library_visible_counts_on(&conn)
+        let value = Self::get_library_visible_counts_on(&conn)?;
+        store_visible_counts_at(&db_key, revision, key, value.clone());
+        Ok(value)
     }
 
     pub(super) fn get_library_visible_counts_on(conn: &Connection) -> Result<LibraryVisibleCounts, String> {
