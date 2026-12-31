@@ -663,7 +663,7 @@ test('album selection refresh is not duplicated by the accessibility event', () 
   let refreshes = 0;
   const deps = { libConfig, config, SIDEBAR: { ALBUM: 1 }, selectedItemIndex: ref(7),
     gridViewRef: ref({ getScrollTop: () => 320 }), pendingRestoreScrollTop: ref(null),
-    updateContent: () => refreshes++ };
+    scheduleContentEventRefresh: () => refreshes++ };
   const onAccess = new Function(...Object.keys(deps),
     'let pendingInitialSelectedIndex = -1; let hasRestoredInitialSelection = true; ' +
     ts.transpile('const handler = ' + handler, { target: ts.ScriptTarget.ES2022 }) + '; return handler;')(...Object.values(deps));

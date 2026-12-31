@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   CoalescedRefresh,
+  CoalescedUpdater,
   ContentQueryActivation,
+  ContentQueryCoordinator,
   GroupedQueryCoordinator,
   folderViewQueryParams,
   hasFolderSyncChanges,
@@ -193,4 +195,204 @@ test('Content.vue wires initialization gate, query coordinator and coalesced fol
   assert.ok(source.includes('new CoalescedRefresh'));
   assert.ok(source.includes('hasFolderSyncChanges(syncResult)'));
   assert.ok(source.includes('cancelFolderRefreshers()'));
+});
+
+function createContentCoordinator(overrides = {}) {
+  const calls = { files: [], count: [], fileIds: [], position: [], cancelled: [] };
+  const blockers = { files: [], count: [], fileIds: [], position: [] };
+  const coordinator = new ContentQueryCoordinator({
+    fetchFiles: (params, offset, limit, requestId) => {
+      calls.files.push({ params, offset, limit, requestId });
+      const blocker = deferred();
+      blockers.files.push(blocker);
+      return blocker.promise;
+    },
+    fetchCount: (params, requestId) => {
+      calls.count.push({ params, requestId });
+      const blocker = deferred();
+      blockers.count.push(blocker);
+      return blocker.promise;
+    },
+    fetchFileIds: (params, requestId) => {
+      calls.fileIds.push({ params, requestId });
+      const blocker = deferred();
+      blockers.fileIds.push(blocker);
+      return blocker.promise;
+    },
+    fetchPosition: (params, fileId, requestId) => {
+      calls.position.push({ params, fileId, requestId });
+      const blocker = deferred();
+      blockers.position.push(blocker);
+      return blocker.promise;
+    },
+    cancelQuery: (requestId) => { calls.cancelled.push(requestId); },
+    ...overrides,
+  });
+  return { coordinator, calls, blockers };
+}
+
+test('ContentQueryCoordinator single-flights identical slices and shares a generation across offsets', async () => {
+  const { coordinator, calls, blockers } = createContentCoordinator();
+  const params = { sortType: 0, searchFolder: '/photos/A' };
+  const first = coordinator.requestFiles(params, 0, 50);
+  const second = coordinator.requestFiles({ ...params, randomSeed: 7 }, 0, 50);
+  assert.equal(first, second);
+  assert.equal(calls.files.length, 1);
+  const third = coordinator.requestFiles(params, 50, 50);
+  assert.equal(calls.files.length, 2);
+  assert.equal(calls.files[0].requestId, 'content-files-1');
+  assert.equal(calls.files[1].requestId, 'content-files-2');
+  assert.deepEqual(calls.cancelled, []);
+  blockers.files[0].resolve([{ id: 1 }]);
+  blockers.files[1].resolve([{ id: 2 }]);
+  assert.deepEqual(await Promise.all([first, third]), [[{ id: 1 }], [{ id: 2 }]]);
+});
+
+test('ContentQueryCoordinator cancels the previous fingerprint and drops stale results', async () => {
+  const events = [];
+  const blockers = [];
+  const { coordinator } = createContentCoordinator({
+    fetchFiles: (params, offset, limit, requestId) => {
+      events.push(`fetch:${requestId}`);
+      const blocker = deferred();
+      blockers.push(blocker);
+      return blocker.promise;
+    },
+    cancelQuery: (requestId) => {
+      events.push(`cancel:${requestId}`);
+      return Promise.reject(new Error('cancel failed'));
+    },
+  });
+  const oldRequest = coordinator.requestFiles({ searchFolder: '/old' }, 0, 50);
+  const newRequest = coordinator.requestFiles({ searchFolder: '/new' }, 0, 50);
+  assert.deepEqual(events, [
+    'fetch:content-files-1',
+    'cancel:content-files-1',
+    'fetch:content-files-2',
+  ]);
+  blockers[1].resolve([{ id: 'new' }]);
+  assert.deepEqual(await newRequest, [{ id: 'new' }]);
+  blockers[0].resolve([{ id: 'old' }]);
+  assert.equal(await oldRequest, null);
+});
+
+test('ContentQueryCoordinator survives a throwing cancelQuery', async () => {
+  const blockers = [];
+  const { coordinator } = createContentCoordinator({
+    fetchFiles: (params, offset, limit, requestId) => {
+      const blocker = deferred();
+      blockers.push(blocker);
+      return blocker.promise;
+    },
+    cancelQuery: () => { throw new Error('sync cancel failure'); },
+  });
+  const oldRequest = coordinator.requestFiles({ searchFolder: '/old' }, 0, 50);
+  const newRequest = coordinator.requestFiles({ searchFolder: '/new' }, 0, 50);
+  blockers[1].resolve(['fresh']);
+  assert.deepEqual(await newRequest, ['fresh']);
+  blockers[0].resolve(['stale']);
+  assert.equal(await oldRequest, null);
+});
+
+test('ContentQueryCoordinator single-flights count and file id queries and cancels stale ones', async () => {
+  const { coordinator, calls, blockers } = createContentCoordinator();
+  const params = { sortType: 0 };
+  const countA = coordinator.requestCount(params);
+  const countB = coordinator.requestCount({ ...params, randomSeed: 3 });
+  assert.equal(countA, countB);
+  assert.equal(calls.count.length, 1);
+  const idsA = coordinator.requestFileIds(params);
+  const idsB = coordinator.requestFileIds({ ...params, randomSeed: 9 });
+  assert.equal(idsA, idsB);
+  assert.equal(calls.fileIds.length, 1);
+  assert.equal(calls.count[0].requestId, 'content-count-1');
+  assert.equal(calls.fileIds[0].requestId, 'content-fileIds-2');
+  blockers.count[0].resolve([5, 10]);
+  blockers.fileIds[0].resolve([1, 2]);
+  assert.deepEqual(await countA, [5, 10]);
+  assert.deepEqual(await idsA, [1, 2]);
+
+  const staleCount = coordinator.requestCount(params);
+  const nextCount = coordinator.requestCount({ ...params, tagId: 7 });
+  assert.deepEqual(calls.cancelled, [calls.count[1].requestId]);
+  blockers.count[2].resolve([99, 99]);
+  blockers.count[1].resolve([1, 1]);
+  assert.equal(await staleCount, null);
+  assert.deepEqual(await nextCount, [99, 99]);
+
+  const pendingIds = coordinator.requestFileIds({ ...params, tagId: 7 });
+  coordinator.cancelAll();
+  assert.ok(calls.cancelled.includes(calls.fileIds[1].requestId));
+  blockers.fileIds[1].resolve(['late']);
+  assert.equal(await pendingIds, null);
+  const reissued = coordinator.requestFileIds({ ...params, tagId: 7 });
+  assert.equal(calls.fileIds.length, 3);
+  blockers.fileIds[2].resolve(['fresh']);
+  assert.deepEqual(await reissued, ['fresh']);
+});
+
+test('ContentQueryCoordinator cancels a stale grouped position lookup', async () => {
+  const { coordinator, calls, blockers } = createContentCoordinator();
+  const first = coordinator.requestPosition({ groupBy: 2 }, 42);
+  const second = coordinator.requestPosition({ groupBy: 3 }, 42);
+  assert.deepEqual(calls.cancelled, [calls.position[0].requestId]);
+  blockers.position[1].resolve(12);
+  blockers.position[0].resolve(3);
+  assert.equal(await first, null);
+  assert.equal(await second, 12);
+});
+
+test('CoalescedUpdater defaults to a 125ms debounce and merges bursts per key', async () => {
+  const runs = [];
+  const updater = new CoalescedUpdater((key, reason) => { runs.push([key, reason]); });
+  assert.equal(updater.debounceMs, 125);
+  updater.schedule('view-a', 'first');
+  updater.schedule('view-a', 'second');
+  await sleep(60);
+  assert.deepEqual(runs, []);
+  await sleep(110);
+  assert.deepEqual(runs, [['view-a', 'second']]);
+  updater.cancel();
+});
+
+test('CoalescedUpdater keeps keys independent, queues a follow-up while running and honours cancel', async () => {
+  const runs = [];
+  const blockers = [];
+  const updater = new CoalescedUpdater(async (key, reason) => {
+    runs.push([key, reason]);
+    await new Promise(resolve => blockers.push(resolve));
+  }, { debounceMs: 5 });
+  updater.schedule('a', 'a1');
+  updater.schedule('b', 'b1');
+  await sleep(30);
+  assert.deepEqual(runs.slice().sort(), [['a', 'a1'], ['b', 'b1']]);
+  updater.schedule('a', 'a2');
+  updater.schedule('a', 'a3');
+  blockers[0]();
+  blockers[1]();
+  await sleep(20);
+  const aRuns = runs.filter(([key]) => key === 'a');
+  assert.equal(aRuns.length, 2);
+  assert.deepEqual(aRuns[1], ['a', 'a3']);
+  blockers[2]();
+  await sleep(10);
+
+  updater.schedule('c', 'c1');
+  updater.cancel('c');
+  await sleep(30);
+  assert.equal(runs.filter(([key]) => key === 'c').length, 0);
+  updater.cancel();
+});
+
+test('Content.vue routes foreground queries through ContentQueryCoordinator and coalesces event refreshes', () => {
+  const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+  assert.ok(source.includes('new ContentQueryCoordinator'));
+  assert.ok(source.includes('contentQueryCoordinator.requestFiles'));
+  assert.ok(source.includes('contentQueryCoordinator.requestCount'));
+  assert.ok(source.includes('contentQueryCoordinator.requestFileIds'));
+  assert.ok(source.includes('contentQueryCoordinator.requestPosition'));
+  assert.ok(source.includes('contentQueryCoordinator.cancelAll()'));
+  assert.ok(source.includes('new CoalescedUpdater'));
+  assert.ok(source.includes('contentEventRefreshUpdater.cancel()'));
+  assert.ok(source.includes('libraryTotalRefreshUpdater.cancel()'));
 });

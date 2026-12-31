@@ -64,8 +64,7 @@ pub(crate) mod scan_pipeline;
 // Thumbnail storage and cache maintenance, split out to keep this module navigable.
 mod thumb;
 pub(crate) use thumb::{
-    flush_pending_thumb_upserts, pending_thumb_upsert_count, queue_thumb_upsert,
-    THUMB_UPSERT_FLUSH_INTERVAL_MS, THUMB_UPSERT_BATCH_SIZE,
+    flush_pending_thumb_upserts, pending_thumb_upsert_count, THUMB_UPSERT_FLUSH_INTERVAL_MS,
 };
 
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
@@ -7118,7 +7117,7 @@ mod thumb_store_integration_tests {
         let revision_before = catalog_revision();
         let library = AThumb::get_current_library_id();
         for index in 0..3i64 {
-            queue_thumb_upsert(&library, sample_thumb(id, 64 + index));
+            super::thumb::queue_thumb_upsert(&library, sample_thumb(id, 64 + index));
         }
         assert_eq!(pending_thumb_upsert_count(), 3);
         // Queued rows are not in the catalog until flushed...
@@ -7149,8 +7148,8 @@ mod thumb_store_integration_tests {
         flush_pending_thumb_upserts().unwrap();
         let (_fixture, _file, id, _path) = catalog_photo("fk.jpg");
         let library = AThumb::get_current_library_id();
-        queue_thumb_upsert(&library, sample_thumb(id, 64));
-        queue_thumb_upsert(&library, sample_thumb(9_000_000, 64)); // file row does not exist
+        super::thumb::queue_thumb_upsert(&library, sample_thumb(id, 64));
+        super::thumb::queue_thumb_upsert(&library, sample_thumb(9_000_000, 64)); // file row does not exist
         let written = flush_pending_thumb_upserts().unwrap();
         assert_eq!(written, 1, "only the valid row is written");
         assert_eq!(pending_thumb_upsert_count(), 0, "skipped rows are not retried forever");

@@ -60,3 +60,68 @@ test('cancelQuery and grouped query errors are swallowed and logged', async () =
   await api.cancelQuery('req-2');
   assert.equal(api.errors.length, 2);
 });
+
+function extractApiFunction(name, nextName) {
+  const start = source.indexOf(`export async function ${name}`);
+  const end = source.indexOf(`export async function ${nextName}`, start);
+  assert.ok(start >= 0 && end > start, `${name} range not found`);
+  return source.slice(start, end).replace(/\bexport\s+/g, '');
+}
+
+const queryApiSource = [
+  extractApiFunction('getQueryCountAndSum', 'getLibraryVisibleCounts'),
+  extractApiFunction('getQueryFiles', 'getFilesByIds'),
+  extractApiFunction('getGroupedFilePosition', 'getGroupFileIds'),
+  extractApiFunction('getQueryFileIds', 'getQueryFilePosition'),
+].join('\n');
+
+function createQueryApi(invoke) {
+  const errors = [];
+  const api = new Function(
+    'invoke',
+    'console',
+    `${queryApiSource}\nreturn { getQueryCountAndSum, getQueryFiles, getGroupedFilePosition, getQueryFileIds };`,
+  )(invoke, { error: (...args) => errors.push(args) });
+  return { ...api, errors };
+}
+
+test('query APIs forward requestId only when provided and keep legacy calls unchanged', async () => {
+  const calls = [];
+  const api = createQueryApi(async (command, args) => {
+    calls.push({ command, args });
+    return [{ id: 1 }];
+  });
+  const params = { sortType: 0 };
+  await api.getQueryFiles(params, 0, 50, 'content-files-1');
+  await api.getQueryFiles(params, 0, 50);
+  await api.getQueryCountAndSum(params, 'content-count-2');
+  await api.getQueryCountAndSum(params);
+  await api.getQueryFileIds(params, 'content-fileIds-3');
+  await api.getQueryFileIds(params);
+  await api.getGroupedFilePosition(params, 7, 'content-position-4');
+  await api.getGroupedFilePosition(params, 7);
+  assert.deepEqual(calls, [
+    { command: 'get_query_files', args: { params, offset: 0, limit: 50, requestId: 'content-files-1' } },
+    { command: 'get_query_files', args: { params, offset: 0, limit: 50 } },
+    { command: 'get_query_count_and_sum', args: { params, requestId: 'content-count-2' } },
+    { command: 'get_query_count_and_sum', args: { params } },
+    { command: 'get_query_file_ids', args: { params, requestId: 'content-fileIds-3' } },
+    { command: 'get_query_file_ids', args: { params } },
+    { command: 'get_grouped_file_position', args: { params, fileId: 7, requestId: 'content-position-4' } },
+    { command: 'get_grouped_file_position', args: { params, fileId: 7 } },
+  ]);
+});
+
+test('query APIs return null for cancelled queries and swallow errors', async () => {
+  const cancelled = createQueryApi(async () => null);
+  assert.equal(await cancelled.getQueryFiles({}, 0, 50, 'content-files-1'), null);
+  assert.equal(await cancelled.getQueryCountAndSum({}, 'content-count-2'), null);
+  assert.equal(await cancelled.getQueryFileIds({}, 'content-fileIds-3'), null);
+  assert.equal(await cancelled.getGroupedFilePosition({}, 1, 'content-position-4'), null);
+  const failing = createQueryApi(async () => { throw new Error('boom'); });
+  assert.equal(await failing.getQueryFiles({}, 0, 50, 'content-files-5'), null);
+  assert.equal(await failing.getQueryCountAndSum({}, 'content-count-6'), null);
+  assert.equal(await failing.getQueryFileIds({}, 'content-fileIds-7'), null);
+  assert.equal(await failing.getGroupedFilePosition({}, 1, 'content-position-8'), undefined);
+  assert.equal(failing.errors.length, 4);
+});

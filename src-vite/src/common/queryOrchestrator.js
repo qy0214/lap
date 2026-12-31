@@ -182,6 +182,149 @@ export class GroupedQueryCoordinator {
   }
 }
 
+/**
+ * Coordinates foreground content queries (file slices, count/sum, file ids and
+ * grouped file positions): identical in-flight requests are shared per
+ * fingerprint, a new fingerprint cancels requests of the previous one and
+ * results from an older generation resolve to null so callers can ignore them.
+ */
+export class ContentQueryCoordinator {
+  /**
+   * @param {{
+   *   fetchFiles: (params: any, offset: number, limit: number, requestId: string) => Promise<any>,
+   *   fetchCount: (params: any, requestId: string) => Promise<any>,
+   *   fetchFileIds: (params: any, requestId: string) => Promise<any>,
+   *   fetchPosition?: ((params: any, fileId: number, requestId: string) => Promise<any>) | null,
+   *   cancelQuery?: ((requestId: string) => Promise<any>) | null,
+   *   prefix?: string,
+   * }} options
+   */
+  constructor({ fetchFiles, fetchCount, fetchFileIds, fetchPosition = null, cancelQuery = null, prefix = 'content' }) {
+    this.fetchFiles = fetchFiles;
+    this.fetchCount = fetchCount;
+    this.fetchFileIds = fetchFileIds;
+    this.fetchPosition = fetchPosition;
+    this.cancelQuery = cancelQuery;
+    this.prefix = prefix;
+    this.requestSeq = 0;
+    this.channels = {
+      files: this._createChannel(),
+      count: this._createChannel(),
+      fileIds: this._createChannel(),
+      position: this._createChannel(),
+    };
+  }
+
+  _createChannel() {
+    return { generation: 0, fingerprint: null, inFlight: new Map(), activeRequests: new Map() };
+  }
+
+  requestFiles(params, offset, limit) {
+    const fingerprint = queryFingerprint(params);
+    return this._request('files', fingerprint, `${offset}|${limit}`, (requestId) =>
+      this.fetchFiles(params, offset, limit, requestId));
+  }
+
+  requestCount(params) {
+    const fingerprint = queryFingerprint(params);
+    return this._request('count', fingerprint, '', (requestId) => this.fetchCount(params, requestId));
+  }
+
+  requestFileIds(params) {
+    const fingerprint = queryFingerprint(params);
+    return this._request('fileIds', fingerprint, '', (requestId) => this.fetchFileIds(params, requestId));
+  }
+
+  requestPosition(params, fileId) {
+    const fetchPosition = this.fetchPosition;
+    if (!fetchPosition) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('position', fingerprint, String(fileId), (requestId) =>
+      fetchPosition(params, fileId, requestId));
+  }
+
+  cancelAll() {
+    for (const channel of Object.values(this.channels)) {
+      channel.generation += 1;
+      channel.fingerprint = null;
+      channel.inFlight.clear();
+      for (const requestId of [...channel.activeRequests.keys()]) {
+        this._cancelRequest(requestId);
+      }
+      channel.activeRequests.clear();
+    }
+  }
+
+  _request(channelName, fingerprint, qualifier, invoke) {
+    const channel = this.channels[channelName];
+    const key = qualifier ? `${fingerprint}|${qualifier}` : fingerprint;
+    const existing = channel.inFlight.get(key);
+    if (existing && existing.generation === channel.generation) {
+      return existing.promise;
+    }
+
+    if (channel.fingerprint !== fingerprint) {
+      const previousFingerprint = channel.fingerprint;
+      channel.generation += 1;
+      channel.fingerprint = fingerprint;
+      this._cancelFingerprint(channel, previousFingerprint);
+    }
+
+    const generation = channel.generation;
+    const requestId = `${this.prefix}-${channelName}-${++this.requestSeq}`;
+    /** @type {{ generation: number, fingerprint: string, requestId: string, promise: Promise<any> | null }} */
+    const entry = { generation, fingerprint, requestId, promise: null };
+    let pending;
+    try {
+      pending = invoke(requestId);
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    const promise = Promise.resolve(pending)
+      .then((result) => (entry.generation === channel.generation ? result : null))
+      .catch((error) => {
+        if (entry.generation === channel.generation) throw error;
+        return null;
+      })
+      .finally(() => {
+        const current = channel.inFlight.get(key);
+        if (current && current.requestId === requestId) {
+          channel.inFlight.delete(key);
+        }
+        channel.activeRequests.delete(requestId);
+      });
+    entry.promise = promise;
+    channel.inFlight.set(key, entry);
+    channel.activeRequests.set(requestId, fingerprint);
+    return promise;
+  }
+
+  _cancelFingerprint(channel, fingerprint) {
+    if (fingerprint === null) return;
+    for (const [requestId, requestFingerprint] of [...channel.activeRequests.entries()]) {
+      if (requestFingerprint === fingerprint) {
+        this._cancelRequest(requestId);
+        channel.activeRequests.delete(requestId);
+      }
+    }
+    for (const [key, entry] of [...channel.inFlight.entries()]) {
+      if (entry.fingerprint === fingerprint) {
+        channel.inFlight.delete(key);
+      }
+    }
+  }
+
+  _cancelRequest(requestId) {
+    if (!this.cancelQuery) return;
+    try {
+      const pending = this.cancelQuery(requestId);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch {
+      // Cancellation is best effort; a failed cancel must not break the view.
+    }
+  }
+}
+
 export class CoalescedRefresh {
   constructor(run, { debounceMs = 50 } = {}) {
     this.run = run;
@@ -267,5 +410,15 @@ export class CoalescedRefresh {
       entry.queued = false;
     }
     this.entries.clear();
+  }
+}
+
+/**
+ * Event-driven content refresh coalescer: bursts of catalog/scan/thumbnail
+ * events collapse into a single refresh per view key with a 125 ms debounce.
+ */
+export class CoalescedUpdater extends CoalescedRefresh {
+  constructor(run, { debounceMs = 125 } = {}) {
+    super(run, { debounceMs });
   }
 }

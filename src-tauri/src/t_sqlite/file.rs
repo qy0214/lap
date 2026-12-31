@@ -3579,11 +3579,34 @@ impl AFile {
     // get query count and sum
 
     // get query files
+    pub(crate) fn cancel_requested(
+        cancel: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> bool {
+        cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub fn get_query_files(
         params: &QueryParams,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<Self>, String> {
+        Ok(Self::get_query_files_cancellable(params, offset, limit, None)?.unwrap_or_default())
+    }
+
+    /// Cancellable form of [`Self::get_query_files`]: `Ok(None)` means the
+    /// request was cancelled (before the query or between rows) and no
+    /// partial result is exposed.
+    pub fn get_query_files_cancellable(
+        params: &QueryParams,
+        offset: i64,
+        limit: i64,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Option<Vec<Self>>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
 
         let mut query = Self::build_base_query();
@@ -3606,7 +3629,25 @@ impl AFile {
         let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&resolved_limit);
         final_params.push(&offset);
-        Self::query_files(&query, &final_params)
+
+        let conn = open_conn()?;
+        let deferred = Self::defer_page_join(&query);
+        let sql = deferred.as_deref().unwrap_or(&query);
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(&final_params[..], Self::from_row)
+            .map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        for file in rows {
+            if Self::cancel_requested(&cancel) {
+                return Ok(None);
+            }
+            files.push(file.map_err(|e| e.to_string())?);
+        }
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        Ok(Some(files))
     }
 
     pub(crate) fn append_browser_filters(filters: &BrowserFilters, conditions: &mut Vec<String>) {

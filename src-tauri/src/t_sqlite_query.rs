@@ -632,14 +632,28 @@ impl AFile {
         (joins, conditions, sql_params)
     }
 
+    #[allow(dead_code)]
     pub fn get_query_count_and_sum(params: &QueryParams) -> Result<(i64, i64), String> {
+        Ok(Self::get_query_count_and_sum_cancellable(params, None)?.unwrap_or((0, 0)))
+    }
+
+    /// Cancellable form of [`Self::get_query_count_and_sum`]. The aggregate is
+    /// a single SQL statement, so the flag is checked before and after it;
+    /// `Ok(None)` means cancelled.
+    pub fn get_query_count_and_sum_cancellable(
+        params: &QueryParams,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Option<(i64, i64)>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
         let cache_key = serde_json::to_string(params).unwrap_or_default();
         if let Some(value) =
             crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key)
         {
-            return Ok(value);
+            return Ok(Some(value));
         }
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
 
@@ -660,7 +674,10 @@ impl AFile {
         let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let value = Self::query_count_and_sum(&sql, &final_params)?;
         crate::t_sqlite::store_query_count_at(&db_key, revision, cache_key, value);
-        Ok(value)
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        Ok(Some(value))
     }
 
     pub(crate) fn query_groups(params: &QueryParams) -> Result<Vec<QueryGroup>, String> {
@@ -674,17 +691,31 @@ impl AFile {
 
     /// Resolve a file's index in the flattened grouped result without loading
     /// the ID list for every preceding group.
+    #[allow(dead_code)]
     pub fn get_grouped_file_position(
         params: &QueryParams,
         file_id: i64,
     ) -> Result<Option<i64>, String> {
-        if file_id <= 0 {
+        Ok(Self::get_grouped_file_position_cancellable(params, file_id, None)?.flatten())
+    }
+
+    /// Cancellable form of [`Self::get_grouped_file_position`]: the outer
+    /// `None` means cancelled, `Some(None)` means the file is not in the query.
+    pub fn get_grouped_file_position_cancellable(
+        params: &QueryParams,
+        file_id: i64,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Option<Option<i64>>, String> {
+        if Self::cancel_requested(&cancel) {
             return Ok(None);
+        }
+        if file_id <= 0 {
+            return Ok(Some(None));
         }
         let Some((group_id_expr, _)) =
             Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
         else {
-            return Ok(None);
+            return Ok(Some(None));
         };
 
         let (joins, where_clause, mut sql_params) = Self::build_search_query_parts(params);
@@ -709,25 +740,47 @@ impl AFile {
             .optional()
             .map_err(|e| e.to_string())?;
         let Some(group_id) = group_id else {
-            return Ok(None);
+            return Ok(Some(None));
         };
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
 
         let groups = Self::query_groups(params)?;
         let Some(group_index) = groups.iter().position(|group| group.id == group_id) else {
-            return Ok(None);
+            return Ok(Some(None));
         };
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
         let preceding_count = groups[..group_index]
             .iter()
             .map(|group| group.count)
             .sum::<i64>();
         let group_file_ids = Self::get_group_file_ids(params, &group_id)?;
-        Ok(group_file_ids
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        Ok(Some(group_file_ids
             .iter()
             .position(|id| *id == file_id)
-            .map(|index| preceding_count + index as i64))
+            .map(|index| preceding_count + index as i64)))
     }
 
+    #[allow(dead_code)]
     pub fn get_query_file_ids(params: &QueryParams) -> Result<Vec<i64>, String> {
+        Ok(Self::get_query_file_ids_cancellable(params, None)?.unwrap_or_default())
+    }
+
+    /// Cancellable form of [`Self::get_query_file_ids`]; the row loop checks
+    /// the flag so a superseded request stops early and returns `Ok(None)`.
+    pub fn get_query_file_ids_cancellable(
+        params: &QueryParams,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Option<Vec<i64>>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
         let mut query = format!(
             "SELECT a.id
@@ -750,9 +803,15 @@ impl AFile {
 
         let mut ids = Vec::new();
         for id in rows {
+            if Self::cancel_requested(&cancel) {
+                return Ok(None);
+            }
             ids.push(id.map_err(|e| e.to_string())?);
         }
-        Ok(ids)
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        Ok(Some(ids))
     }
 
     pub(crate) fn query_smart_groups(params: &SmartQueryParams) -> Result<Vec<QueryGroup>, String> {
@@ -1797,5 +1856,35 @@ mod visibility_equivalence_tests {
                 "{label}: visibility join was flattened back into per-row expressions: {plan}"
             );
         }
+    }
+
+
+    #[test]
+    fn cancelling_before_the_query_returns_none_for_every_entry_point() {
+        let _f = Fixture::new();
+        seed();
+        let params = base_params();
+        let cancelled = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        assert!(AFile::get_query_files_cancellable(&params, 0, 10, cancelled.clone())
+            .unwrap()
+            .is_none());
+        assert!(AFile::get_query_count_and_sum_cancellable(&params, cancelled.clone())
+            .unwrap()
+            .is_none());
+        assert!(AFile::get_query_file_ids_cancellable(&params, cancelled.clone())
+            .unwrap()
+            .is_none());
+        assert!(AFile::get_grouped_file_position_cancellable(&params, 1, cancelled.clone())
+            .unwrap()
+            .is_none());
+        let live = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let files = AFile::get_query_files_cancellable(&params, 0, 10, live.clone())
+            .unwrap()
+            .expect("uncancelled list query returns rows");
+        assert!(!files.is_empty());
+        assert!(AFile::get_query_count_and_sum_cancellable(&params, live.clone())
+            .unwrap()
+            .is_some());
+        assert!(AFile::get_query_file_ids_cancellable(&params, live).unwrap().is_some());
     }
 }

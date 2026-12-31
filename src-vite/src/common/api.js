@@ -777,9 +777,11 @@ export async function revealPath(path) {
 // files
 
 /// get query files count and sum
-export async function getQueryCountAndSum(params) {
+export async function getQueryCountAndSum(params, requestId = undefined) {
   try {
-    const result = await invoke('get_query_count_and_sum', { params });
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    const result = await invoke('get_query_count_and_sum', args);
     if(result) {
       return result;
     };
@@ -809,13 +811,15 @@ export async function getQueryTimeLine(params) {
 }
 
 /// get query files from db (with pagination)
-export async function getQueryFiles(params, offset, limit) {
+export async function getQueryFiles(params, offset, limit, requestId = undefined) {
   try {
-    const files = await invoke('get_query_files', { 
+    const args = {
       params,
-      offset, 
+      offset,
       limit,
-    });
+    };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    const files = await invoke('get_query_files', args);
     if(files) {
       return files;
     };
@@ -861,9 +865,11 @@ export async function cancelQuery(requestId) {
   }
 }
 
-export async function getGroupedFilePosition(params, fileId) {
+export async function getGroupedFilePosition(params, fileId, requestId = undefined) {
   try {
-    return await invoke('get_grouped_file_position', { params, fileId });
+    const args = { params, fileId };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    return await invoke('get_grouped_file_position', args);
   } catch (error) {
     console.error('getGroupedFilePosition error:', error);
     return undefined;
@@ -887,9 +893,11 @@ export async function getGroupFileIds(params, groupId) {
 }
 
 /// get all file ids in current query
-export async function getQueryFileIds(params) {
+export async function getQueryFileIds(params, requestId = undefined) {
   try {
-    const result = await invoke('get_query_file_ids', { params });
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    const result = await invoke('get_query_file_ids', args);
     if (result) {
       return result;
     }

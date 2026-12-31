@@ -851,7 +851,9 @@ import { subtreeIds, tagBreadcrumbChain, tagBreadcrumbSegments, formatTagBreadcr
 import { config, libConfig } from '@/common/config';
 import {
   CoalescedRefresh,
+  CoalescedUpdater,
   ContentQueryActivation,
+  ContentQueryCoordinator,
   GroupedQueryCoordinator,
   folderViewQueryParams,
   hasFolderSyncChanges,
@@ -4912,6 +4914,49 @@ function scheduleContentRefresh(task: () => void) {
   }, 0);
 }
 
+// View/folder identity used to key event-driven refreshes; a stale key means the
+// user already navigated elsewhere and the new view loads itself.
+function contentEventRefreshKey() {
+  return JSON.stringify([
+    libConfig._libraryId,
+    config.main.sidebarIndex,
+    libConfig.activePane,
+    libConfig.activePane === 'collection' ? libConfig.collection.selectedId ?? null : null,
+    libConfig.album.id,
+    libConfig.album.folderId,
+    libConfig.album.folderPath,
+    libConfig.album.selected,
+    config.settings.showSubfolderFiles,
+    tempViewMode.value,
+  ]);
+}
+
+// Catalog/scan/thumbnail bursts collapse into one refresh per view instead of
+// re-querying for every single event.
+const contentEventRefreshUpdater = new CoalescedUpdater(async (key: string, reason: string) => {
+  if (key !== contentEventRefreshKey()) return;
+  if (reason === 'library-total') {
+    if (isScanStreamingMode.value) return;
+    if (config.main.sidebarIndex !== SIDEBAR.ALBUM) return;
+    await updateContent(true);
+    return;
+  }
+  if (reason === 'refresh-content') {
+    await updateContent();
+    return;
+  }
+  await updateContent(true);
+});
+
+function scheduleContentEventRefresh(reason: string) {
+  contentEventRefreshUpdater.schedule(contentEventRefreshKey(), reason);
+}
+
+// Sidebar/total refreshes requested by content mutations are coalesced too.
+const libraryTotalRefreshUpdater = new CoalescedUpdater(async () => {
+  await tauriEmit('library-total-refreshed', { source: 'content' });
+});
+
 function waitForContentLoadingPaint() {
   return new Promise<void>(resolve => {
     requestAnimationFrame(() => setTimeout(resolve, 0));
@@ -4968,6 +5013,9 @@ onBeforeUnmount(() => {
     contentUpdateTimer = null;
   }
   groupedQueryCoordinator.cancelAll();
+  contentQueryCoordinator.cancelAll();
+  contentEventRefreshUpdater.cancel();
+  libraryTotalRefreshUpdater.cancel();
   cancelFolderRefreshers();
   window.removeEventListener('resize', handleWindowResize);
   window.removeEventListener('beforeunload', rememberViewFocus);
@@ -6795,7 +6843,7 @@ onMounted( async() => {
     pendingInitialSelectedIndex = selectedItemIndex.value;
     hasRestoredInitialSelection = false;
     pendingRestoreScrollTop.value = gridViewRef.value?.getScrollTop() ?? null;
-    updateContent(true);
+    scheduleContentEventRefresh('album-accessibility');
   });
   unlistenKeydown = await listen('global-keydown', handleKeyDown);
 
@@ -6805,7 +6853,7 @@ onMounted( async() => {
     if (config.main.sidebarIndex === SIDEBAR.ALBUM) {
       pendingInitialSelectedIndex = selectedItemIndex.value;
       hasRestoredInitialSelection = false;
-      updateContent(true);
+      scheduleContentEventRefresh('library-total');
     }
   });
   unlistenImportFilesAdded = await listen('import-files-added', (event: any) => {
@@ -7397,14 +7445,14 @@ onMounted( async() => {
         || normalizePathForCompare(folderPath || '') === normalizePathForCompare(payload.folderPath)
         || (folderPath && config.settings.showSubfolderFiles && isWithinRootPath(payload.folderPath, folderPath))
         || (folderPath && payload.treeChanged && isWithinRootPath(folderPath, payload.folderPath))))) {
-        void updateContent();
+        scheduleContentEventRefresh('refresh-content');
       }
       return;
     }
     // A manual folder refresh must bypass the mtime-sync debounce; otherwise
     // revisiting an already selected folder only reloads stale DB rows.
     lastSyncedAlbumFolder = '';
-    updateContent();
+    scheduleContentEventRefresh('refresh-content');
   });
 
   unlistenTriggerNextAlbum = await listen('trigger-next-album', () => {
@@ -7731,6 +7779,9 @@ watch(
 watch(() => libConfig._libraryId, () => {
   folderScans.value.clear();
   uiStore.clearCountUpdateRequest();
+  contentQueryCoordinator.cancelAll();
+  contentEventRefreshUpdater.cancel();
+  libraryTotalRefreshUpdater.cancel();
 });
 
 /// watch for file list changes
@@ -8153,6 +8204,16 @@ const groupedQueryCoordinator = new GroupedQueryCoordinator({
   cancelQuery: (requestId: string) => apiCancelQuery(requestId),
 });
 
+const contentQueryCoordinator = new ContentQueryCoordinator({
+  fetchFiles: (params: any, offset: number, limit: number, requestId: string) =>
+    getQueryFiles(params, offset, limit, requestId),
+  fetchCount: (params: any, requestId: string) => getQueryCountAndSum(params, requestId),
+  fetchFileIds: (params: any, requestId: string) => getQueryFileIds(params, requestId),
+  fetchPosition: (params: any, fileId: number, requestId: string) =>
+    getGroupedFilePosition(params, fileId, requestId),
+  cancelQuery: (requestId: string) => apiCancelQuery(requestId),
+});
+
 // Sidebar totals describe the category, independently of the browser media filter.
 const getSidebarQueryCountAndSum = () => {
   if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
@@ -8216,7 +8277,7 @@ const getCurrentQueryCountAndSum = () => {
   if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
     return getSmartQueryCountAndSum(currentSmartQueryParams.value);
   }
-  return getQueryCountAndSum(currentQueryParams.value);
+  return contentQueryCoordinator.requestCount(currentQueryParams.value);
 };
 
 const getCurrentQueryTimeLine = () => {
@@ -8249,7 +8310,7 @@ const getCurrentQueryFiles = (offset: number, limit: number) => {
   if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
     return getSmartQueryFiles(currentSmartQueryParams.value, offset, limit);
   }
-  return getQueryFiles(currentQueryParams.value, offset, limit);
+  return contentQueryCoordinator.requestFiles(currentQueryParams.value, offset, limit);
 };
 
 const getCurrentGroupedQueryRows = (offset: number, limit: number) => {
@@ -8266,7 +8327,7 @@ const getCurrentQueryFileIds = () => {
   if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
     return getSmartQueryFileIds(getGroupingQueryParams());
   }
-  return getQueryFileIds(getGroupingQueryParams());
+  return contentQueryCoordinator.requestFileIds(getGroupingQueryParams());
 };
 
 async function refreshDedupSmartFileIds(requestId: number, params: any) {
@@ -8988,10 +9049,9 @@ async function getFileList(
       lastVisibleRange = { start: -1, end: -1 };
       visibleRangeSeqId++;
     } else {
-      clearSelectionForFileListUpdate();
-      clearContentRows();
-      markDedupSourceUpdated(requestId);
-      openImageViewer(0, false, true);
+      // null means the query was cancelled/superseded (or failed); keep the
+      // current rows instead of flashing an empty grid.
+      return;
     }
   } catch (err) {
     console.error('getFileList error:', err);
@@ -9569,12 +9629,18 @@ async function getUnifiedSearchFileList(searchText: string, requestId: number, s
 }
 
 let contentUpdateSeq = 0;
+let lastContentUpdateViewKey: string | null = null;
 
 async function updateContent(force = false, preserveMultiSelection = selectMode.value, preserveQuickView = false) {
   rememberViewFocus();
   displayedViewFocusKey = null;
   deferredVisibleRange = null;
   pendingScopeSelectionChange = false;
+  const viewKey = contentEventRefreshKey();
+  // Same-view refreshes keep the current rows and scroll position until the
+  // new result arrives; view switches still clear immediately.
+  const sameViewRefresh = viewKey === lastContentUpdateViewKey;
+  lastContentUpdateViewKey = viewKey;
   const updateSeq = ++contentUpdateSeq;
   const newIndex = config.main.sidebarIndex;
   const nextAlbumId = newIndex === SIDEBAR.ALBUM ? Number(libConfig.album.id || 0) : 0;
@@ -9609,6 +9675,7 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
   invalidateThumbnailRequests();
   const requestId = ++currentContentRequestId;
   groupedQueryCoordinator.cancelAll();
+  contentQueryCoordinator.cancelAll();
   cancelFolderRefreshers();
   pendingFolderSyncRequest.value = null;
   // Leaving the folder view re-arms its sync, so coming back picks up changes that
@@ -9631,8 +9698,10 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
   }
 
   // Reset file list immediately to reflect UI change
-  clearSelectionForFileListUpdate();
-  clearContentRows();
+  if (!sameViewRefresh) {
+    clearSelectionForFileListUpdate();
+    clearContentRows();
+  }
   isLoading.value = true;
 
   await nextTick();
@@ -10571,7 +10640,7 @@ const refreshAffectedAlbums = async (albumIds: Array<number | null | undefined>,
 };
 
 const refreshLibraryTotalCount = async () => {
-  await tauriEmit('library-total-refreshed', { source: 'content' });
+  libraryTotalRefreshUpdater.schedule('library-total', 'content');
 };
 
 function rebuildSelectionAfterListMutation(selectedIds: Set<number>) {
@@ -12454,8 +12523,8 @@ let dedupNavigationRequestId = 0;
 
 async function resolveGroupedFileIndex(fileId: number): Promise<number | null> {
   if (currentQuerySource.value === 'query') {
-    const position = await getGroupedFilePosition(getGroupingQueryParams(), fileId);
-    if (position === undefined) return null;
+    const position = await contentQueryCoordinator.requestPosition(getGroupingQueryParams(), fileId);
+    if (position === undefined || position === null) return null;
     return Number.isInteger(position) && Number(position) >= 0 ? Number(position) : -1;
   }
 
