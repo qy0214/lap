@@ -1397,7 +1397,12 @@
     "satellite": "衛星",
     "photo_count": "{count} 枚の写真",
     "no_photos_in_view": "写真はありません",
-    "photos_in_view": "この範囲に {count} 枚の写真"
+    "photos_in_view": "この範囲に {count} 枚の写真",
+    "hybrid": "ハイブリッド",
+    "topo": "地形",
+    "light": "ライト",
+    "dark": "ダーク",
+    "cycle": "ベースマップ: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "天地图のタイルに必要です",
         "tianditu_token_placeholder": "トークンを貼り付け",
         "tianditu_token_status_saved": "保存済み",
-        "tianditu_token_status_empty": "未設定"
+        "tianditu_token_status_empty": "未設定",
+        "basemap_compliance": "ベースマップとプライバシー",
+        "basemap_compliance_hint": "標準/衛星/ハイブリッド/地形/ライト/ダークは OpenStreetMap・Esri・CARTO のタイルを完全な帰属表示付きで使用します。地図表示時、現在の表示範囲をタイル提供元へ送信します。中国の地図には独自の天地图トークンが必要です。"
       },
       "thumbnail_cache": {
         "cleanup": {

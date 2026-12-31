@@ -1397,7 +1397,12 @@
     "satellite": "Satelitní",
     "photo_count": "Fotografií: {count}",
     "no_photos_in_view": "Žádné fotografie",
-    "photos_in_view": "Fotografií v této oblasti: {count}"
+    "photos_in_view": "Fotografií v této oblasti: {count}",
+    "hybrid": "Hybridní",
+    "topo": "Terén",
+    "light": "Světlá",
+    "dark": "Tmavá",
+    "cycle": "Mapa: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Vyžadováno pro mapové dlaždice Tianditu",
         "tianditu_token_placeholder": "Vložte svůj token",
         "tianditu_token_status_saved": "Uloženo",
-        "tianditu_token_status_empty": "Není nastaveno"
+        "tianditu_token_status_empty": "Není nastaveno",
+        "basemap_compliance": "Mapy a soukromí",
+        "basemap_compliance_hint": "Standardní/Satelitní/Hybridní/Terénní/Světlá/Tmavá používají dlaždice OpenStreetMap, Esri a CARTO s úplným uvedením zdrojů. Při prohlížení mapy se aktuální zobrazení odesílá poskytovateli dlaždic. Mapy Číny vyžadují vlastní token Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {

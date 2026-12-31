@@ -1397,7 +1397,12 @@
     "satellite": "Satellit",
     "photo_count": "{count} Fotos",
     "no_photos_in_view": "Keine Fotos",
-    "photos_in_view": "{count} Fotos in diesem Bereich"
+    "photos_in_view": "{count} Fotos in diesem Bereich",
+    "hybrid": "Hybrid",
+    "topo": "Gelände",
+    "light": "Hell",
+    "dark": "Dunkel",
+    "cycle": "Karte: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Für Tianditu-Kacheln erforderlich",
         "tianditu_token_placeholder": "Token einfügen",
         "tianditu_token_status_saved": "Gespeichert",
-        "tianditu_token_status_empty": "Nicht konfiguriert"
+        "tianditu_token_status_empty": "Nicht konfiguriert",
+        "basemap_compliance": "Karten & Datenschutz",
+        "basemap_compliance_hint": "Standard/Satellit/Hybrid/Gelände/Hell/Dunkel nutzen OpenStreetMap-, Esri- und CARTO-Kacheln mit vollständiger Quellenangabe. Beim Anzeigen der Karte wird der aktuelle Ausschnitt an den Kachelanbieter übermittelt. China-Karten benötigen ein eigenes Tianditu-Token."
       },
       "thumbnail_cache": {
         "cleanup": {

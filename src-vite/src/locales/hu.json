@@ -1397,7 +1397,12 @@
     "satellite": "Műhold",
     "photo_count": "{count} fotó",
     "no_photos_in_view": "Nincs fotó",
-    "photos_in_view": "{count} fotó ezen a területen"
+    "photos_in_view": "{count} fotó ezen a területen",
+    "hybrid": "Hibrid",
+    "topo": "Domborzat",
+    "light": "Világos",
+    "dark": "Sötét",
+    "cycle": "Térkép: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "A Tianditu térképcsempéihez szükséges",
         "tianditu_token_placeholder": "Token beillesztése",
         "tianditu_token_status_saved": "Mentve",
-        "tianditu_token_status_empty": "Nincs beállítva"
+        "tianditu_token_status_empty": "Nincs beállítva",
+        "basemap_compliance": "Térképek és adatvédelem",
+        "basemap_compliance_hint": "Standard/Műhold/Hibrid/Domborzat/Világos/Sötét az OpenStreetMap, Esri és CARTO csempéket teljes forrásmegjelöléssel használja. A térkép nézésekor az aktuális nézetet elküldi a csempeszolgáltatónak. A kínai térképekhez saját Tianditu token kell."
       },
       "thumbnail_cache": {
         "cleanup": {

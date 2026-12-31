@@ -1397,7 +1397,12 @@
     "satellite": "Супутник",
     "photo_count": "Фотографій: {count}",
     "no_photos_in_view": "Немає фотографій",
-    "photos_in_view": "Фотографій у цій області: {count}"
+    "photos_in_view": "Фотографій у цій області: {count}",
+    "hybrid": "Гібрид",
+    "topo": "Рельєф",
+    "light": "Світла",
+    "dark": "Темна",
+    "cycle": "Карта: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Потрібен для тайлів мапи Tianditu",
         "tianditu_token_placeholder": "Вставте свій ключ",
         "tianditu_token_status_saved": "Збережено",
-        "tianditu_token_status_empty": "Не налаштовано"
+        "tianditu_token_status_empty": "Не налаштовано",
+        "basemap_compliance": "Карти й приватність",
+        "basemap_compliance_hint": "Стандартна/Супутник/Гібрид/Рельєф/Світла/Темна використовують тайли OpenStreetMap, Esri та CARTO з повним зазначенням авторства. Перегляд карти надсилає поточну область постачальнику тайлів. Для карт Китаю потрібен власний токен Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {

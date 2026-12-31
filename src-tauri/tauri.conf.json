@@ -29,7 +29,8 @@
         "visible": false,
         "decorations": false,
         "transparent": true,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "userAgent": "Lap/0.0.13 (+https://github.com/qy0214/lap)"
       }
     ],
     "security": {

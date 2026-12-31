@@ -1397,7 +1397,12 @@
     "satellite": "Uydu",
     "photo_count": "{count} fotoğraf",
     "no_photos_in_view": "Fotoğraf yok",
-    "photos_in_view": "Bu alanda {count} fotoğraf"
+    "photos_in_view": "Bu alanda {count} fotoğraf",
+    "hybrid": "Hibrit",
+    "topo": "Topografya",
+    "light": "Açık",
+    "dark": "Koyu",
+    "cycle": "Harita: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Tianditu harita karoları için gerekli",
         "tianditu_token_placeholder": "Belirtecinizi yapıştırın",
         "tianditu_token_status_saved": "Kaydedildi",
-        "tianditu_token_status_empty": "Yapılandırılmadı"
+        "tianditu_token_status_empty": "Yapılandırılmadı",
+        "basemap_compliance": "Haritalar ve gizlilik",
+        "basemap_compliance_hint": "Standart/Uydu/Hibrit/Topografya/Açık/Koyu, OpenStreetMap, Esri ve CARTO karolarını tam atıf ile kullanır. Haritayı görüntülerken geçerli görünüm karolay sağlayıcısına gönderilir. Çin haritaları kendi Tianditu belirtecini gerektirir."
       },
       "thumbnail_cache": {
         "cleanup": {

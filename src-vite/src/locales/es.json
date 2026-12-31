@@ -1397,7 +1397,12 @@
     "satellite": "Satélite",
     "photo_count": "{count} fotos",
     "no_photos_in_view": "No hay fotos",
-    "photos_in_view": "{count} fotos en esta área"
+    "photos_in_view": "{count} fotos en esta área",
+    "hybrid": "Híbrido",
+    "topo": "Relieve",
+    "light": "Claro",
+    "dark": "Oscuro",
+    "cycle": "Mapa: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Necesario para los mosaicos de Tianditu",
         "tianditu_token_placeholder": "Pega tu token",
         "tianditu_token_status_saved": "Guardado",
-        "tianditu_token_status_empty": "Sin configurar"
+        "tianditu_token_status_empty": "Sin configurar",
+        "basemap_compliance": "Mapas y privacidad",
+        "basemap_compliance_hint": "Estándar/Satélite/Híbrido/Relieve/Claro/Oscuro usan teselas de OpenStreetMap, Esri y CARTO con atribución completa. Al ver el mapa se envía la vista actual al proveedor de teselas. Los mapas de China requieren su propio token de Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {

@@ -24,8 +24,8 @@
         @click="zoomCenter"
       />
       <TButton
-        :icon="config.infoPanel.mapTheme === 0 ? IconMapDefault : IconMapSatellite"
-        :tooltip="t(config.infoPanel.mapTheme === 0 ? 'map.standard' : 'map.satellite')"
+        :icon="themeIcon"
+        :tooltip="t('map.cycle', { name: t('map.' + themeId) })"
         @click="toggleMap"
       />
       <TButton
@@ -47,7 +47,8 @@ import { createTileLayerGroup, getGlobalMapTheme, getMapTheme } from '@/common/m
 import { isMac } from '@/common/utils'
 import { useUIStore } from '@/stores/uiStore'
 
-import { IconZoomIn, IconZoomOut, IconMapCenter, IconMapDefault, IconMapSatellite, IconExternal } from '@/common/icons'
+import { IconZoomIn, IconZoomOut, IconMapCenter, IconMapDefault, IconMapHybrid, IconMapSatellite, IconMapTerrain, IconMoon, IconSun, IconExternal } from '@/common/icons'
+import { getThemeId, nextMapThemeIndex } from '@/common/mapProviders'
 import TButton from '@/components/TButton.vue'
 
 import L from 'leaflet'
@@ -270,8 +271,21 @@ function zoomCenter() {
   map.setView(fallback.center, fallback.zoom)
 }
 
+const THEME_ICONS = {
+  standard: IconMapDefault,
+  satellite: IconMapSatellite,
+  hybrid: IconMapHybrid,
+  topo: IconMapTerrain,
+  light: IconSun,
+  dark: IconMoon,
+};
+const themeId = computed(() => {
+  const id = getThemeId(config.settings.mapProvider, config.settings.tiandituToken, config.infoPanel.mapTheme);
+  return THEME_ICONS[id] ? id : 'standard';
+});
+const themeIcon = computed(() => THEME_ICONS[themeId.value] || IconMapDefault);
 function toggleMap() {
-  config.infoPanel.mapTheme = config.infoPanel.mapTheme === 0 ? 1 : 0;
+  config.infoPanel.mapTheme = nextMapThemeIndex(config.settings.mapProvider, config.settings.tiandituToken, config.infoPanel.mapTheme);
   updateTheme();
 }
 

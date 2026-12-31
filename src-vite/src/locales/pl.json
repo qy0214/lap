@@ -1397,7 +1397,12 @@
     "satellite": "Satelitarna",
     "photo_count": "{count} zdjęć",
     "no_photos_in_view": "Brak zdjęć",
-    "photos_in_view": "{count} zdjęć w tym obszarze"
+    "photos_in_view": "{count} zdjęć w tym obszarze",
+    "hybrid": "Hybrydowa",
+    "topo": "Terenowa",
+    "light": "Jasna",
+    "dark": "Ciemna",
+    "cycle": "Mapa: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Wymagany dla kafelków map Tianditu",
         "tianditu_token_placeholder": "Wklej swój token",
         "tianditu_token_status_saved": "Zapisano",
-        "tianditu_token_status_empty": "Nieskonfigurowany"
+        "tianditu_token_status_empty": "Nieskonfigurowany",
+        "basemap_compliance": "Mapy i prywatność",
+        "basemap_compliance_hint": "Standardowa/Satelitarna/Hybrydowa/Terenowa/Jasna/Ciemna używa kafelków OpenStreetMap, Esri i CARTO z pełnym atrybucją. Podczas przeglądania mapy bieżący obszar jest wysyłany do dostawcy kafelków. Mapy Chin wymagają własnego tokena Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {

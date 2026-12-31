@@ -1397,7 +1397,12 @@
     "satellite": "Satellite",
     "photo_count": "{count} foto",
     "no_photos_in_view": "Nessuna foto",
-    "photos_in_view": "{count} foto in quest'area"
+    "photos_in_view": "{count} foto in quest'area",
+    "hybrid": "Ibrido",
+    "topo": "Rilievo",
+    "light": "Chiaro",
+    "dark": "Scuro",
+    "cycle": "Mappa: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Necessario per i tile della mappa Tianditu",
         "tianditu_token_placeholder": "Incolla il tuo token",
         "tianditu_token_status_saved": "Salvato",
-        "tianditu_token_status_empty": "Non configurato"
+        "tianditu_token_status_empty": "Non configurato",
+        "basemap_compliance": "Mappe e privacy",
+        "basemap_compliance_hint": "Standard/Satellite/Ibrido/Rilievo/Chiaro/Scuro usano tile di OpenStreetMap, Esri e CARTO con attribuzione completa. Visualizzando la mappa, l'area corrente viene inviata al fornitore di tile. Le mappe della Cina richiedono un token Tianditu personale."
       },
       "thumbnail_cache": {
         "cleanup": {

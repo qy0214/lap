@@ -13,8 +13,8 @@
       <TButton :icon="IconZoomIn" :tooltip="t('map.zoom_in')" :disabled="zoom >= activeMaxZoom" @click="zoomIn" />
       <TButton :icon="IconMapCenter" :tooltip="t('map.zoom_center')" @click="isQueryMap ? fitBounds() : zoomCenter()" />
       <TButton
-        :icon="config.settings.mapTheme === 0 ? IconMapDefault : IconMapSatellite"
-        :tooltip="t(config.settings.mapTheme === 0 ? 'map.standard' : 'map.satellite')"
+        :icon="themeIcon"
+        :tooltip="t('map.cycle', { name: t('map.' + themeId) })"
         @click="toggleMap"
       />
       <TButton v-if="showAppleMapsButton" :icon="IconExternal" :tooltip="t('file_info.open_apple_maps')" @click="openAppleMaps" />
@@ -45,7 +45,8 @@ import {
 } from '@/common/api'
 import { getThumbUrl, isMac } from '@/common/utils'
 import { useUIStore } from '@/stores/uiStore'
-import { IconExternal, IconMapCenter, IconMapDefault, IconMapSatellite, IconZoomIn, IconZoomOut } from '@/common/icons'
+import { IconExternal, IconMapCenter, IconMapDefault, IconMapHybrid, IconMapSatellite, IconMapTerrain, IconMoon, IconSun, IconZoomIn, IconZoomOut } from '@/common/icons'
+import { getThemeId, nextMapThemeIndex } from '@/common/mapProviders'
 import TButton from '@/components/TButton.vue'
 
 const props = defineProps({
@@ -540,7 +541,22 @@ function zoomCenter() {
   zoom.value = 13
   updateFromCoords()
 }
-function toggleMap() { config.settings.mapTheme = config.settings.mapTheme === 0 ? 1 : 0 }
+const THEME_ICONS = {
+  standard: IconMapDefault,
+  satellite: IconMapSatellite,
+  hybrid: IconMapHybrid,
+  topo: IconMapTerrain,
+  light: IconSun,
+  dark: IconMoon,
+};
+const themeId = computed(() => {
+  const id = getThemeId(config.settings.mapProvider, config.settings.tiandituToken, config.settings.mapTheme);
+  return THEME_ICONS[id] ? id : 'standard';
+});
+const themeIcon = computed(() => THEME_ICONS[themeId.value] || IconMapDefault);
+function toggleMap() {
+  config.settings.mapTheme = nextMapThemeIndex(config.settings.mapProvider, config.settings.tiandituToken, config.settings.mapTheme);
+}
 function validLatLon(lat, lon) { return lat != null && lon != null && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 }
 async function openAppleMaps() {
   if (!showAppleMapsButton.value) return

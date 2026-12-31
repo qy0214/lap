@@ -1397,7 +1397,12 @@
     "satellite": "卫星",
     "photo_count": "{count} 张照片",
     "no_photos_in_view": "没有照片",
-    "photos_in_view": "此区域内有 {count} 张照片"
+    "photos_in_view": "此区域内有 {count} 张照片",
+    "hybrid": "卫星混合",
+    "topo": "地形",
+    "light": "浅色",
+    "dark": "深色",
+    "cycle": "底图：{name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "使用天地图瓦片时需要提供",
         "tianditu_token_placeholder": "粘贴你的 Token",
         "tianditu_token_status_saved": "已保存",
-        "tianditu_token_status_empty": "未配置"
+        "tianditu_token_status_empty": "未配置",
+        "basemap_compliance": "底图与隐私",
+        "basemap_compliance_hint": "标准/卫星/混合/地形/浅色/深色使用 OpenStreetMap、Esri 与 CARTO 瓦片并完整署名。浏览地图时会把当前视野范围发送给对应瓦片服务商。中国底图需自行填写天地图 token。"
       },
       "thumbnail_cache": {
         "cleanup": {

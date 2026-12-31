@@ -1397,7 +1397,12 @@
     "satellite": "Спутник",
     "photo_count": "{count} фото",
     "no_photos_in_view": "Нет фотографий",
-    "photos_in_view": "{count} фото в этой области"
+    "photos_in_view": "{count} фото в этой области",
+    "hybrid": "Гибрид",
+    "topo": "Рельеф",
+    "light": "Светлая",
+    "dark": "Тёмная",
+    "cycle": "Карта: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Требуется для тайлов Tianditu",
         "tianditu_token_placeholder": "Вставьте токен",
         "tianditu_token_status_saved": "Сохранено",
-        "tianditu_token_status_empty": "Не настроено"
+        "tianditu_token_status_empty": "Не настроено",
+        "basemap_compliance": "Карты и конфиденциальность",
+        "basemap_compliance_hint": "Стандартная/Спутник/Гибрид/Рельеф/Светлая/Тёмная используют тайлы OpenStreetMap, Esri и CARTO с полным указанием авторства. При просмотре карты текущая область отправляется поставщику тайлов. Для карт Китая нужен собственный токен Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {

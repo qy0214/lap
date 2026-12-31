@@ -1397,7 +1397,12 @@
     "satellite": "Vệ tinh",
     "photo_count": "{count} ảnh",
     "no_photos_in_view": "Không có ảnh",
-    "photos_in_view": "{count} ảnh trong khu vực này"
+    "photos_in_view": "{count} ảnh trong khu vực này",
+    "hybrid": "Kết hợp",
+    "topo": "Địa hình",
+    "light": "Sáng",
+    "dark": "Tối",
+    "cycle": "Bản đồ: {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Bắt buộc để dùng ô bản đồ Tianditu",
         "tianditu_token_placeholder": "Dán token của bạn",
         "tianditu_token_status_saved": "Đã lưu",
-        "tianditu_token_status_empty": "Chưa cấu hình"
+        "tianditu_token_status_empty": "Chưa cấu hình",
+        "basemap_compliance": "Bản đồ & quyền riêng tư",
+        "basemap_compliance_hint": "Chuẩn/Vệ tinh/Kết hợp/Địa hình/Sáng/Tối dùng ô bản đồ OpenStreetMap, Esri và CARTO với đủ ghi công. Khi xem bản đồ, vùng xem hiện tại được gửi tới nhà cung cấp ô bản đồ. Bản đồ Trung Quốc cần token Tianditu của bạn."
       },
       "thumbnail_cache": {
         "cleanup": {

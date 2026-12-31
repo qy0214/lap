@@ -786,6 +786,12 @@
                 </span>
               </div>
             </div>
+            <div class="ui-section-row gap-4">
+              <div class="min-w-0 flex flex-col gap-0.5 ui-section-label">
+                <div>{{ $t('settings.advanced.map.basemap_compliance') }}</div>
+                <div class="ui-section-label-desp">{{ $t('settings.advanced.map.basemap_compliance_hint') }}</div>
+              </div>
+            </div>
           </div>
 
           <!-- diagnostics -->

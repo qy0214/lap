@@ -1397,7 +1397,12 @@
     "satellite": "Satellite",
     "photo_count": "{count} photos",
     "no_photos_in_view": "Aucune photo",
-    "photos_in_view": "{count} photos dans cette zone"
+    "photos_in_view": "{count} photos dans cette zone",
+    "hybrid": "Hybride",
+    "topo": "Relief",
+    "light": "Clair",
+    "dark": "Sombre",
+    "cycle": "Fond de carte : {name}"
   },
   "format": {
     "relative_time": {
@@ -1872,7 +1877,9 @@
         "tianditu_token_hint": "Requis pour les tuiles Tianditu",
         "tianditu_token_placeholder": "Collez votre jeton",
         "tianditu_token_status_saved": "Enregistré",
-        "tianditu_token_status_empty": "Non configuré"
+        "tianditu_token_status_empty": "Non configuré",
+        "basemap_compliance": "Fonds de carte et confidentialité",
+        "basemap_compliance_hint": "Standard/Satellite/Hybride/Relief/Clair/Sombre utilisent les tuiles OpenStreetMap, Esri et CARTO avec attribution complète. L'affichage de la carte envoie la vue actuelle au fournisseur de tuiles. Les cartes de Chine exigent votre propre jeton Tianditu."
       },
       "thumbnail_cache": {
         "cleanup": {
