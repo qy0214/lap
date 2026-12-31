@@ -835,12 +835,13 @@ export async function getFilesByIds(fileIds) {
 }
 
 /// get grouped query rows from db (row-based pagination: group headers + files)
-export async function getGroupedQueryRows(params, offset, limit) {
+export async function getGroupedQueryRows(params, offset, limit, requestId = null) {
   try {
     const result = await invoke('get_grouped_query_rows', {
       params,
       offset,
       limit,
+      requestId,
     });
     if (result) {
       return result;
@@ -849,6 +850,15 @@ export async function getGroupedQueryRows(params, offset, limit) {
     console.error('getGroupedQueryRows error:', error);
   }
   return null;
+}
+
+export async function cancelQuery(requestId) {
+  if (!requestId) return;
+  try {
+    await invoke('cancel_query', { requestId });
+  } catch (error) {
+    console.error('cancelQuery error:', error);
+  }
 }
 
 export async function getGroupedFilePosition(params, fileId) {
@@ -1097,6 +1107,12 @@ export async function syncAlbumFolderMtimes(albumId, folderId, folderPath, onFir
       return {
         ...result,
         current_folder_synced: Number(result.dirty_folder_count) > 0,
+        current_folder_changed: typeof result.current_folder_changed === 'boolean'
+          ? result.current_folder_changed
+          : Number(result.new_file_count || 0) > 0
+            || Number(result.updated_file_count || 0) > 0
+            || Number(result.deleted_file_count || 0) > 0
+            || Number(result.rename_count || 0) > 0,
       };
     }
   } catch (error) {
@@ -1372,6 +1388,15 @@ export async function pruneMissingFiles(dryRun = true) {
     return await invoke('prune_missing_files', { dryRun });
   } catch (error) {
     console.error('Failed to prune missing files:', error);
+    throw error;
+  }
+}
+
+export async function optimizeCatalog() {
+  try {
+    return await invoke('optimize_catalog');
+  } catch (error) {
+    console.error('Failed to optimize catalog:', error);
     throw error;
   }
 }

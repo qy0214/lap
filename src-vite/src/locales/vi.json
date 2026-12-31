@@ -2094,7 +2094,12 @@
       "cache_title": "Clear thumbnail cache",
       "cache_clear": "Clear thumbnail cache",
       "cache_confirm": "Cached thumbnails will be deleted and rebuilt on demand. The catalog and your photos are untouched. Continue?",
-      "cache_done": "Cleared {count} cache entries, freed {size} MB"
+      "cache_done": "Cleared {count} cache entries, freed {size} MB",
+      "optimize_title": "Optimize catalog",
+      "optimize_run": "Optimize catalog",
+      "optimize_confirm": "This rewrites the catalog file to reclaim free space (the app may be unresponsive briefly). Continue?",
+      "optimize_running": "Optimizing catalog…",
+      "optimize_done": "Catalog optimized, freed {size} MB"
     },
     "components": {
       "title": "Thành phần và mô hình",

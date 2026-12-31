@@ -857,19 +857,22 @@
             <div class="ui-section-row min-h-9 gap-4 py-1 mb-2">
               <div class="min-w-0 ui-section-label">{{ $t('settings.maintenance.prune_title') }}</div>
               <div class="shrink-0 flex items-center gap-2">
-                <button class="btn btn-sm" :disabled="pruneBusy" @click="runPrune(true)">
+                <button class="btn btn-sm" :disabled="pruneBusy || optimizeBusy" @click="runPrune(true)">
                   {{ $t('settings.maintenance.prune_check') }}
                 </button>
                 <button
                   v-if="prunePending > 0"
                   class="btn btn-sm btn-warning"
-                  :disabled="pruneBusy"
+                  :disabled="pruneBusy || optimizeBusy"
                   @click="applyPrune"
                 >
                   {{ $t('settings.maintenance.prune_apply', { count: prunePending }) }}
                 </button>
-                <button class="btn btn-sm" :disabled="pruneBusy" @click="clearThumbnails">
+                <button class="btn btn-sm" :disabled="pruneBusy || optimizeBusy" @click="clearThumbnails">
                   {{ $t('settings.maintenance.cache_clear') }}
+                </button>
+                <button class="btn btn-sm" :disabled="pruneBusy || optimizeBusy" @click="optimizeCatalogDatabase">
+                  {{ $t('settings.maintenance.optimize_run') }}
                 </button>
               </div>
             </div>
@@ -1285,6 +1288,7 @@ import {
   listenImageSearchModelDownloadProgress,
   pruneMissingFiles,
   purgeThumbnailCache,
+  optimizeCatalog,
 } from '@/common/api';
 import { formatFileSize, isLinux, isMac, SCALE_VALUES, stripTrailingEllipsis } from '@/common/utils';
 import { useAppearance } from '@/composables/useAppearance';
@@ -1612,6 +1616,7 @@ const showStatusBarFieldsDialog = ref(false);
 // user confirms. A library that was reorganised outside the app can carry a huge
 // number of dead rows, which slows every scan and list query.
 const pruneBusy = ref(false);
+const optimizeBusy = ref(false);
 const prunePending = ref(0);
 const pruneMessage = ref('');
 const pruneDryRunFailed = ref(0);
@@ -1631,6 +1636,26 @@ async function runPrune(dryRun: boolean) {
     pruneMessage.value = String(error);
   } finally {
     pruneBusy.value = false;
+  }
+}
+
+async function optimizeCatalogDatabase() {
+  const confirmed = await ask(t('settings.maintenance.optimize_confirm'), {
+    title: t('settings.maintenance.optimize_title'),
+    kind: 'warning',
+  });
+  if (!confirmed) return;
+  optimizeBusy.value = true;
+  pruneMessage.value = t('settings.maintenance.optimize_running');
+  try {
+    const report = await optimizeCatalog() as { freedBytes: number };
+    pruneMessage.value = t('settings.maintenance.optimize_done', {
+      size: Math.round((report.freedBytes || 0) / (1024 * 1024)),
+    });
+  } catch (error) {
+    pruneMessage.value = String(error);
+  } finally {
+    optimizeBusy.value = false;
   }
 }
 

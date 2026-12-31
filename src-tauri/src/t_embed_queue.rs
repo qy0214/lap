@@ -14,9 +14,10 @@
 use crate::t_ai::AiState;
 use crate::t_sqlite::AFile;
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, Once};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// How many workers drain the queue. CLIP is CPU-bound and its results are
@@ -26,6 +27,12 @@ const WORKERS: usize = 2;
 /// Queue depth cap. Overflow drops the job: the row keeps `has_embedding`
 /// unset, so the next album scan re-enqueues it.
 const MAX_QUEUE: usize = 4096;
+
+/// Deferred requests from scan/backfill paths are coalesced and flushed after
+/// a short delay (or when the batch is large) so embedding does not compete
+/// with thumbnail generation one image at a time.
+const DEFERRED_DELAY: Duration = Duration::from_millis(75);
+const DEFERRED_MAX_BATCH: usize = 512;
 
 /// Shared job queue plus the condition variable workers wait on.
 type JobQueue = (Mutex<VecDeque<(String, i64)>>, Condvar);
@@ -74,8 +81,7 @@ pub fn status() -> EmbeddingQueueStatus {
     }
 }
 
-/// Queue one file for background embedding. Safe to call from any thread.
-pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
+fn start_workers(app: &AppHandle) {
     STARTED.call_once(|| {
         for index in 0..WORKERS {
             let app = app.clone();
@@ -87,6 +93,9 @@ pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
             }
         }
     });
+}
+
+fn enqueue_ready(library_id: &str, file_id: i64) {
     if let Ok(mut queue) = QUEUE.0.lock() {
         if queue.len() >= MAX_QUEUE {
             // Dropped jobs are safe: `has_embedding` stays unset, so the
@@ -100,6 +109,116 @@ pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
         PENDING.fetch_add(1, Ordering::Relaxed);
     }
     QUEUE.1.notify_one();
+}
+
+/// Queue one file for background embedding. Safe to call from any thread.
+pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
+    start_workers(app);
+    enqueue_ready(library_id, file_id);
+}
+
+#[derive(Default)]
+struct DeferredQueue {
+    pending: VecDeque<(String, i64)>,
+    seen: HashSet<(String, i64)>,
+    started: Option<Instant>,
+}
+
+impl DeferredQueue {
+    fn push(&mut self, library_id: &str, file_ids: &[i64]) {
+        for &file_id in file_ids {
+            if file_id <= 0 {
+                continue;
+            }
+            let key = (library_id.to_string(), file_id);
+            if !self.seen.insert(key.clone()) {
+                continue;
+            }
+            if self.pending.len() >= MAX_QUEUE {
+                self.seen.remove(&key);
+                continue;
+            }
+            if self.pending.is_empty() {
+                self.started = Some(Instant::now());
+            }
+            self.pending.push_back(key);
+        }
+    }
+
+    fn should_flush(&self, now: Instant) -> bool {
+        !self.pending.is_empty()
+            && (self.pending.len() >= DEFERRED_MAX_BATCH
+                || self
+                    .started
+                    .is_some_and(|started| now.saturating_duration_since(started) >= DEFERRED_DELAY))
+    }
+
+    fn take_batch(&mut self) -> Vec<(String, i64)> {
+        let batch: Vec<(String, i64)> = self.pending.drain(..).collect();
+        self.seen.clear();
+        self.started = None;
+        batch
+    }
+}
+
+static DEFERRED: LazyLock<(Mutex<DeferredQueue>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(DeferredQueue::default()), Condvar::new()));
+static DEFERRED_STARTED: Once = Once::new();
+
+fn deferred_flusher() {
+    loop {
+        let batch = {
+            let mut state = match DEFERRED.0.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            loop {
+                if state.should_flush(Instant::now()) {
+                    break state.take_batch();
+                }
+                let wait = state
+                    .started
+                    .map(|started| {
+                        DEFERRED_DELAY
+                            .saturating_sub(Instant::now().saturating_duration_since(started))
+                    })
+                    .unwrap_or(Duration::from_millis(500));
+                let (next, _) = match DEFERRED.1.wait_timeout(state, wait) {
+                    Ok(result) => result,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state = next;
+            }
+        };
+        for (library_id, file_id) in batch {
+            enqueue_ready(&library_id, file_id);
+        }
+    }
+}
+
+/// Coalesce and defer embedding requests produced by scanning/backfill.
+/// Immediate user-triggered work should keep using [`enqueue`].
+pub fn enqueue_deferred(app: &AppHandle, library_id: &str, file_ids: Vec<i64>) {
+    if file_ids.is_empty() {
+        return;
+    }
+    start_workers(app);
+    DEFERRED_STARTED.call_once(|| {
+        if let Err(error) = std::thread::Builder::new()
+            .name("lap-embed-deferred".to_string())
+            .spawn(deferred_flusher)
+        {
+            record_failure(format!("could not start embedding deferred flusher: {error}"));
+        }
+    });
+    {
+        let mut state = match DEFERRED.0.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.push(library_id, &file_ids);
+    }
+    DEFERRED.1.notify_one();
 }
 
 fn worker(app: AppHandle) {
@@ -169,5 +288,27 @@ mod tests {
         let status = status();
         assert_eq!(status.pending as u64, PENDING.load(Ordering::Relaxed) as u64);
         assert!(status.queued_total >= status.done + status.failed);
+    }
+
+    #[test]
+    fn deferred_queue_dedupes_and_flushes_on_batch_or_delay() {
+        let mut queue = DeferredQueue::default();
+        queue.push("lib-a", &[1, 2, 2, 0, -1, 3]);
+        queue.push("lib-a", &[2, 4]);
+        queue.push("lib-b", &[2]);
+        assert_eq!(queue.pending.len(), 5, "duplicates and invalid ids are dropped");
+        let now = Instant::now();
+        assert!(!queue.should_flush(now));
+        assert!(queue.should_flush(now + DEFERRED_DELAY));
+
+        let mut large = DeferredQueue::default();
+        let ids: Vec<i64> = (1..=DEFERRED_MAX_BATCH as i64).collect();
+        large.push("lib", &ids);
+        assert!(large.should_flush(Instant::now()));
+
+        let batch = queue.take_batch();
+        assert_eq!(batch.len(), 5);
+        assert!(queue.pending.is_empty());
+        assert!(!queue.should_flush(Instant::now() + DEFERRED_DELAY));
     }
 }

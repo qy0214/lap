@@ -2939,6 +2939,9 @@ pub struct FolderMtimeSyncResult {
     pub rename_count: u32,
     pub deleted_folder_count: u32,
     pub folder_path_migrations: Vec<FolderPathMigration>,
+    /// True when the synchronized folder's file list changed (new, updated,
+    /// deleted or renamed file), so the foreground view needs a refresh.
+    pub current_folder_changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_error: Option<String>,
 }
@@ -3113,6 +3116,36 @@ fn sync_generation_valid(generation: u64) -> bool {
     FOLDER_SYNC_GENERATION.load(std::sync::atomic::Ordering::SeqCst) == generation
 }
 
+/// True when background maintenance should yield to foreground browsing work.
+/// A recent foreground activity (or an active query) delays background sync for
+/// a short grace window without cancelling it, so user interactions stay
+/// responsive while scanning still makes steady low-frequency progress.
+pub fn background_sync_should_yield(last_activity: Instant, now: Instant, active_queries: usize) -> bool {
+    const IDLE_GRACE: Duration = Duration::from_millis(750);
+    active_queries > 0 || now.saturating_duration_since(last_activity) < IDLE_GRACE
+}
+
+/// Delay background folder mtime sync until the first screen has settled, then
+/// run the normal mtime sync (which yields between folders when the user is
+/// actively browsing).
+pub fn schedule_folder_mtime_sync(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        const STARTUP_SETTLE: Duration = Duration::from_millis(1500);
+        const YIELD_POLL: Duration = Duration::from_millis(250);
+        std::thread::sleep(STARTUP_SETTLE);
+        // Wait for an initial foreground query burst to finish, but bounded so
+        // a continuously busy UI never starves maintenance forever.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && crate::t_query_timing::foreground_query_active() {
+            std::thread::sleep(YIELD_POLL);
+        }
+        // Reclaim a WAL left by a previous session only if it has crossed the
+        // threshold and the foreground is idle; never on the startup path.
+        let _ = crate::t_sqlite::checkpoint_if_idle(false);
+        start_folder_mtime_sync(app);
+    });
+}
+
 pub fn start_folder_mtime_sync(app_handle: tauri::AppHandle) {
     let Ok(library_id) = crate::t_config::current_library_id() else { return; };
     let generation = FOLDER_SYNC_GENERATION
@@ -3260,24 +3293,26 @@ fn sync_dirty_folders_by_mtime(
         if album_scan_active(folder.album_id) || album_removal_pending(folder.album_id) {
             continue;
         }
-        let album_sync_lock = album_sync_lock(folder.album_id);
-        let _album_sync_guard = album_sync_lock
-            .lock()
-            .map_err(|_| format!("Album sync lock poisoned: {}", folder.album_id))?;
-        if !sync_generation_valid(generation)
-            || album_scan_active(folder.album_id)
-            || album_removal_pending(folder.album_id)
-        {
-            continue;
-        }
-        let Ok(_library_guard) = crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() else {
-            return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+        let gate = FolderSyncWriteGate::new(folder.album_id, expected_library_id, generation);
+        let album_usable = match gate.with_write(|| {
+            Ok((
+                Album::relink_is_protected(folder.album_id)?,
+                Album::get_album_by_id(folder.album_id).is_ok(),
+            ))
+        }) {
+            Ok((protected, exists)) => !protected && exists,
+            Err(error) if is_folder_sync_abort_error(&error) => {
+                return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+            }
+            Err(error) => {
+                eprintln!(
+                    "sync_dirty_folders_by_mtime: failed to validate album {} ({error})",
+                    folder.album_id
+                );
+                continue;
+            }
         };
-        if crate::t_config::current_library_id()? != expected_library_id {
-            return Ok((FolderMtimeSyncResult::default(), Vec::new()));
-        }
-        if Album::relink_is_protected(folder.album_id)?
-            || Album::get_album_by_id(folder.album_id).is_err() {
+        if !album_usable {
             continue;
         }
         let folder_id = match folder.id {
@@ -3286,8 +3321,18 @@ fn sync_dirty_folders_by_mtime(
         };
         dirty_folder_count += 1;
 
-        let child_scan = match scan_new_child_folders(folder.album_id, &folder.path, false, &mut folder_path_migrations) {
+        let child_scan = match gate.with_write(|| {
+            scan_new_child_folders(
+                folder.album_id,
+                &folder.path,
+                false,
+                &mut folder_path_migrations,
+            )
+        }) {
             Ok(scan) => scan,
+            Err(error) if is_folder_sync_abort_error(&error) => {
+                return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+            }
             Err(error) => {
                 eprintln!("Skipping unreadable folder during mtime sync ({}): {}", folder.path, error);
                 continue;
@@ -3305,16 +3350,30 @@ fn sync_dirty_folders_by_mtime(
             folder_id,
             folder.album_id,
             &folder.path,
-            FolderSyncOptions { generation, full_live_photo_reindex: needs_live_photo_reindex, ..Default::default() },
+            FolderSyncOptions {
+                generation,
+                full_live_photo_reindex: needs_live_photo_reindex,
+                expected_library_id: Some(expected_library_id),
+                ..Default::default()
+            },
         ) {
             Ok(outcome) => outcome,
+            Err(error) if is_folder_sync_abort_error(&error) => {
+                return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+            }
             Err(error) => {
                 eprintln!("Skipping folder direct sync ({}): {}", folder.path, error);
                 continue;
             }
         };
         if sync_generation_valid(generation) {
-            FolderScanState::save_counts([(folder_id, &outcome.counts)])?;
+            match gate.with_write(|| FolderScanState::save_counts([(folder_id, &outcome.counts)])) {
+                Ok(()) => {}
+                Err(error) if is_folder_sync_abort_error(&error) => {
+                    return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+                }
+                Err(error) => return Err(error),
+            }
         }
         new_file_count += outcome.new_file_count;
         updated_file_count += outcome.updated_file_count;
@@ -3324,13 +3383,28 @@ fn sync_dirty_folders_by_mtime(
 
         let modified_at = latest_mtime
             .or_else(|| folder_sync_timestamp_for_path(&folder.path).ok().flatten());
-        let _ = FolderSubfolderState::update_after_scan(folder.album_id, &[FolderSubfolderState {
-            path: folder.path,
-            created_at: None,
-            modified_at,
-            inode: None,
-            has_subfolders: child_scan.has_subfolders,
-        }]);
+        if let Err(error) = gate.with_write(|| {
+            let _ = FolderSubfolderState::update_after_scan(folder.album_id, &[FolderSubfolderState {
+                path: folder.path.clone(),
+                created_at: None,
+                modified_at,
+                inode: None,
+                has_subfolders: child_scan.has_subfolders,
+            }]);
+            Ok(())
+        }) {
+            if is_folder_sync_abort_error(&error) {
+                return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+            }
+        }
+        let active_queries = usize::from(crate::t_query_timing::foreground_query_active());
+        let now = Instant::now();
+        if background_sync_should_yield(now, now, active_queries) {
+            std::thread::sleep(Duration::from_millis(300));
+        } else {
+            let _ = crate::t_sqlite::checkpoint_if_idle(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     Ok((
@@ -3343,6 +3417,10 @@ fn sync_dirty_folders_by_mtime(
             rename_count,
             deleted_folder_count,
             folder_path_migrations,
+            current_folder_changed: new_file_count > 0
+                || updated_file_count > 0
+                || deleted_file_count > 0
+                || rename_count > 0,
             refresh_error: None,
         },
         tasks,
@@ -3446,8 +3524,194 @@ struct FolderSyncOptions<'a> {
     generation: u64,
     full_live_photo_reindex: bool,
     explicit_refresh: bool,
+    interactive: bool,
+    /// Library whose catalog this sync may write. When set, every write is
+    /// validated against it under a short-lived library read lock.
+    expected_library_id: Option<&'a str>,
     on_first_batch: Option<(u32, &'a dyn Fn())>,
     on_progress: Option<&'a dyn Fn(usize, usize)>,
+}
+
+/// Short-lived write gate for folder sync.
+///
+/// Directory walking, stat calls and metadata parsing stay outside any lock.
+/// Only individual catalog mutations acquire the library read lock (so a
+/// library switch/removal waits for at most one small operation) and the
+/// per-album sync mutex (so concurrent syncs of the same album serialize their
+/// writes). Lock order is always library → album, matching destructive album
+/// removal.
+struct FolderSyncWriteGate<'a> {
+    album_id: i64,
+    expected_library_id: &'a str,
+    generation: u64,
+}
+
+impl<'a> FolderSyncWriteGate<'a> {
+    fn new(album_id: i64, expected_library_id: &'a str, generation: u64) -> Self {
+        Self {
+            album_id,
+            expected_library_id,
+            generation,
+        }
+    }
+
+    fn with_write<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _library_guard = crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK
+            .try_read()
+            .map_err(|_| "Library changed".to_string())?;
+        if crate::t_config::current_library_id()? != self.expected_library_id {
+            return Err("Library changed".to_string());
+        }
+        self.validate_generation_and_album()?;
+        let album_lock = album_sync_lock(self.album_id);
+        let _album_guard = album_lock
+            .lock()
+            .map_err(|_| format!("Album sync lock poisoned: {}", self.album_id))?;
+        // Re-check after waiting for the album lock: removal or library switch
+        // may have started while this operation was queued.
+        self.validate_generation_and_album()?;
+        operation()
+    }
+
+    fn validate_generation_and_album(&self) -> Result<(), String> {
+        if self.generation != 0 && !sync_generation_valid(self.generation) {
+            return Err("Sync cancelled".to_string());
+        }
+        if album_removal_pending(self.album_id) {
+            return Err("Album is being removed".to_string());
+        }
+        Ok(())
+    }
+}
+
+fn is_folder_sync_abort_error(error: &str) -> bool {
+    matches!(
+        error,
+        "Library changed" | "Sync cancelled" | "Album is being removed"
+    ) || error.starts_with("Album sync lock poisoned")
+}
+
+#[derive(Clone)]
+struct PendingNewFile {
+    file_path: String,
+    file_type: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_pending_new_files(
+    jobs: Vec<PendingNewFile>,
+    folder_id: i64,
+    album: &Album,
+    album_id: i64,
+    library_id: &str,
+    gate: &FolderSyncWriteGate<'_>,
+    scan_time: i64,
+    writer: &mut crate::t_sqlite::folder_sync::FolderCatalogWriter,
+    new_count: &mut u32,
+    failed_file_count: &mut u32,
+    counts: &mut crate::t_sqlite::FolderScanCounts,
+    tasks: &mut Vec<SyncedFileTask>,
+    live_photo_affected_names: &mut HashSet<String>,
+    on_first_batch: Option<(u32, &dyn Fn())>,
+    first_batch_notified: &mut bool,
+    interactive: bool,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<bool, String> {
+    if jobs.is_empty() {
+        return Ok(false);
+    }
+    let workers = crate::t_sqlite::scan_pipeline::parse_worker_count(interactive);
+    let outputs = crate::t_sqlite::scan_pipeline::run_parse_pipeline(
+        jobs,
+        workers,
+        |job| {
+            crate::t_sqlite::folder_sync::build_new_file(
+                folder_id,
+                &job.file_path,
+                job.file_type,
+                None,
+            )
+        },
+        is_cancelled,
+    );
+    if is_cancelled() {
+        return Ok(true);
+    }
+    for output in outputs {
+        match output.result {
+            Ok(mut file) => {
+                file.last_scan_time = Some(scan_time);
+                file.file_path = Some(output.job.file_path);
+                writer.push(crate::t_sqlite::folder_sync::FolderWrite::New(Box::new(file)));
+            }
+            Err(error) => {
+                *failed_file_count += 1;
+                counts.failed_size += fs::metadata(&output.job.file_path).map_or(0, |m| m.len());
+                eprintln!(
+                    "sync_folder: failed to add file to DB: {} ({error})",
+                    output.job.file_path
+                );
+            }
+        }
+    }
+    if writer.should_flush() {
+        let outcome = gate.with_write(|| writer.flush_batch())?;
+        apply_folder_flush_outcome(
+            outcome,
+            album,
+            album_id,
+            library_id,
+            new_count,
+            tasks,
+            live_photo_affected_names,
+            on_first_batch,
+            first_batch_notified,
+        );
+    }
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_folder_flush_outcome(
+    outcome: crate::t_sqlite::folder_sync::FolderFlushOutcome,
+    album: &Album,
+    album_id: i64,
+    library_id: &str,
+    new_count: &mut u32,
+    tasks: &mut Vec<SyncedFileTask>,
+    live_photo_affected_names: &mut HashSet<String>,
+    on_first_batch: Option<(u32, &dyn Fn())>,
+    first_batch_notified: &mut bool,
+) {
+    for file in outcome.new_files {
+        *new_count += 1;
+        if let Some((batch_size, notify)) = on_first_batch {
+            if *new_count == batch_size && !*first_batch_notified {
+                notify();
+                *first_batch_notified = true;
+            }
+        }
+        if is_live_photo_candidate_name(&file.name) {
+            live_photo_affected_names.insert(file.name.clone());
+        }
+        let file_type = file.file_type.unwrap_or(0);
+        if should_process_synced_file(&file, file_type, album.small_image_filter) {
+            if let Some(file_id) = file.id {
+                tasks.push(SyncedFileTask {
+                    library_id: library_id.to_string(),
+                    file_id,
+                    file_path: file.file_path.clone().unwrap_or_default(),
+                    file_type,
+                    orientation: file.e_orientation.unwrap_or(1) as i32,
+                    album_id,
+                    invalidate_thumbnail: false,
+                });
+            }
+        }
+    }
 }
 
 fn sync_folder_direct_files(
@@ -3456,14 +3720,18 @@ fn sync_folder_direct_files(
     folder_path: &str,
     options: FolderSyncOptions<'_>,
 ) -> Result<FolderSyncOutcome, String> {
-    let FolderSyncOptions { generation, full_live_photo_reindex, explicit_refresh, on_first_batch, on_progress } = options;
+    let FolderSyncOptions { generation, full_live_photo_reindex, explicit_refresh, interactive, expected_library_id, on_first_batch, on_progress } = options;
     let relink_protected = Album::relink_is_protected(album_id)?;
     if !explicit_refresh && relink_protected {
         return Ok(FolderSyncOutcome::default());
     }
     let album = Album::get_album_by_id(album_id)?;
     if album.excludes_path(Path::new(folder_path)) { return Ok(FolderSyncOutcome::default()); }
-    let library_id = crate::t_config::current_library_id()?;
+    let library_id = match expected_library_id {
+        Some(id) => id.to_string(),
+        None => crate::t_config::current_library_id()?,
+    };
+    let gate = FolderSyncWriteGate::new(album_id, &library_id, generation);
     let scan_time = Utc::now().timestamp_millis();
     // Phase timing: catalog_us accumulates time spent inside AFile writes
     // (SELECT + INSERT/UPDATE per file); walk_total covers the whole loop.
@@ -3483,23 +3751,19 @@ fn sync_folder_direct_files(
     let is_cancelled =
         || generation != 0 && (!sync_generation_valid(generation) || album_scan_active(album_id));
 
-    // Build a map of file_id → (db_id, db_name) for rename detection.
-    // Use the stored inode from the DB record — this works even when the
-    // file has been renamed and the old path no longer exists on disk.
-    let existing_files = AFile::get_files_by_folder_id(folder_id)?;
+    // Load one lightweight snapshot for rename detection, unchanged detection,
+    // deletion candidates and live-photo reindexing (instead of full-row reads).
+    let snapshot = gate.with_write(|| {
+        let conn = crate::t_sqlite::open_conn()?;
+        crate::t_sqlite::folder_sync::load_folder_snapshot(&conn, folder_id)
+    })?;
     // Existing folders must finish rename/deletion reconciliation before being refreshed.
-    let on_first_batch = on_first_batch.filter(|_| existing_files.is_empty());
-    let db_inodes: HashMap<u64, (i64, String)> = {
-        let mut map = HashMap::new();
-        for file in existing_files {
-            if let (Some(id), Some(inode)) = (file.id, file.inode) {
-                if inode > 0 {
-                    map.insert(inode as u64, (id, file.name));
-                }
-            }
-        }
-        map
-    };
+    let on_first_batch = on_first_batch.filter(|_| snapshot.rows_by_name.is_empty());
+    let db_inodes = snapshot.rows_by_inode.clone();
+    let mut writer = crate::t_sqlite::folder_sync::FolderCatalogWriter::new(library_id.clone())?;
+    let mut first_batch_notified = false;
+    let parse_batch_size = crate::t_sqlite::scan_pipeline::ScanPipeline::new(interactive).batch_size;
+    let mut pending_new_files: Vec<PendingNewFile> = Vec::new();
 
     let mut current = 0;
     let mut last_progress = Instant::now();
@@ -3535,7 +3799,7 @@ fn sync_folder_direct_files(
 
         if let Some(ftype) = get_file_type(file_path_str) {
             if !album.allows_file_type(ftype) { continue; }
-            match skip_excluded_image(&album, file_path_str, ftype) {
+            match gate.with_write(|| skip_excluded_image(&album, file_path_str, ftype)) {
                 Ok(None) => {}
                 Ok(Some(changed)) => {
                     updated_count += changed;
@@ -3545,6 +3809,9 @@ fn sync_folder_direct_files(
                     continue;
                 }
                 Err(error) => {
+                    if is_folder_sync_abort_error(&error) {
+                        return Err(error);
+                    }
                     failed_file_count += 1;
                     counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
                     eprintln!("sync_folder: failed to retain excluded image {file_path_str}: {error}");
@@ -3574,16 +3841,17 @@ fn sync_folder_direct_files(
                 // Update the existing DB record to point to the new name/path.
                 let renamed_file = {
                     let t = Instant::now();
-                    let r = if content_readable(file_path_str) {
+                    let r = gate.with_write(|| if content_readable(file_path_str) {
                         AFile::update_file_info(db_id, file_path_str, scan_time)
                     } else {
                         AFile::update_path(db_id, file_path_str, scan_time)
-                    };
+                    });
                     catalog_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
                     r
                 };
                 let updated_file = match renamed_file {
                     Ok(Some(file)) => file,
+                    Err(error) if is_folder_sync_abort_error(&error) => return Err(error),
                     result => {
                         failed_file_count += 1;
                         counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
@@ -3614,48 +3882,172 @@ fn sync_folder_direct_files(
                 if is_cancelled() {
                     return Ok(FolderSyncOutcome::default());
                 }
-                let res = {
-                    let t = Instant::now();
-                    let r = AFile::add_to_db(folder_id, file_path_str, ftype, scan_time);
-                    catalog_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
-                    r
-                }; match res {
-                    Ok((file, status)) => {
-                        if status == 1 {
-                            new_count += 1;
-                            if let Some((batch_size, notify)) = on_first_batch {
-                                if new_count == batch_size { notify(); }
-                            }
-                            if is_live_photo_candidate_name(&file_name) {
-                                live_photo_affected_names.insert(file_name.clone());
-                            }
-                        } else if status == 2 {
-                            updated_count += 1;
-                            if is_live_photo_candidate_name(&file_name) {
-                                live_photo_affected_names.insert(file_name.clone());
-                            }
-                        }
-                        if should_process_synced_file(&file, ftype, album.small_image_filter) {
-                            if let Some(file_id) = file.id {
-                                tasks.push(SyncedFileTask {
-                                    library_id: library_id.clone(),
-                                    file_id,
-                                    file_path: file_path_str.to_string(),
-                                    file_type: ftype,
-                                    orientation: file.e_orientation.unwrap_or(1) as i32,
-                                    album_id,
-                                    invalidate_thumbnail: status == 2,
-                                });
-                            }
+                let metadata = fs::metadata(file_path_str).ok();
+                let full_path = file_path_str.to_string();
+                let snapshot_row = snapshot.rows_by_name.get(&file_name);
+                let unchanged_existing = snapshot_row.is_some_and(|row| {
+                    !row.metadata_pending
+                        && !row.cloud_only
+                        && row.file_type == ftype
+                        // Records missing an inode need the full path to re-establish
+                        // identity after a Relink, and legacy JPEG/video metadata
+                        // probes are performed once by the full existing-file path.
+                        && row.inode.is_some()
+                        && !(ftype == 1
+                            && crate::t_image::is_jpeg_path(file_path_str)
+                            && row.motion_photo_offset.is_none())
+                        && !(ftype == 2
+                            && row
+                                .e_date_time
+                                .as_deref()
+                                .and_then(metadata_wallclock_date)
+                                .is_some())
+                        && metadata.as_ref().is_some_and(|meta| {
+                            row.size == i64::try_from(meta.len()).unwrap_or(i64::MAX)
+                                && row.modified_at
+                                    == systemtime_to_timestamp(meta.modified().ok()).unwrap_or(0)
+                        })
+                });
+                let needs_full_existing_refresh = crate::metadata::xmp::is_xmp_import_enabled()
+                    || snapshot_row.is_some_and(|row| {
+                        row.comments_missing
+                            && Path::new(file_path_str)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                    });
+                if let Some(row) = snapshot_row.filter(|_| {
+                    unchanged_existing && !needs_full_existing_refresh
+                }) {
+                    // Existing unchanged row: batch the mark-seen update and
+                    // only queue a thumbnail/embedding task if it still needs one.
+                    writer.push(crate::t_sqlite::folder_sync::FolderWrite::ExistingUnchanged {
+                        id: row.id,
+                        last_scan_time: scan_time,
+                    });
+                    if row.album_visible
+                        && !dimensions_excluded(
+                            ftype,
+                            u32::try_from(row.width.max(0)).unwrap_or(0),
+                            u32::try_from(row.height.max(0)).unwrap_or(0),
+                            album.small_image_filter,
+                        )
+                        && (!row.has_thumbnail
+                            || (matches!(ftype, 1 | 3) && !row.has_embedding))
+                    {
+                        tasks.push(SyncedFileTask {
+                            library_id: library_id.clone(),
+                            file_id: row.id,
+                            file_path: full_path.clone(),
+                            file_type: ftype,
+                            orientation: row.e_orientation.unwrap_or(1) as i32,
+                            album_id,
+                            invalidate_thumbnail: false,
+                        });
+                    }
+                } else if snapshot_row.is_none()
+                    && metadata
+                        .as_ref()
+                        .is_some_and(|meta| !is_cloud_only(meta))
+                {
+                    // New regular file: queue metadata parsing on the bounded
+                    // worker pipeline, then batch-insert the results.
+                    pending_new_files.push(PendingNewFile {
+                        file_path: full_path,
+                        file_type: ftype,
+                    });
+                    if pending_new_files.len() >= parse_batch_size {
+                        let jobs = std::mem::take(&mut pending_new_files);
+                        let cancelled = process_pending_new_files(
+                            jobs,
+                            folder_id,
+                            &album,
+                            album_id,
+                            &library_id,
+                            &gate,
+                            scan_time,
+                            &mut writer,
+                            &mut new_count,
+                            &mut failed_file_count,
+                            &mut counts,
+                            &mut tasks,
+                            &mut live_photo_affected_names,
+                            on_first_batch,
+                            &mut first_batch_notified,
+                            interactive,
+                            &is_cancelled,
+                        )?;
+                        if cancelled {
+                            return Ok(FolderSyncOutcome::default());
                         }
                     }
-                    Err(e) => {
-                        failed_file_count += 1;
-                        counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
-                        eprintln!(
-                            "sync_folder: failed to add file to DB: {file_path_str} ({e})"
-                        );
+                } else {
+                    // Existing changed/cloud/metadata-pending row: keep the full
+                    // refresh semantics (stat updates, XMP/comment import, etc.).
+                    let res = {
+                        let t = Instant::now();
+                        let r = gate.with_write(|| AFile::add_to_db(folder_id, file_path_str, ftype, scan_time));
+                        catalog_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        r
+                    };
+                    match res {
+                        Ok((file, status)) => {
+                            if status == 1 {
+                                new_count += 1;
+                                if let Some((batch_size, notify)) = on_first_batch {
+                                    if new_count == batch_size && !first_batch_notified {
+                                        notify();
+                                        first_batch_notified = true;
+                                    }
+                                }
+                                if is_live_photo_candidate_name(&file_name) {
+                                    live_photo_affected_names.insert(file_name.clone());
+                                }
+                            } else if status == 2 {
+                                updated_count += 1;
+                                if is_live_photo_candidate_name(&file_name) {
+                                    live_photo_affected_names.insert(file_name.clone());
+                                }
+                            }
+                            if should_process_synced_file(&file, ftype, album.small_image_filter) {
+                                if let Some(file_id) = file.id {
+                                    tasks.push(SyncedFileTask {
+                                        library_id: library_id.clone(),
+                                        file_id,
+                                        file_path: file_path_str.to_string(),
+                                        file_type: ftype,
+                                        orientation: file.e_orientation.unwrap_or(1) as i32,
+                                        album_id,
+                                        invalidate_thumbnail: status == 2,
+                                    });
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if is_folder_sync_abort_error(&error) {
+                                return Err(error);
+                            }
+                            failed_file_count += 1;
+                            counts.failed_size +=
+                                fs::metadata(file_path_str).map_or(0, |m| m.len());
+                            eprintln!(
+                                "sync_folder: failed to add file to DB: {file_path_str} ({error})"
+                            );
+                        }
                     }
+                }
+                if writer.should_flush() {
+                    let outcome = gate.with_write(|| writer.flush_batch())?;
+                    apply_folder_flush_outcome(
+                        outcome,
+                        &album,
+                        album_id,
+                        &library_id,
+                        &mut new_count,
+                        &mut tasks,
+                        &mut live_photo_affected_names,
+                        on_first_batch,
+                        &mut first_batch_notified,
+                    );
                 }
             }
         } else if !is_ignored_scan_sidecar(path) {
@@ -3663,6 +4055,46 @@ fn sync_folder_direct_files(
             counts.skipped_size += entry.metadata().map_or(0, |m| m.len());
         }
     }
+
+    if !pending_new_files.is_empty() {
+        let jobs = std::mem::take(&mut pending_new_files);
+        let cancelled = process_pending_new_files(
+            jobs,
+            folder_id,
+            &album,
+            album_id,
+            &library_id,
+            &gate,
+            scan_time,
+            &mut writer,
+            &mut new_count,
+            &mut failed_file_count,
+            &mut counts,
+            &mut tasks,
+            &mut live_photo_affected_names,
+            on_first_batch,
+            &mut first_batch_notified,
+            interactive,
+            &is_cancelled,
+        )?;
+        if cancelled {
+            return Ok(FolderSyncOutcome::default());
+        }
+    }
+
+    // Flush new files/updated rows before reconciliation and deletion.
+    let outcome = gate.with_write(|| writer.flush_batch())?;
+    apply_folder_flush_outcome(
+        outcome,
+        &album,
+        album_id,
+        &library_id,
+        &mut new_count,
+        &mut tasks,
+        &mut live_photo_affected_names,
+        on_first_batch,
+        &mut first_batch_notified,
+    );
 
     // Delete DB records that are truly gone (name not on disk AND file_id not seen).
     // Uses the stored inode so rename detection works even when the old path
@@ -3678,79 +4110,65 @@ fn sync_folder_direct_files(
     }
     // Keep unmatched metadata throughout Relink protection, including manual refreshes.
     let deleted_count: u32 = if relink_protected { 0 } else {
-        let mut count = 0u32;
-        for file in AFile::get_files_by_folder_id(folder_id)? {
-            if !file.album_visible || seen_names.contains(&file.name) {
+        for row in snapshot.rows_by_name.values() {
+            if !row.album_visible || seen_names.contains(&row.name) {
                 continue;
             }
-            let still_exists = file
+            let still_exists = row
                 .inode
                 .is_some_and(|ino| ino > 0 && seen_inodes.contains(&(ino as u64)));
             if still_exists {
                 continue;
             }
-            if let Some(id) = file.id {
-                if is_cancelled() {
-                    return Ok(FolderSyncOutcome::default());
-                }
-                match AFile::delete(id) {
-                    Ok(deleted) => {
-                        count = count.saturating_add(u32::try_from(deleted).unwrap_or(u32::MAX));
-                        if is_live_photo_candidate_name(&file.name) {
-                            live_photo_affected_names.insert(file.name);
-                        }
-                    }
-                    Err(error) => {
-                        failed_file_count += 1;
-                        counts.failed_size += file.size.max(0) as u64;
-                        eprintln!("sync_folder: failed to remove missing file {}: {error}", file.name);
-                    }
-                }
+            if is_cancelled() {
+                return Ok(FolderSyncOutcome::default());
             }
+            if is_live_photo_candidate_name(&row.name) {
+                live_photo_affected_names.insert(row.name.clone());
+            }
+            writer.push(crate::t_sqlite::folder_sync::FolderWrite::Delete { id: row.id });
         }
-        count
+        let outcome = gate.with_write(|| writer.flush_batch())?;
+        u32::try_from(outcome.deleted).unwrap_or(u32::MAX)
     };
 
     if full_live_photo_reindex {
-        let files = AFile::get_files_by_folder_id(folder_id).map_err(|error| {
-            format!(
-                "Failed to load Live Photo reindex candidates for folder {folder_path}: {error}"
-            )
-        })?;
-        for file in files {
-            if is_live_photo_candidate_name(&file.name) {
-                live_photo_affected_names.insert(file.name);
+        for name in snapshot.rows_by_name.keys() {
+            if is_live_photo_candidate_name(name) {
+                live_photo_affected_names.insert(name.clone());
             }
         }
     }
 
-    let pairing_result =
-        AFile::pair_live_photos_in_folder(
+    gate.with_write(|| {
+        let pairing_result = AFile::pair_live_photos_in_folder(
             folder_id,
             &live_photo_affected_names,
             full_live_photo_reindex,
         );
-    if full_live_photo_reindex {
-        pairing_result.map_err(|error| {
-            format!(
-                "Failed to complete Live Photo reindex for folder {folder_path}: {error}"
+        if full_live_photo_reindex {
+            pairing_result.map_err(|error| {
+                format!(
+                    "Failed to complete Live Photo reindex for folder {folder_path}: {error}"
+                )
+            })?;
+            FolderScanState::mark_completed(
+                folder_id,
+                FolderScanState::LIVE_PHOTO_PAIRING,
+                FolderScanState::LIVE_PHOTO_PAIRING_VERSION,
             )
-        })?;
-        FolderScanState::mark_completed(
-            folder_id,
-            FolderScanState::LIVE_PHOTO_PAIRING,
-            FolderScanState::LIVE_PHOTO_PAIRING_VERSION,
-        )
-        .map_err(|error| {
-            format!(
-                "Failed to mark Live Photo reindex complete for folder {folder_path}: {error}"
-            )
-        })?;
-    } else if let Err(error) = pairing_result {
-        eprintln!(
-            "Failed to pair Live Photos in folder {folder_path}: {error}"
-        );
-    }
+            .map_err(|error| {
+                format!(
+                    "Failed to mark Live Photo reindex complete for folder {folder_path}: {error}"
+                )
+            })?;
+        } else if let Err(error) = pairing_result {
+            eprintln!(
+                "Failed to pair Live Photos in folder {folder_path}: {error}"
+            );
+        }
+        Ok(())
+    })?;
 
     if let Some(report) = on_progress { report(current, current); }
     counts.failed_count = failed_file_count as u64;
@@ -3947,27 +4365,23 @@ pub fn sync_single_folder(
     if album_scan_active(album_id) || album_removal_pending(album_id) {
         return unavailable();
     }
-    let album_sync_lock = album_sync_lock(album_id);
-    let _album_sync_guard = album_sync_lock
-        .lock()
-        .map_err(|_| format!("Album sync lock poisoned: {album_id}"))?;
-    if album_scan_active(album_id) || album_removal_pending(album_id) {
-        return unavailable();
+    let gate = FolderSyncWriteGate::new(album_id, expected_library_id, 0);
+    // Validate the active library with a short read lock; the lock is not held
+    // across directory walking or metadata parsing.
+    {
+        let _library_guard = crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK
+            .try_read()
+            .map_err(|_| "Library changed".to_string())?;
+        if crate::t_config::current_library_id()? != expected_library_id {
+            return Err("Library changed".to_string());
+        }
     }
 
-    // Wait for the album without pinning the library. Never wait for a library
-    // writer while holding the album lock: other callers take these locks in reverse order.
-    let _library_guard = crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read()
-        .map_err(|_| "Library changed".to_string())?;
-    if crate::t_config::current_library_id()? != expected_library_id {
-        return Err("Library changed".to_string());
-    }
-
-    let relink_protected = Album::relink_is_protected(album_id)?;
+    let relink_protected = gate.with_write(|| Album::relink_is_protected(album_id))?;
     if !refresh_tree && relink_protected {
         return Ok(FolderMtimeSyncResult::default());
     }
-    let album = Album::get_album_by_id(album_id).map_err(|e| e.to_string())?;
+    let album = gate.with_write(|| Album::get_album_by_id(album_id))?;
     if !directory_accessible(&album.path) {
         return Err(format!("Album folder is not accessible: {}", album.path));
     }
@@ -3983,8 +4397,9 @@ pub fn sync_single_folder(
             return Err(e);
         }
     };
-    let folder =
-        AFolder::fetch(folder_path)?.ok_or_else(|| format!("Folder not found: {folder_path}"))?;
+    let folder = gate
+        .with_write(|| AFolder::fetch(folder_path))?
+        .ok_or_else(|| format!("Folder not found: {folder_path}"))?;
 
     let resolved_folder_id = folder
         .id
@@ -4010,7 +4425,14 @@ pub fn sync_single_folder(
     };
     let mut result = FolderMtimeSyncResult::default();
     let sync = (|| -> Result<(), String> {
-        let child_scan = scan_new_child_folders(album_id, folder_path, refresh_tree && !relink_protected, &mut result.folder_path_migrations)?;
+        let child_scan = gate.with_write(|| {
+            scan_new_child_folders(
+                album_id,
+                folder_path,
+                refresh_tree && !relink_protected,
+                &mut result.folder_path_migrations,
+            )
+        })?;
         result.new_folder_count = u32::try_from(child_scan.folders.len()).unwrap_or(u32::MAX);
         result.deleted_folder_count = child_scan.deleted_folder_count;
         if refresh_tree {
@@ -4018,7 +4440,14 @@ pub fn sync_single_folder(
             let mut subfolder_flags = vec![(folder_path.to_string(), child_scan.has_subfolders)];
             let tree_scan = (|| -> Result<(), String> {
                 while let Some(path) = pending.pop() {
-                    let scan = scan_new_child_folders(album_id, &path, !relink_protected, &mut result.folder_path_migrations)?;
+                    let scan = gate.with_write(|| {
+                        scan_new_child_folders(
+                            album_id,
+                            &path,
+                            !relink_protected,
+                            &mut result.folder_path_migrations,
+                        )
+                    })?;
                     result.new_folder_count = result.new_folder_count.saturating_add(u32::try_from(scan.folders.len()).unwrap_or(u32::MAX));
                     result.deleted_folder_count += scan.deleted_folder_count;
                     subfolder_flags.push((path, scan.has_subfolders));
@@ -4026,7 +4455,9 @@ pub fn sync_single_folder(
                 }
                 Ok(())
             })();
-            let flag_update = FolderSubfolderState::update_subfolder_flags(album_id, &subfolder_flags);
+            let flag_update = gate.with_write(|| {
+                FolderSubfolderState::update_subfolder_flags(album_id, &subfolder_flags)
+            });
             tree_scan?;
             flag_update?;
         }
@@ -4040,7 +4471,7 @@ pub fn sync_single_folder(
         )?;
         let (cloud_flags_changed, needs_cloud_indexing) =
             if folder_ts == folder.modified_at && !needs_live_photo_reindex {
-                AFile::refresh_cloud_state(resolved_folder_id, folder_path)?
+                gate.with_write(|| AFile::refresh_cloud_state(resolved_folder_id, folder_path))?
             } else {
                 (false, false)
             };
@@ -4055,10 +4486,12 @@ pub fn sync_single_folder(
                 folder_path,
                 FolderSyncOptions {
                     full_live_photo_reindex: needs_live_photo_reindex, explicit_refresh: refresh_tree,
+                    interactive: true,
+                    expected_library_id: Some(expected_library_id),
                     on_first_batch, on_progress: Some(&report_progress), ..Default::default()
                 },
             )?;
-            FolderScanState::save_counts([(resolved_folder_id, &outcome.counts)])?;
+            gate.with_write(|| FolderScanState::save_counts([(resolved_folder_id, &outcome.counts)]))?;
             result.new_file_count = outcome.new_file_count;
             result.updated_file_count = outcome.updated_file_count;
             result.deleted_file_count = outcome.deleted_file_count;
@@ -4070,7 +4503,9 @@ pub fn sync_single_folder(
         } else {
             0
         };
-        let raw_pairing_changed = reconcile_raw_pairs_in_folder(resolved_folder_id, group_raw_jpeg_pairs)? > 0;
+        let raw_pairing_changed = gate
+            .with_write(|| reconcile_raw_pairs_in_folder(resolved_folder_id, group_raw_jpeg_pairs))?
+            > 0;
         if refresh_tree && failed_file_count > 0 {
             return Err(format!("Failed to synchronize {failed_file_count} file(s)"));
         }
@@ -4079,14 +4514,21 @@ pub fn sync_single_folder(
             // single-folder foreground refresh leaves modified_at stale, and the
             // startup background mtime sync treats the folder as dirty and
             // scans it again right away, duplicating thumbnail tasks.
-            FolderSubfolderState::update_after_scan(album_id, &[FolderSubfolderState {
-                path: folder_path.to_string(),
-                created_at: None,
-                modified_at: folder_ts,
-                inode: None,
-                has_subfolders: child_scan.has_subfolders,
-            }])?;
+            gate.with_write(|| {
+                FolderSubfolderState::update_after_scan(album_id, &[FolderSubfolderState {
+                    path: folder_path.to_string(),
+                    created_at: None,
+                    modified_at: folder_ts,
+                    inode: None,
+                    has_subfolders: child_scan.has_subfolders,
+                }])
+                .map(|_| ())
+            })?;
         }
+        result.current_folder_changed = result.new_file_count > 0
+            || result.updated_file_count > 0
+            || result.deleted_file_count > 0
+            || result.rename_count > 0;
         result.dirty_folder_count = u32::from(
             raw_pairing_changed || needs_live_photo_reindex || needs_cloud_indexing || cloud_flags_changed
                 || folder_layout_changed || result.new_file_count > 0 || result.updated_file_count > 0
@@ -4104,12 +4546,20 @@ pub fn sync_single_folder(
         "libraryId": library_id, "albumId": album_id, "path": folder_path, "running": false,
     }));
     if let Err(error) = sync {
+        if is_folder_sync_abort_error(&error) {
+            return Err(error);
+        }
         if !refresh_tree {
             return Err(error);
         }
         // A filesystem or DB error can occur after earlier changes were committed.
         // Refresh the affected scope and report the failure in the same response.
         result.dirty_folder_count = 1;
+        result.current_folder_changed = result.current_folder_changed
+            || result.new_file_count > 0
+            || result.updated_file_count > 0
+            || result.deleted_file_count > 0
+            || result.rename_count > 0;
         result.refresh_error = Some(error);
     }
     Ok(result)
@@ -4134,6 +4584,30 @@ mod folder_refresh_tests {
             TEST_DB_PATH.with(|path| path.replace(None));
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn background_sync_yields_to_recent_or_active_foreground_work() {
+        let now = Instant::now();
+        assert!(background_sync_should_yield(now, now, 0));
+        assert!(background_sync_should_yield(
+            now - Duration::from_millis(200),
+            now,
+            0
+        ));
+        assert!(background_sync_should_yield(
+            now - Duration::from_secs(10),
+            now,
+            1
+        ));
+        assert!(!background_sync_should_yield(
+            now - Duration::from_secs(10),
+            now,
+            0
+        ));
+        // Even when yielding, the function is a pure decision: it never
+        // cancels the scan (callers merely sleep and continue).
+        assert!(background_sync_should_yield(now, now, 3));
     }
 
     #[test]
@@ -4382,6 +4856,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
         file_path: task.file_path,
         file_type: task.file_type,
         invalidate: task.invalidate_thumbnail,
+        priority: crate::t_thumb_queue::ThumbPriority::FolderSync,
         kind: crate::t_thumb_queue::ThumbnailJobKind::FolderSync {
             orientation: task.orientation,
         },
@@ -5274,6 +5749,7 @@ fn index_single_file(
                                 file_path: path_str.to_string(),
                                 file_type: ftype,
                                 invalidate: needs_thumbnail_regeneration,
+                                priority: crate::t_thumb_queue::ThumbPriority::ScanRefresh,
                                 kind: crate::t_thumb_queue::ThumbnailJobKind::ScanRefresh {
                                     thumbnail_size,
                                     options: prefer_embedded_raw_thumbnail,

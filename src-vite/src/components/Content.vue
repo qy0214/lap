@@ -837,9 +837,9 @@ import { useSceneBrowse } from '@/composables/useSceneBrowse';
 import { useSceneMenuActions } from '@/composables/useSceneMenuActions';
 import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import SceneMenu from '@/components/SceneMenu.vue';
-import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
+import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, cancelQuery as apiCancelQuery, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
          getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
-         moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileThumbs, getFileInfo,
+         moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileInfo,
          setFileRotate, setFileFavorite, setFileRating, setFileCullingFlag, batchUpdateFileMetadata, getTagsForFile, searchSimilarImages, generateEmbedding,
          getAllTags, getTagName, indexAlbum, listenIndexProgress, listenIndexFinished, setAlbumCover, setDesktopWallpaper,
          updateFileInfo, refreshFileInfo, changeVideoThumbnail, getSupportedFormatExtensions, importFiles, importUrl, importFileBytes, getDragPayload, importClipboard, addFileToDb, checkFileExists, checkFileAccessibility, isCloudOnlyFile, selectFolder, getFacesForFile, listenFaceIndexProgress,
@@ -849,7 +849,14 @@ import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQuer
 import { sameTagFilter } from '@/common/tagFilter';
 import { subtreeIds, tagBreadcrumbChain, tagBreadcrumbSegments, formatTagBreadcrumb } from '@/common/tagTree';
 import { config, libConfig } from '@/common/config';
-import { createThumbnailScheduler } from '@/common/thumbnailScheduler';
+import {
+  CoalescedRefresh,
+  ContentQueryActivation,
+  GroupedQueryCoordinator,
+  folderViewQueryParams,
+  hasFolderSyncChanges,
+  isContentQueryReady,
+} from '@/common/queryOrchestrator';
 import {
   gridSizeFromPosition,
   gridSizePositionFromGridSize,
@@ -864,8 +871,7 @@ import { createEmptyLibraryCounts } from '@/stores/libraryStore';
 import { getAlbumScanState, getAlbumScanIcon, shouldAnimateAlbumScanIcon } from '@/common/scanStatus';
 import { CULLING, DATE_SORT, GROUP, LIB_ITEM, RATE, SIDEBAR, RIGHT_PANEL_MIN_WIDTH, PANEL_ANIMATION_MS, MONTAGE_MAX_PHOTOS, LARGE_BATCH_CONFIRM_THRESHOLD, EXTERNAL_OPEN_WARNING_THRESHOLD, SORT_MENU_MORE, SORT_MENU_PRIMARY, SORT_TYPE } from '@/common/constants';
 import { isWin, isMac, isLinux, separator,
-         formatFileSize, formatDate, getCalendarDateRange, formatFolderBreadcrumb, buildLocationBreadcrumbs, formatLocationBreadcrumb, getThumbnailDataUrl, getAssetSrc, getPreviewUrl,
-         getCachedThumbnailDataUrl,
+         formatFileSize, formatDate, getCalendarDateRange, formatFolderBreadcrumb, buildLocationBreadcrumbs, formatLocationBreadcrumb, getThumbnailDataUrl, getThumbUrl, getAssetSrc, getPreviewUrl,
          clearCachedThumbnailDataUrl,
          extractFileName, getFolderPath, getFolderName, getSelectOptions,
          getCountryName, getMediaItemSize, formatSelectionDialogHeader, getSlideShowInterval, getFullPath, normalizePathForCompare, isWithinRootPath, shouldUseBackendPreview, isPreviewOnlyDocument } from '@/common/utils';
@@ -4887,6 +4893,14 @@ let contentUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let contentQueryRefreshPending = false;
 let pendingScopeSelectionChange = false;
 let sidebarCountRequestId = 0;
+const activeFolderRefreshers = new Set<CoalescedRefresh>();
+
+function cancelFolderRefreshers() {
+  for (const refresher of activeFolderRefreshers) {
+    refresher.cancel();
+  }
+  activeFolderRefreshers.clear();
+}
 
 function scheduleContentRefresh(task: () => void) {
   if (contentUpdateTimer) {
@@ -4953,6 +4967,8 @@ onBeforeUnmount(() => {
     clearTimeout(contentUpdateTimer);
     contentUpdateTimer = null;
   }
+  groupedQueryCoordinator.cancelAll();
+  cancelFolderRefreshers();
   window.removeEventListener('resize', handleWindowResize);
   window.removeEventListener('beforeunload', rememberViewFocus);
   window.removeEventListener('pagehide', rememberViewFocus);
@@ -7757,6 +7773,24 @@ watch(
   },
 );
 
+const contentQueryActivation = new ContentQueryActivation(() => {
+  if (tempViewMode.value !== 'none') {
+    updateContent();
+    return;
+  }
+  scheduleContentRefresh(() => {
+    if (tempViewMode.value !== 'none') {
+      contentQueryRefreshPending = false;
+      return;
+    }
+    refreshContentFromSelectionChange();
+  });
+});
+
+watch(() => libConfig._initialized, (initialized) => {
+  if (initialized) contentQueryActivation.hydrate(true);
+});
+
 watch(
   () => [
     config.main.sidebarIndex,      // toolbar index
@@ -7788,6 +7822,11 @@ watch(
     contentQueryRefreshPending = true;
     // Clear active adjustments when the file list changes to avoid unnecessary confirmation dialogs
     uiStore.clearActiveAdjustments();
+
+    if (!isContentQueryReady(libConfig)) {
+      contentQueryActivation.request(false);
+      return;
+    }
 
     // Entering the temporary person result updates person.id so face overlays
     // can identify the matched person. Ignore only that internal sync; later
@@ -8101,6 +8140,19 @@ function selectGridStyle(style: number) {
 // Track pending requests to avoid duplicates
 const pendingRequests = new Set();
 
+const groupedQueryCoordinator = new GroupedQueryCoordinator({
+  fetchGroupedRows: (params: any, offset: number, limit: number, requestId: string) => {
+    if (currentQuerySource.value === 'collection' && currentCollectionId.value) {
+      return getCollectionGroupedQueryRows(currentCollectionId.value, params, offset, limit);
+    }
+    if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
+      return getSmartGroupedQueryRows(params, offset, limit);
+    }
+    return getGroupedQueryRows(params, offset, limit, requestId);
+  },
+  cancelQuery: (requestId: string) => apiCancelQuery(requestId),
+});
+
 // Sidebar totals describe the category, independently of the browser media filter.
 const getSidebarQueryCountAndSum = () => {
   if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
@@ -8184,6 +8236,7 @@ function loadGalleryTimeline(requestId: number) {
     console.error('loadGalleryTimeline error:', error);
   });
   galleryTimelineRequest = { requestId, ready };
+  return ready;
 }
 
 const getCurrentQueryFiles = (offset: number, limit: number) => {
@@ -8200,13 +8253,7 @@ const getCurrentQueryFiles = (offset: number, limit: number) => {
 };
 
 const getCurrentGroupedQueryRows = (offset: number, limit: number) => {
-  if (currentQuerySource.value === 'collection' && currentCollectionId.value) {
-    return getCollectionGroupedQueryRows(currentCollectionId.value, getGroupingQueryParams(), offset, limit);
-  }
-  if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
-    return getSmartGroupedQueryRows(getGroupingQueryParams(), offset, limit);
-  }
-  return getGroupedQueryRows(getGroupingQueryParams(), offset, limit);
+  return groupedQueryCoordinator.request(getGroupingQueryParams(), offset, limit);
 };
 
 const getCurrentQueryFileIds = () => {
@@ -8407,7 +8454,7 @@ async function fetchGroupedRowsRange(start: number, end: number, reverse = false
 
     const promise = getCurrentGroupedQueryRows(chunkStart, chunkEnd - chunkStart)
       .then(async (result) => {
-        if (requestId !== currentContentRequestId) return;
+        if (requestId !== currentContentRequestId || !result) return;
         const normalized = normalizeGroupedRowsResult(result);
         const filesToFetch = applyGroupedRows(normalized.rows, chunkStart);
 
@@ -8911,7 +8958,9 @@ async function getFileList(
   try {
     if (await initializeGroupedFileList(requestId)) return;
 
-    // Get count and sum first
+    // Start the timeline query alongside count/sum so the two read-only
+    // queries do not wait on each other.
+    loadGalleryTimeline(requestId);
     const result = await getCurrentQueryCountAndSum();
     
     // Check if the request is still valid. 
@@ -8925,9 +8974,6 @@ async function getFileList(
       countedFolderRequestId.value = requestId;
       totalFileSize.value = result[1];
       contentCountIsAuthoritative.value = true;
-      
-      // Get timeline data for date-based sorts
-      loadGalleryTimeline(requestId);
       
       // Initialize fileList with placeholders
       fileList.value = createVirtualFileSlots(totalFileCount.value);
@@ -9146,6 +9192,7 @@ async function getSmartFileList(smartAlbum: any, requestId: number) {
   try {
     if (await initializeGroupedFileList(requestId)) return;
 
+    loadGalleryTimeline(requestId);
     const result = await getCurrentQueryCountAndSum();
     if (requestId !== currentContentRequestId) return;
 
@@ -9155,7 +9202,6 @@ async function getSmartFileList(smartAlbum: any, requestId: number) {
       totalFileSize.value = result[1];
       contentCountIsAuthoritative.value = true;
 
-      loadGalleryTimeline(requestId);
       fileList.value = createVirtualFileSlots(totalFileCount.value);
       markDedupSourceUpdated(requestId);
       restoreInitialSelectionIfNeeded();
@@ -9562,6 +9608,8 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
   // Increment request ID to cancel any previous thumbnail generation and reset queue
   invalidateThumbnailRequests();
   const requestId = ++currentContentRequestId;
+  groupedQueryCoordinator.cancelAll();
+  cancelFolderRefreshers();
   pendingFolderSyncRequest.value = null;
   // Leaving the folder view re-arms its sync, so coming back picks up changes that
   // leave the folder mtime untouched (e.g. OneDrive "Free up space").
@@ -9751,9 +9799,7 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
               if (requestId === currentContentRequestId) isCurrentFolderExcluded.value = !!excluded;
             });
             contentTitle.value = formatFolderBreadcrumb(folderPath, album.path);
-            const folderQueryParams = () => config.settings.showSubfolderFiles
-              ? { searchAllSubfolders: folderPath }
-              : { searchFolder: folderPath };
+            const folderQueryParams = () => folderViewQueryParams(folderPath, config.settings.showSubfolderFiles);
             const initialList = getFileList(folderQueryParams(), requestId);
             const syncLibraryId = libConfig._libraryId;
             const syncKey = `${syncLibraryId}:${album.id}:${folderId}:${folderPath}`;
@@ -9772,6 +9818,8 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
               }
               const activeSync = sync;
               let folderRequestId = requestId;
+              let initialCompleted = false;
+              initialList.finally(() => { initialCompleted = true; });
               const isCurrentFolder = () => folderRequestId === currentContentRequestId
                 && syncLibraryId === libConfig._libraryId
                 && config.main.sidebarIndex === SIDEBAR.ALBUM
@@ -9779,7 +9827,7 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
                 && Number(libConfig.album.id) === Number(album.id)
                 && Number(libConfig.album.folderId) === folderId
                 && libConfig.album.folderPath === folderPath;
-              const refreshFolderList = async () => {
+              const folderRefresh = new CoalescedRefresh(async () => {
                 if (!isCurrentFolder()) return;
                 const visibleRange = { ...lastVisibleRange };
                 captureSelectionForFileListRefresh();
@@ -9788,24 +9836,36 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
                 }
                 pendingRestoreScrollTop.value = gridViewRef.value?.getScrollTop() ?? null;
                 folderRequestId = ++currentContentRequestId;
+                groupedQueryCoordinator.cancelAll();
                 await getFileList(folderQueryParams(), folderRequestId);
                 if (isCurrentFolder()) {
                   const start = Math.max(0, visibleRange.start);
                   const end = visibleRange.end >= start ? visibleRange.end + 1 : start + visibleItemCount.value + columnCount.value;
                   await fetchDataRange(start, end);
                 }
-              };
-              // One early refresh, then the final result. Serialize them with the initial query.
-              const firstBatchRefresh = Promise.all([initialList, activeSync.firstBatch])
-                .then(([, ready]) => { if (ready) return refreshFolderList(); })
+              }, { debounceMs: 50 });
+              activeFolderRefreshers.add(folderRefresh);
+              // First-batch and final-result refreshes are coalesced so a burst
+              // arriving together triggers a single reload.
+              Promise.all([initialList, activeSync.firstBatch])
+                .then(([, ready]) => {
+                  if (ready && isCurrentFolder()) folderRefresh.schedule(syncKey, 'first-batch');
+                })
                 .catch(error => console.error('folder first batch refresh failed:', error));
               activeSync.result.then(async syncResult => {
                 if (pendingFolderSyncs.get(syncKey) === activeSync) pendingFolderSyncs.delete(syncKey);
                 if (syncResult?.current_folder_synced && syncLibraryId === libConfig._libraryId) {
                   void refreshFolderSidebarCounts([folderPath], album.path);
                 }
-                await firstBatchRefresh;
-                if (syncResult?.current_folder_synced) await refreshFolderList();
+                if (hasFolderSyncChanges(syncResult) && isCurrentFolder()) {
+                  if (initialCompleted) {
+                    folderRefresh.schedule(syncKey, 'sync-result');
+                  } else {
+                    // The initial query is still reading the catalog after sync
+                    // committed, so reuse its result instead of querying again.
+                    folderRefresh.cancel(syncKey);
+                  }
+                }
               }).catch(error => {
                 if (pendingFolderSyncs.get(syncKey) === activeSync) pendingFolderSyncs.delete(syncKey);
                 console.error('folder sync failed:', error);
@@ -12906,7 +12966,6 @@ async function handleCollectionDeleted(collectionId: number) {
 
 // Track current thumbnail request to enable cancellation when switching folders
 let currentThumbRequestId = 0;
-let thumbnailRefreshVersion = 0;
 let thumbnailPriorities = new Map<number, number>();
 const checkedThumbnailFiles = new Set<number>();
 let rawThumbnailPolicyRevision = 0;
@@ -12917,34 +12976,10 @@ function invalidateRawThumbnailPolicy() {
   appliedRawThumbnailPolicies.clear();
   invalidateThumbnailRequests();
 }
-// Adaptive thumbnail-fetch concurrency: start conservative, then scale with
-// CPU cores once the device profile arrives (auto rule from the perf plan).
-// The backend also caps the permits by free memory, so use the smaller of the
-// two budgets to keep RAM usage predictable on low-memory machines.
-let thumbnailSchedulerConcurrency = 4;
-invoke('get_device_profile')
-  .then((profile: any) => {
-    const cores = Number(profile?.logicalCores) || 4;
-    const coreBudget = Math.min(16, Math.max(2, cores - 2));
-    const backendBudget = Number(profile?.thumbnailConcurrency);
-    thumbnailSchedulerConcurrency = Number.isFinite(backendBudget) && backendBudget >= 1
-      ? Math.min(coreBudget, backendBudget)
-      : coreBudget;
-  })
-  .catch(() => {});
-const thumbnailScheduler = createThumbnailScheduler({
-  // Cache-read IPC has a separate budget from backend background generation.
-  concurrency: () => thumbnailSchedulerConcurrency,
-  priority: (task: any) => task.requestId !== currentThumbRequestId ? null
-    : thumbnailPriorities.get(Number(task.file.id)) ?? (task.viewportBound ? null : 2),
-  loadBatch: (tasks: any[]) => getFileThumbs(tasks.map(({ file }) => ({ fileId: file.id })), tasks[0].thumbnailSize, tasks[0].forceRegenerate),
-});
-
 function invalidateThumbnailRequests() {
   currentThumbRequestId++;
   thumbnailPriorities.clear();
   checkedThumbnailFiles.clear();
-  thumbnailScheduler.refresh();
 }
 
 function refreshThumbnailViewport() {
@@ -12961,12 +12996,10 @@ function refreshThumbnailViewport() {
   }
   for (const id of checkedThumbnailFiles) { if (!priorities.has(id)) checkedThumbnailFiles.delete(id); }
   thumbnailPriorities = priorities;
-  thumbnailScheduler.refresh();
 }
 
 onBeforeUnmount(() => {
   currentThumbRequestId++;
-  thumbnailScheduler.dispose();
 });
 function preserveLoadedThumbnails(files: any[]) {
   const thumbnailsById = new Map<number, string>();
@@ -12987,58 +13020,32 @@ function preserveLoadedThumbnails(files: any[]) {
   });
 }
 
-// All grid loads share one queue with centrally capped batch size and concurrency.
+// Point the grid at the custom thumbnail protocol instead of fetching base64
+// data URLs through JSON IPC. WebView2 fetches and caches the image bytes
+// directly, the backend generates missing thumbnails on demand, and the grid
+// no longer materializes tens of MB of base64 strings per screen.
 async function getFileListThumb(files: any[], { bustCache = false, viewportBound = true } = {}) {
   const requestId = currentThumbRequestId;
   const thumbnailSize = config.settings.thumbnailSize;
-  const refreshVersion = bustCache ? ++thumbnailRefreshVersion : 0;
-  const group = `${requestId}:${thumbnailSize}:${refreshVersion}`;
   refreshThumbnailViewport();
 
   const candidates = files.filter((file: any) => isRealFileItem(file)
     && (bustCache || !file.thumbnail || file.rawThumbnailStale || !checkedThumbnailFiles.has(Number(file.id)))
     && (!viewportBound || thumbnailPriorities.has(Number(file.id))));
-  const load = async (file: any) => {
+  for (const file of candidates) {
+    if (requestId !== currentThumbRequestId) return;
     // Explicit setting changes survive file-object replacement and album switches.
     const policyKey = Number(file.file_type) === 3 && rawThumbnailPolicyRevision > 0
       ? `${rawThumbnailPolicyRevision}:${libConfig._libraryId}:${file.id}` : '';
     const forceRegenerate = !!policyKey && !appliedRawThumbnailPolicies.has(policyKey);
-    const cached = getCachedThumbnailDataUrl(file.id, thumbnailSize);
-    if (!bustCache && !forceRegenerate && cached && checkedThumbnailFiles.has(Number(file.id))) {
-      file.thumbnail = cached;
-      file.rawThumbnailStale = false;
-      return;
+    checkedThumbnailFiles.add(Number(file.id));
+    if (forceRegenerate) appliedRawThumbnailPolicies.add(policyKey);
+    let url = getThumbUrl(Number(file.id), bustCache || forceRegenerate, thumbnailSize, Number(file.modified_at || 0));
+    if (forceRegenerate && url) {
+      url += `${url.includes('?') ? '&' : '?'}repair=true`;
     }
-    try {
-      // group includes the refresh version, keeping forced refreshes independent.
-      const batchGroup = forceRegenerate ? `${group}:raw-policy` : group;
-      const key = `${batchGroup}:${file.id}:${file.modified_at || 0}`;
-      checkedThumbnailFiles.add(Number(file.id));
-      if (forceRegenerate) appliedRawThumbnailPolicies.add(policyKey);
-      const thumb = await thumbnailScheduler.request(key, batchGroup, {
-        file, requestId, thumbnailSize, viewportBound, forceRegenerate,
-      });
-      if (forceRegenerate && thumb === undefined) appliedRawThumbnailPolicies.delete(policyKey);
-      if (!thumb || requestId !== currentThumbRequestId) return;
-      if (thumb.error_code === 0) {
-        file.thumbnail = getThumbnailDataUrl(thumb, thumbnailPlaceholder, bustCache, thumbnailSize, Number(file.modified_at || 0));
-        file.rawThumbnailStale = false;
-      } else if (thumb.error_code === 1) {
-        file.rawThumbnailStale = false;
-        file.thumbnail = thumbnailPlaceholder;
-      }
-    } catch (error) {
-      if (forceRegenerate) appliedRawThumbnailPolicies.delete(policyKey);
-      checkedThumbnailFiles.delete(Number(file.id));
-      console.error('Error fetching thumbnail:', error);
-    }
-  };
-  // Large explicit refreshes retain offscreen demand, but enqueue just one batch
-  // at a time. Visible work can take priority before the next batch is submitted.
-  const windowSize = viewportBound ? Math.max(1, candidates.length) : 4;
-  for (let start = 0; start < candidates.length; start += windowSize) {
-    if (requestId !== currentThumbRequestId) return;
-    await Promise.all(candidates.slice(start, start + windowSize).map(load));
+    file.thumbnail = url || thumbnailPlaceholder;
+    file.rawThumbnailStale = false;
   }
 }
 

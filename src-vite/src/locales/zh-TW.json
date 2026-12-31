@@ -2094,7 +2094,12 @@
       "cache_title": "清空縮圖快取",
       "cache_clear": "清空縮圖快取",
       "cache_confirm": "將刪除已快取的縮圖（可自動重建），目錄與照片本身不受影響。繼續？",
-      "cache_done": "已清除 {count} 筆快取記錄，釋放 {size} MB"
+      "cache_done": "已清除 {count} 筆快取記錄，釋放 {size} MB",
+      "optimize_title": "最佳化資料庫",
+      "optimize_run": "最佳化資料庫",
+      "optimize_confirm": "將重寫資料庫檔案以回收閒置空間（期間介面可能短暫無回應）。繼續？",
+      "optimize_running": "正在最佳化資料庫…",
+      "optimize_done": "資料庫已最佳化，釋放 {size} MB"
     },
     "components": {
       "title": "元件與模型",

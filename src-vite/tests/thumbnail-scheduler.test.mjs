@@ -192,179 +192,94 @@ test('production batch API propagates IPC errors and rejects malformed responses
     rawDisplayOptions: {}, forceRegenerate: true });
 });
 
+
 const adapter = ts.transpile(source.slice(source.indexOf('// Track current thumbnail request'),
   source.indexOf('// Open the image viewer window')), { target: ts.ScriptTarget.ES2022 });
-function gridFixture(grouped = false, loadThumbs) {
-  const io = backend();
+function gridFixture(grouped = false) {
   const files = Array.from({ length: 300 }, (_, id) => ({ id: id + 1, file_path: `${id}.jpg`, modified_at: 1 }));
   const rows = { value: grouped ? files.flatMap((file, index) => [
     ...(index % 10 === 0 ? [{ type: 'group', id: `group-${index}` }] : []),
     { type: 'item', file, file_index: index },
   ]) : files };
   const range = { start: 0, end: 3 };
-  const memory = new Map();
-  const errors = [];
   let dispose;
   const library = { _libraryId: 'test' };
-  const api = new Function('createThumbnailScheduler', 'config', 'getFileThumbs', 'gridRows',
-    'visibleItemCount', 'lastVisibleRange', 'isItemRow', 'isRealFileItem', 'onBeforeUnmount',
-    'getCachedThumbnailDataUrl', 'getThumbnailDataUrl', 'thumbnailPlaceholder', 'console', 'libConfig',
-    'invoke',
-    adapter + '; return { getFileListThumb, invalidateThumbnailRequests, refreshThumbnailViewport, invalidateRawThumbnailPolicy };')(
-    createThumbnailScheduler, { settings: { thumbnailSize: 512 } },
-    (requests, thumbnailSize, forceRegenerate) => loadThumbs
-      ? loadThumbs(requests, io, { thumbnailSize, forceRegenerate }) : io.load(requests), rows, { value: 4 }, range, row => row?.type === 'item',
+  const api = new Function('config', 'gridRows', 'visibleItemCount', 'lastVisibleRange', 'isItemRow',
+    'isRealFileItem', 'onBeforeUnmount', 'getThumbUrl', 'thumbnailPlaceholder', 'libConfig', 'fileList',
+    adapter + '; return { getFileListThumb, invalidateThumbnailRequests, refreshThumbnailViewport, invalidateRawThumbnailPolicy, preserveLoadedThumbnails };')(
+    { settings: { thumbnailSize: 512 } }, rows, { value: 4 }, range, row => row?.type === 'item',
     file => file && !file.isPlaceholder && typeof file.id === 'number', callback => { dispose = callback; },
-    id => memory.get(id), thumb => { memory.set(thumb.id, thumb.url); return thumb.url; },
-    'placeholder', { log(...args) { errors.push(args); }, error(...args) { errors.push(args); } }, library,
-    // The adapter asks the backend for a device profile at import time to size
-    // its thumbnail concurrency; give the sandbox a fixed answer.
-    async () => ({ logicalCores: 8, thumbnailConcurrency: 4, availableMemoryMb: 8192 }));
-  const finish = index => io.calls[index].finish(io.calls[index].payloads.map(p => ({
-    error_code: 0, id: p.fileId, url: `thumb:${p.fileId}`,
-  })));
-  return { ...api, io, files, rows, range, memory, errors, finish, library, dispose: () => dispose() };
+    (id, bustCache, size, version) => !id || id <= 0 ? '' : `thumb://localhost/${library._libraryId}/${id}?size=${size}`
+      + (version ? `&v=${version}` : '') + (bustCache ? '&t=1' : ''),
+    'placeholder', library, { value: files });
+  return { ...api, files, rows, range, library, dispose: () => dispose() };
 }
 
-test('Content reports real API failures, releases slots and retries the same files', async () => {
-  const grid = gridFixture(false, (requests, io) => batchApi(() => io.load(requests))(requests, 512));
-  const files = grid.files.slice(0, 4);
-  const failed = grid.getFileListThumb(files);
-  await tick();
-  grid.io.calls[0].fail();
-  await failed;
-  assert.ok(grid.errors.some(args => args[1]?.message === 'read failed'));
-  assert.ok(files.every(file => !file.thumbnail));
-  const malformed = grid.getFileListThumb(files);
-  await tick();
-  grid.io.calls[1].finish([]);
-  await malformed;
-  assert.ok(grid.errors.some(args => args[1]?.message.includes('Invalid thumbnail batch response')));
-  const retry = grid.getFileListThumb(files);
-  await tick();
-  grid.finish(2);
-  await retry;
-  assert.ok(files.every(file => file.thumbnail));
-  grid.dispose();
-});
-
-test('large explicit refreshes enqueue one batch at a time and yield to visible requests', async () => {
+test('Content grid assigns thumbnail protocol URLs without IPC data URLs', async () => {
   const grid = gridFixture();
-  let done = false;
-  const explicit = grid.getFileListThumb(grid.files.slice(200), { viewportBound: false })
-    .then(() => { done = true; });
-  await tick();
-  assert.equal(grid.io.calls.length, 1);
-  assert.equal(grid.io.calls[0].payloads.length, 4);
-  const visible = grid.getFileListThumb(grid.files.slice(0, 16));
-  await tick();
-  assert.equal(grid.io.calls.length, 4);
-  grid.finish(0);
-  await tick();
-  assert.deepEqual(grid.io.calls[4].payloads.map(payload => payload.fileId), [13, 14, 15, 16]);
-  let next = 1;
-  while (!done) {
-    assert.ok(next < grid.io.calls.length, 'expected a bounded next refresh batch');
-    grid.finish(next++);
-    await tick();
+  await grid.getFileListThumb(grid.files.slice(0, 4));
+  for (const file of grid.files.slice(0, 4)) {
+    assert.equal(file.thumbnail, `thumb://localhost/test/${file.id}?size=512&v=1`);
+    assert.equal(file.rawThumbnailStale, false);
   }
-  await Promise.all([explicit, visible]);
-  assert.ok(grid.files.slice(200).every(file => file.thumbnail));
-  assert.equal(grid.io.maxActive, 4);
   grid.dispose();
 });
 
-for (const grouped of [false, true]) {
-  test(`Content ${grouped ? 'grouped' : 'normal'} grid prioritizes the latest viewport under slow reads`, async () => {
-    const grid = gridFixture(grouped);
-    const old = grid.getFileListThumb(grid.files);
-    await tick();
-    assert.equal(grid.io.calls.length, 4);
-    grid.range.start = grouped ? grid.rows.value.findIndex(row => row.file?.id === 201) : 200;
-    grid.range.end = grid.range.start + 3;
-    grid.refreshThumbnailViewport();
-    const latest = grid.getFileListThumb(grid.files.slice(200, 204));
-    for (let index = 0; index < 4; index++) grid.finish(index);
-    await tick();
-    assert.equal(grid.io.calls.length, 5);
-    assert.deepEqual(grid.io.calls[4].payloads.map(p => p.fileId), [201, 202, 203, 204]);
-    grid.finish(4);
-    await Promise.all([old, latest]);
-    assert.equal(grid.io.maxActive, 4);
-    assert.equal(grid.files[16].thumbnail, undefined);
-    assert.equal(grid.files[200].thumbnail, 'thumb:201');
-    assert.equal(grid.memory.get(1), 'thumb:1'); // Completed old-viewport work remains reusable.
-    grid.dispose();
-  });
-}
-
-test('Content shares in-flight reads and does not apply results after changing library/view', async () => {
-  const grid = gridFixture();
-  const first = grid.getFileListThumb(grid.files.slice(0, 4));
-  const subscribers = grid.files.slice(0, 4).map(file => ({ ...file }));
-  const duplicate = grid.getFileListThumb(subscribers);
-  await tick();
-  assert.equal(grid.io.calls.length, 1);
-  grid.finish(0);
-  await Promise.all([first, duplicate]);
-  assert.ok(subscribers.every(file => file.thumbnail));
-  grid.memory.clear();
-  const staleFiles = grid.files.slice(4, 8);
-  const stale = grid.getFileListThumb(staleFiles);
-  await tick();
-  grid.invalidateThumbnailRequests();
-  grid.finish(1);
-  await stale;
-  assert.ok(staleFiles.every(file => !file.thumbnail));
-  assert.equal(grid.memory.size, 0);
-  grid.dispose();
-});
-
-test('explicit previews outside the viewport remain available and forced refreshes are independent', async () => {
+test('viewport-bound loads skip offscreen files until the viewport reaches them', async () => {
   const grid = gridFixture();
   const outside = grid.files[250];
   await grid.getFileListThumb([outside]);
-  await tick();
-  assert.equal(grid.io.calls.length, 0);
-  const preview = grid.getFileListThumb([outside], { viewportBound: false });
-  await tick();
-  grid.finish(0);
-  await preview;
-  assert.equal(outside.thumbnail, 'thumb:251');
-  grid.memory.clear();
-  outside.thumbnail = undefined;
-  const first = grid.getFileListThumb([outside], { viewportBound: false, bustCache: true });
-  const second = grid.getFileListThumb([{ ...outside }], { viewportBound: false, bustCache: true });
-  await tick();
-  assert.equal(grid.io.calls.length, 3);
-  grid.finish(1);
-  grid.finish(2);
-  await Promise.all([first, second]);
+  assert.equal(outside.thumbnail, undefined);
+  await grid.getFileListThumb([outside], { viewportBound: false });
+  assert.match(outside.thumbnail, /\/251\?size=512/);
   grid.dispose();
 });
 
+test('cache-busting refreshes rebuild the URL with the new file version', async () => {
+  const grid = gridFixture();
+  const file = grid.files[0];
+  await grid.getFileListThumb([file]);
+  const initial = file.thumbnail;
+  file.modified_at = 2;
+  await grid.getFileListThumb([file]);
+  assert.equal(file.thumbnail, initial, 'already checked files are not reassigned');
+  await grid.getFileListThumb([file], { bustCache: true });
+  assert.match(file.thumbnail, /\/1\?size=512&v=2&t=1$/);
+  grid.dispose();
+});
 
-test('loaded memory thumbnails are checked once per viewport visit and rechecked after leaving', async () => {
+test('leaving and re-entering the viewport re-checks loaded files once', async () => {
   const grid = gridFixture();
   const file = grid.files[0];
   file.thumbnail = 'old-thumbnail';
-  grid.memory.set(file.id, 'old-thumbnail');
-  const first = grid.getFileListThumb([file]);
-  await tick();
-  assert.equal(grid.io.calls.length, 1);
-  assert.equal(file.thumbnail, 'old-thumbnail');
-  grid.finish(0);
-  await first;
   await grid.getFileListThumb([file]);
-  assert.equal(grid.io.calls.length, 1);
+  assert.equal(file.thumbnail, `thumb://localhost/test/1?size=512&v=1`);
   grid.range.start = 200; grid.range.end = 204;
   grid.refreshThumbnailViewport();
   grid.range.start = 0; grid.range.end = 3;
   grid.refreshThumbnailViewport();
-  const second = grid.getFileListThumb([file]);
-  await tick();
-  assert.equal(grid.io.calls.length, 2);
-  grid.finish(1); await second;
+  file.thumbnail = 'old-again';
+  await grid.getFileListThumb([file]);
+  assert.equal(file.thumbnail, `thumb://localhost/test/1?size=512&v=1`);
+  grid.dispose();
+});
+
+test('RAW policy changes request one repair URL per file and library, including after row replacement', async () => {
+  const grid = gridFixture();
+  grid.invalidateRawThumbnailPolicy();
+  const seen = [];
+  for (const [id, library] of [[1001, 'test'], [1002, 'test'], [1001, 'test'], [1001, 'another-library']]) {
+    grid.invalidateThumbnailRequests(); // Album navigation does not lose the policy revision.
+    grid.library._libraryId = library;
+    const file = { id, file_type: 3, file_path: '/another-album/photo.raw', modified_at: 1 };
+    grid.files[0] = file;
+    await grid.getFileListThumb([file]);
+    seen.push(file.thumbnail);
+  }
+  assert.match(seen[0], /\/test\/1001\?.*repair=true$/);
+  assert.match(seen[1], /\/test\/1002\?.*repair=true$/);
+  assert.match(seen[2], /^thumb:\/\/localhost\/test\/1001\?size=512&v=1$/);
+  assert.match(seen[3], /another-library\/1001\?.*repair=true$/);
   grid.dispose();
 });
 
@@ -384,32 +299,6 @@ test('thumbnail decoding failures request one repair for protocol and base64 cac
     assert.equal(calls.length, 1);
     assert.match(thumbnailSrc.value, /repair=true/);
   }
-});
-
-
-test('explicit RAW policy changes request one replacement independently of viewport checks', async () => {
-  const policies = [];
-  const grid = gridFixture(false, (requests, io, options) => {
-    policies.push(options.forceRegenerate);
-    return io.load(requests);
-  });
-  const file = grid.files[0];
-  Object.assign(file, { file_type: 3, thumbnail: 'old', rawThumbnailStale: true });
-  grid.invalidateRawThumbnailPolicy();
-  grid.memory.set(file.id, 'old');
-  const replacement = grid.getFileListThumb([file]);
-  await tick();
-  assert.deepEqual(policies, [true]);
-  grid.io.calls[0].finish([null]); // The backend queued the explicit replacement.
-  await replacement;
-  grid.memory.clear();
-  const ready = grid.getFileListThumb([file], { bustCache: true });
-  await tick();
-  assert.deepEqual(policies, [true, false]);
-  grid.finish(1);
-  await ready;
-  assert.equal(file.thumbnail, 'thumb:1');
-  grid.dispose();
 });
 
 test('thumbnail-only repair clears frontend caches without fetching file info or reloading the original', async () => {
@@ -444,54 +333,55 @@ test('thumbnail-only repair clears frontend caches without fetching file info or
   assert.equal(deps.totalFileSize.value, 12);
 });
 
-
-test('single-file Refresh rereads an already displayed thumbnail without regenerating it', async () => {
-  const policies = [];
-  const grid = gridFixture(false, (requests, io, options) => {
-    policies.push(options.forceRegenerate);
-    return io.load(requests);
-  });
-  const file = grid.files[0];
-  const initial = grid.getFileListThumb([file]);
-  await tick();
-  grid.finish(0);
-  await initial;
-  assert.equal(file.thumbnail, 'thumb:1');
-  file.modified_at = 2; // The refresh command already updated metadata and disk cache.
-  const refreshed = grid.getFileListThumb([file], { bustCache: true, viewportBound: false });
-  await tick();
-  assert.equal(grid.io.calls.length, 2);
-  grid.io.calls[1].finish([{ error_code: 0, id: file.id, url: 'updated-thumbnail' }]);
-  await refreshed;
-  assert.equal(file.thumbnail, 'updated-thumbnail');
-  assert.equal(grid.memory.get(file.id), 'updated-thumbnail');
-  assert.deepEqual(policies, [false, false]);
+test('preserveLoadedThumbnails keeps protocol URLs across row replacement', () => {
+  const grid = gridFixture();
+  grid.files[0].thumbnail = 'thumb://localhost/test/1?size=512&v=1';
+  const [kept, fresh] = grid.preserveLoadedThumbnails([
+    { id: 1, file_path: '0.jpg' },
+    { id: 2, file_path: '1.jpg' },
+  ]);
+  assert.equal(kept.thumbnail, 'thumb://localhost/test/1?size=512&v=1');
+  assert.equal(fresh.thumbnail, undefined);
   grid.dispose();
 });
 
-test('RAW policy changes cover later albums and libraries once per file, including after row replacement', async () => {
-  const policies = [];
-  const grid = gridFixture(false, (requests, io, options) => {
-    policies.push(options.forceRegenerate);
-    return io.load(requests);
-  });
-  grid.invalidateRawThumbnailPolicy();
-  for (const [id, library, expected] of [[1001, 'test', true], [1002, 'test', true],
-    [1001, 'test', false], [1001, 'another-library', true]]) {
-    grid.invalidateThumbnailRequests(); // Album navigation does not lose the policy revision.
-    grid.library._libraryId = library;
-    grid.files[0] = { id, file_type: 3, file_path: '/another-album/photo.raw', modified_at: 1 };
-    const pending = grid.getFileListThumb([grid.files[0]]);
-    await tick();
-    assert.equal(policies.at(-1), expected);
-    grid.finish(grid.io.calls.length - 1);
-    await pending;
-  }
-  grid.invalidateRawThumbnailPolicy(); // A subsequent policy change applies again.
-  const pending = grid.getFileListThumb([grid.files[0]]);
-  await tick();
-  assert.equal(policies.at(-1), true);
-  grid.finish(grid.io.calls.length - 1);
-  await pending;
+test('grouped rows resolve the viewport priority from the item file', async () => {
+  const grid = gridFixture(true);
+  const targetIndex = grid.rows.value.findIndex(row => row.file?.id === 201);
+  grid.range.start = targetIndex;
+  grid.range.end = targetIndex;
+  grid.refreshThumbnailViewport();
+  await grid.getFileListThumb([grid.files[200]]);
+  assert.match(grid.files[200].thumbnail, /\/201\?/);
+  await grid.getFileListThumb([grid.files[1]]);
+  assert.equal(grid.files[1].thumbnail, undefined);
+  grid.dispose();
+});
+
+test('explicit offscreen loads assign URLs without widening the viewport', async () => {
+  const grid = gridFixture();
+  const file = grid.files[299];
+  await grid.getFileListThumb([file], { viewportBound: false });
+  assert.match(file.thumbnail, /\/300\?size=512&v=1$/);
+  grid.dispose();
+});
+
+test('rawThumbnailStale forces a fresh URL assignment after a checked load', async () => {
+  const grid = gridFixture();
+  const file = grid.files[0];
+  await grid.getFileListThumb([file]);
+  file.thumbnail = 'stale-old';
+  file.rawThumbnailStale = true;
+  await grid.getFileListThumb([file]);
+  assert.equal(file.thumbnail, 'thumb://localhost/test/1?size=512&v=1');
+  assert.equal(file.rawThumbnailStale, false);
+  grid.dispose();
+});
+
+test('invalid ids fall back to the placeholder instead of a broken protocol URL', async () => {
+  const grid = gridFixture();
+  const file = { id: 0, file_path: 'invalid.jpg', modified_at: 1 };
+  await grid.getFileListThumb([file], { viewportBound: false });
+  assert.equal(file.thumbnail, 'placeholder');
   grid.dispose();
 });

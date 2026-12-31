@@ -587,28 +587,44 @@ impl AThumb {
         Ok(result) // 0: already exists, ignore, 1: inserted
     }
 
-    pub(super) fn hydrate_output_bytes_for_library(mut thumb: Self, library_id: &str) -> Result<Self, String> {
-        if thumb.thumb_data.is_none() {
-            if let Some(key) = thumb.thumb_key.as_ref() {
-                if let Some(file) = AFile::get_file_info(thumb.file_id)? {
-                    if let Some(album_id) = file.album_id {
-                        let extension = if file
-                            .file_path
-                            .as_deref()
-                            .is_some_and(t_image::should_use_png_thumbnail) { "png" } else { "jpg" };
-                        thumb.thumb_data =
-                            Self::read_thumb_cache_bytes(library_id, album_id, key, extension)?;
-                    }
-                }
-            }
-        }
+    fn encode_output_bytes(mut thumb: Self) -> Self {
         thumb.thumb_data_base64 = thumb
             .thumb_data
             .as_ref()
             // Other cache formats use the thumbnail protocol, which sends their MIME type.
             .filter(|data| matches!(Self::cache_extension(data), Some("jpg" | "png")))
             .map(|data| general_purpose::STANDARD.encode(data));
-        Ok(thumb)
+        thumb
+    }
+
+    fn hydrate_with_catalog_entry(
+        mut thumb: Self,
+        catalog_entry: Option<(&Option<i64>, Option<&str>)>,
+        library_id: &str,
+    ) -> Result<Self, String> {
+        if thumb.thumb_data.is_none() {
+            if let (Some(key), Some((Some(album_id), file_path))) = (thumb.thumb_key.as_ref(), catalog_entry) {
+                let extension = if file_path.is_some_and(t_image::should_use_png_thumbnail) { "png" } else { "jpg" };
+                thumb.thumb_data =
+                    Self::read_thumb_cache_bytes(library_id, *album_id, key, extension)?;
+            }
+        }
+        Ok(Self::encode_output_bytes(thumb))
+    }
+
+    pub(super) fn hydrate_output_bytes_for_library(thumb: Self, library_id: &str) -> Result<Self, String> {
+        if thumb.thumb_data.is_some() {
+            return Ok(Self::encode_output_bytes(thumb));
+        }
+        let catalog = if thumb.thumb_key.is_some() {
+            AFile::get_file_info(thumb.file_id)?
+        } else {
+            None
+        };
+        let entry = catalog
+            .as_ref()
+            .map(|file| (&file.album_id, file.file_path.as_deref()));
+        Self::hydrate_with_catalog_entry(thumb, entry, library_id)
     }
 
     pub(crate) fn cached_montage_bytes(file_id: i64, path: &str, orientation: i32, options: RawDisplayOptions) -> Option<Vec<u8>> {
@@ -856,7 +872,7 @@ impl AThumb {
             })
             .map_err(|e| e.to_string())?;
 
-        let mut thumbs = HashMap::with_capacity(file_ids.len());
+        let mut records: Vec<Self> = Vec::with_capacity(file_ids.len());
         for row in rows {
             let mut thumb = row.map_err(|e| e.to_string())?;
             // Same split as the single-row path: pixels come from the sharded
@@ -867,7 +883,56 @@ impl AThumb {
                         crate::t_thumb_store::get(library_id, &key, u32::try_from(size.max(0)).unwrap_or(u32::MAX));
                 }
             }
-            let thumb = Self::hydrate_output_bytes_for_library(thumb, library_id)?;
+            records.push(thumb);
+        }
+        // Hydrating a shard-backed thumbnail needs the file's album id and path
+        // to locate the legacy per-file cache. Batch that lookup instead of one
+        // `get_file_info` per row (N+1 on every visible grid page).
+        let needs_catalog: Vec<i64> = records
+            .iter()
+            .filter(|thumb| thumb.thumb_data.is_none() && thumb.thumb_key.is_some())
+            .map(|thumb| thumb.file_id)
+            .collect();
+        let mut catalog: HashMap<i64, (Option<i64>, Option<String>)> = HashMap::new();
+        if !needs_catalog.is_empty() {
+            // `afiles` stores `name` + `folder_id`; the full path and album come
+            // from the joined folder row, matching `AFile::build_base_query`.
+            let placeholders = std::iter::repeat_n("?", needs_catalog.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let query = format!(
+                "SELECT a.id, b.album_id, b.path, a.name
+                 FROM afiles a
+                 LEFT JOIN afolders b ON a.folder_id = b.id
+                 WHERE a.id IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params_from_iter(needs_catalog.iter()), |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (id, album_id, folder, name) = row.map_err(|e| e.to_string())?;
+                let file_path = folder
+                    .as_deref()
+                    .zip(name.as_deref())
+                    .map(|(folder, name)| t_utils::get_file_path(folder, name));
+                catalog.insert(id, (album_id, file_path));
+            }
+        }
+        let mut thumbs = HashMap::with_capacity(records.len());
+        for thumb in records {
+            let file_id = thumb.file_id;
+            let entry = catalog
+                .get(&file_id)
+                .map(|(album_id, file_path)| (album_id, file_path.as_deref()));
+            let thumb = Self::hydrate_with_catalog_entry(thumb, entry, library_id)?;
             thumbs.insert(thumb.file_id, thumb);
         }
         Ok(thumbs)
@@ -1261,5 +1326,47 @@ impl AThumb {
             .map_err(|e| e.to_string())?;
 
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::t_sqlite::scan_test_support::Catalog;
+
+    #[test]
+    fn fetch_many_hydrates_legacy_cache_through_folder_join() {
+        let fixture = Catalog::new();
+        let (album, folder) = fixture.album("legacy-thumbs", true);
+        let folder_id = folder.id.unwrap();
+        let album_id = album.id.unwrap();
+        let name = "legacy.png";
+        let png = [0x89, 0x50, 0x4E, 0x47];
+        fs::write(fixture.0.join("legacy-thumbs").join(name), png).unwrap();
+        let conn = open_conn().unwrap();
+        conn.execute(
+            "INSERT INTO afiles(folder_id, name, size, file_type) VALUES(?1, ?2, ?3, 1)",
+            params![folder_id, name, png.len() as i64],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        let key = "legacykey";
+        conn.execute(
+            "INSERT INTO athumbs(file_id, error_code, thumb_key, thumb_mtime, thumb_size, updated_at)
+             VALUES(?1, 0, ?2, 0, 512, 0)",
+            params![file_id, key],
+        )
+        .unwrap();
+        let library_id = AThumb::get_current_library_id();
+        let cache_path =
+            AThumb::get_thumb_cache_path_for_key(&library_id, album_id, key, "png").unwrap();
+        fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        fs::write(&cache_path, png).unwrap();
+
+        let thumbs = AThumb::fetch_many_for_library(&[file_id], &library_id).unwrap();
+        let thumb = thumbs.get(&file_id).expect("thumbnail record returned");
+        assert_eq!(thumb.thumb_data.as_deref(), Some(&png[..]));
+
+        let _ = fs::remove_dir_all(crate::t_cache_storage::root().unwrap().join(&library_id));
     }
 }

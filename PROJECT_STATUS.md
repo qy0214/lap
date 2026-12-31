@@ -531,3 +531,20 @@ node ..\.verify\tauri-cli\node_modules\@tauri-apps\cli\tauri.js build --bundles 
 - 参考成人向标签页扩充内部标签（雀斑、晒痕、油亮肌肤、丰臀、大乳晕、纹身图案、眼镜、内裤、丁字裤、连衣裙、牛仔裤、短裤、短裙、短袜、连裤袜、紧身裤、瑜伽裤、乳胶衣、皮衣、护士装、长靴、公共场所等）；这些提示词只在 Rust 代码内部参与聚类，不通过任何命令/界面暴露，界面只显示修饰后的展示名。
 - 真实库只读副本验证：111,488 张 → 194 个场景、0 未分类；文件夹纯度 0.731（旧逐张分类 0.394）；环境标签召回浴室 0.870 / 卧室 0.807 / 泳池 0.902 / 摄影棚 0.899 / 海滩 0.688 / 森林 0.727 / 健身房 0.850 / 河流 0.742；release 聚类耗时约 53s。
 - **门禁**：Rust 全量 669 passed / 0 failed、clippy `-D warnings` 0；前端 typecheck×3 = 0、`test:all` 574、组件 95、locales 2。版本保持 0.0.12。
+
+### 9.23 启动/滚动卡顿与假死治理（2026-12-30，版本升至 0.0.13）
+
+- **依据（真实库只读日志）**：启动 `database-started` → `database-ready` 曾 39.4 s / 24.4 s；`default.db` 约 1666.5 MB + `-wal` 814.3 MB；连接池峰值 33 idle；滚动/布局时大量 `ResizeObserver loop` 警告。未在真实库产出准确率或性能基准数字。
+- **P0**：正常启动跳过全量 `quick_check(1)`，仅 `<db>.needs-check` 脏标记存在（异常退出）时检查；连接池 hard cap 8；连接 PRAGMA 增加 `journal_size_limit=64MB`、`cache_size=-32MB`、`mmap_size=256MB`、`temp_store=MEMORY`；缩略图分片 `journal_size_limit=16MB`、`wal_autocheckpoint=1000`；启动/切库/退出 `wal_checkpoint(TRUNCATE)` 并清空全部分片连接；启动移除自动 VACUUM/freelist，改为设置页手动 `optimize_catalog`（返回 `freedBytes`）。
+- **P1**：缩略图批量查询批量读取 `afiles(id, album_id, file_path)` 消除 N+1；查询/列表/缩略图等 SQLite async 命令移入 `spawn_blocking`；主网格 `getFileListThumb` 改走 `thumb://` 协议直出（保留 `repair=true` 与 `rawThumbnailStale` 语义），不再经 `get_file_thumbs` base64 IPC；`Thumbnail.vue` 仅在旋转 geometry 项挂 ResizeObserver，状态徽标宽度改由根字号计算。
+- **文档**：`docs/performance-engineering.md` 增补 §5（改动、SQLite WAL/journal_size_limit 与 Tauri IPC 最佳实践依据）；README、发布说明同步 0.0.13。
+- **门禁**：Rust 串行 **671 passed / 0 failed / 17 ignored**、clippy `-D warnings` 0；前端 typecheck×3 = 0、`test:all` 574 passed、组件 95 passed、locales 3 passed、build、GUI e2e 通过；release 构建成功。版本号升至 **0.0.13**（Cargo.toml / Cargo.lock / tauri.conf.json / package.json）。
+
+### 9.24 查询卡顿、扫描假死与并发根因修复（2026-12-31，版本保持 0.0.13）
+- **范围**：按 `docs/superpowers/plans/2026-12-30-lap-performance-root-fix.md` 一次性落地 Task 1–10；未升级版本号，保留 v0.0.13 基线改动。
+- **查询与启动（Task 1–4）**：新增 `t_query_timing`；`t_sqlite/group_queries.rs` 以文件夹作用域 CTE + `folder_id` 聚合重写按文件夹分组，单组取文件走 `folder_id` 索引（迁移 45 覆盖索引），保留旧过滤/排除/排序等价；catalog revision + 17 条分组缓存；`request_id`/`cancel_query` 可取消查询；前端 `queryOrchestrator.js` 接入 `Content.vue`，`_initialized` 门闩恢复后只发精确文件夹查询，同指纹共享、旧查询取消，`firstBatch` + 同步结果刷新合并，`current_folder_changed` 标记真实变更。
+- **扫描与锁（Task 5–7）**：`schedule_folder_mtime_sync` 启动延迟并等待首屏、文件夹间让路；`FolderSyncWriteGate` 仅写入时短持「库读锁 → album 锁」，扫描/解析不持锁；缩略图 `process_folder_sync` 移除 album 锁；`FolderCatalogWriter` 单事务批写新文件/未变更标记/重命名/删除，失败批次回滚、已提交批次保留；`ScanPipeline` 有界并行解析元数据并支持取消安全；轻量 snapshot 取代重复全列读取。
+- **缩略图与嵌入（Task 8）**：`get_thumb_file_info_batch` 批量回填；优先级桶 `Interactive > FolderSync > ScanRefresh > FacePrewarm`；`thumbnail_ready` 32 条/50ms 合并；扫描嵌入请求 `enqueue_deferred` 延迟批入队。
+- **WAL（Task 9）**：统一写连接 PRAGMA 并关闭 `wal_autocheckpoint`；空闲 PASSIVE checkpoint 仅在阈值/强制时执行；启动热路径不再 TRUNCATE，退出/切库 best-effort TRUNCATE。
+- **验证**：Rust 串行单测 **695 passed / 0 failed / 17 ignored**；`cargo clippy --all-targets -- -D warnings` 0 告警；前端门禁 `FRONTEND GATES OK`（typecheck×3 = 0、`test:all` 589、组件 18 文件/95 用例、`test:locales` 3、build、GUI 浏览器 e2e）；发布构建结果：成功（`src-tauri/target/release/Lap.exe` 81,036,800 字节，FileVersion/ProductVersion 0.0.13）。
+- **真实库**：仅只读材料；未写入、移动、重命名或删除真实图库数据，未记录真实图库性能/准确率基准；修改真实库前必须获得用户同意并备份。

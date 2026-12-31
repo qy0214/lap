@@ -125,13 +125,6 @@
 
       <!-- status badges -->
       <div
-        v-if="statusBadges.length > 0"
-        class="thumb-badge pointer-events-none invisible absolute"
-        aria-hidden="true"
-      >
-        <span ref="statusBadgeMeasureRef" class="block size-[1.166667em]"></span>
-      </div>
-      <div
         v-if="visibleStatusBadges.length > 0"
         class="thumb-badge pointer-events-none absolute left-0.5 top-0.5 z-10 max-w-[calc(100%-40px)] flex-nowrap gap-0 overflow-hidden"
         :style="{ paddingInline: statusBadgePadding + 'px', height: 'calc(1.166667em + 6px)' }"
@@ -354,8 +347,14 @@ const rootRef = ref<HTMLElement | null>(null);
 const containerRef = ref<HTMLElement | null>(null);
 const contextMenuRef = ref<InstanceType<typeof ContextMenu> | null>(null);
 const previewVideoRef = ref<HTMLVideoElement | null>(null);
-const containerWidth = ref(0);
-const containerHeight = ref(0);
+const measuredWidth = ref(0);
+const measuredHeight = ref(0);
+// Most cells have a known size from the grid configuration. Measuring every
+// item with its own ResizeObserver created hundreds of observers and
+// "ResizeObserver loop" errors during layout changes, so only rotated items in
+// geometry layouts (variable box sizes) attach one.
+const containerWidth = computed(() => measuredWidth.value || props.gridSize || 0);
+const containerHeight = computed(() => measuredHeight.value || props.gridSize || 0);
 let resizeObserver: ResizeObserver | null = null;
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let animatedImagePreviewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -443,16 +442,22 @@ function retryThumbnail() {
 }
 
 // Robust ResizeObserver setup using watch to handle v-if
-watch(containerRef, (el) => {
+const needsContainerMeasure = computed(() => {
+  const rotate = Number(props.file?.rotate || 0);
+  return rotate % 180 !== 0 && isGeometryGridStyle.value;
+});
+watch([containerRef, needsContainerMeasure], ([el, needs]) => {
   if (resizeObserver) {
     resizeObserver.disconnect();
     resizeObserver = null;
   }
-  if (el) {
+  measuredWidth.value = 0;
+  measuredHeight.value = 0;
+  if (el && needs) {
     resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        containerWidth.value = entry.contentRect.width;
-        containerHeight.value = entry.contentRect.height;
+        measuredWidth.value = entry.contentRect.width;
+        measuredHeight.value = entry.contentRect.height;
       }
     });
     resizeObserver.observe(el);
@@ -889,22 +894,20 @@ const statusBadges = computed<ThumbnailBadge[]>(() => {
 });
 
 const statusBadgePadding = 3;
-const statusBadgeMeasureRef = ref<HTMLElement | null>(null);
-const statusBadgeCellWidth = ref(0);
-watch(statusBadgeMeasureRef, (el, _previous, onCleanup) => {
-  if (!el) return;
-  const observer = new ResizeObserver(([entry]) => {
-    statusBadgeCellWidth.value = entry.contentRect.width;
-  });
-  observer.observe(el);
-  onCleanup(() => observer.disconnect());
-});
-const statusBadgeWidth = (badge: ThumbnailBadge) => statusBadgeCellWidth.value * (badge.label ? 2 : 1);
+// Badge glyphs are sized in `em` inside a `text-xs` (0.75rem) container, so a
+// single root-font calculation replaces one ResizeObserver per thumbnail.
+const statusBadgeCellWidth = (() => {
+  const rootFontSize = typeof window === 'undefined'
+    ? 16
+    : parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  return rootFontSize * 0.75 * 1.166667;
+})();
+const statusBadgeWidth = (badge: ThumbnailBadge) => statusBadgeCellWidth * (badge.label ? 2 : 1);
 const overflowStatusBadge: ThumbnailBadge = { key: 'overflow', icon: IconMore };
 
 const visibleStatusBadges = computed(() => {
   const badges = statusBadges.value;
-  if (!statusBadgeCellWidth.value) return [];
+  if (!statusBadgeCellWidth) return [];
   const availableWidth = containerWidth.value - 40 - 2 * statusBadgePadding;
   const widthOf = (items: ThumbnailBadge[]) =>
     items.reduce((width, badge) => width + statusBadgeWidth(badge), 0);

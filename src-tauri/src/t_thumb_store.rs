@@ -128,6 +128,10 @@ fn open_shard(path: &Path) -> Result<Connection, String> {
     if let Err(error) = conn.pragma_update(None, "cache_size", -16384) {
         crate::t_log::lap_warn!("Failed to set cache_size on {}: {error}", path.display());
     }
+    // Keep the per-shard WAL bounded. Without a limit a busy shard leaves its
+    // high-water WAL on disk forever (32 shards had ~800 MB of -wal files).
+    let _ = conn.pragma_update(None, "journal_size_limit", 16 * 1024 * 1024);
+    let _ = conn.pragma_update(None, "wal_autocheckpoint", 1000);
     // Shards created by older builds were opened in the wrong pragma order and
     // have auto_vacuum=0; convert them once so eviction can return pages.
     let auto_vacuum: i64 = conn
@@ -307,6 +311,38 @@ fn drop_pool_under(dir: &Path) {
 /// The caller must hold the cache write lock so no shard operation is in flight.
 pub(crate) fn close_pool_under_root(root: &Path) {
     drop_pool_under(root);
+}
+
+/// Close every pooled shard connection and TRUNCATE-checkpoint all shard WALs.
+/// Called on clean app exit: without this the pooled handles never drop, so
+/// SQLite never folds the -wal files back into the shard databases.
+pub(crate) fn checkpoint_all_shards() {
+    if let Ok(mut map) = pool().lock() {
+        map.clear();
+    }
+    let Ok(root) = store_root() else { return };
+    let Ok(library_dirs) = std::fs::read_dir(&root) else { return };
+    for library_dir in library_dirs.flatten() {
+        let dir = library_dir.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_shard = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("thumb-") && name.ends_with(".db"));
+            if !is_shard {
+                continue;
+            }
+            if let Ok(conn) = Connection::open(&path) {
+                let _ = conn.busy_timeout(Duration::from_secs(1));
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+    }
 }
 
 fn now_ts() -> i64 {

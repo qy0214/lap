@@ -62,6 +62,21 @@ function fixture(index = 1) {
     isGeometryGridStyle: ref(false),
     gridViewRef: ref({ getScrollTop: () => 0, scrollToPosition() {}, scrollToItem: index => scrolled.push(index), scrollToRowIndex: index => scrolled.push(index) }),
     clearSelectionForFileListUpdate() { selectMode.value = false; selectedCount.value = 0; selectedFileIds.clear(); },
+    scheduleContentRefresh(task) { task(); },
+    contentQueryRefreshPending: false,
+    tempViewMode: ref('none'),
+    ContentQueryActivation: class {
+      constructor(run) { this.run = run; this.pending = false; }
+      request(initialized) {
+        if (!initialized) { this.pending = true; return false; }
+        this.run('request');
+        return true;
+      }
+      hydrate(initialized) {
+        if (initialized && this.pending) { this.pending = false; this.run('hydrated'); return true; }
+        return false;
+      }
+    },
     openImageViewer() {} };
   const scope = effectScope();
   const state = scope.run(() => new Function(...Object.keys(deps), ts.transpile(

@@ -57,6 +57,7 @@ mod t_tags;
 mod t_motion_photo;
 mod t_pasteboard;
 mod t_protocol;
+mod t_query_timing;
 mod t_scenario;
 mod t_scene_pack;
 mod t_similar;
@@ -176,20 +177,19 @@ enum MaintenanceLogLevel {
 type MaintenanceLogEntry = (MaintenanceLogLevel, String);
 
 /// Runs the startup catalog maintenance sequence. Kept free of Tauri state so
-/// the ordering rules (cache-root gate, migration failure early return, VACUUM
-/// check still running when the cache root is unavailable) can be unit tested.
-fn run_catalog_maintenance<M, L, F, V>(
+/// the ordering rules (cache-root gate, migration failure early return) can be
+/// unit tested. Catalog compaction (`VACUUM`) is deliberately NOT part of
+/// startup: it rewrites the whole multi-GB file while holding the exclusive
+/// library lock and froze the UI for the duration; it now lives behind the
+/// manual "Optimize catalog" action in Settings.
+fn run_catalog_maintenance<M, L>(
     cache_root: Result<(), String>,
     migrate_thumbs: M,
     migrate_legacy: L,
-    inspect_freelist: F,
-    vacuum: V,
     log: &mut dyn FnMut(MaintenanceLogLevel, String),
 ) where
     M: FnOnce() -> Result<Vec<MaintenanceLogEntry>, String>,
     L: FnOnce() -> Result<Vec<MaintenanceLogEntry>, String>,
-    F: FnOnce() -> Result<u64, String>,
-    V: FnOnce() -> Result<(), String>,
 {
     match cache_root {
         Ok(()) => {
@@ -225,34 +225,6 @@ fn run_catalog_maintenance<M, L, F, V>(
             log(
                 MaintenanceLogLevel::Warn,
                 format!("Skipping thumbnail migration: {error}"),
-            );
-        }
-    }
-    match inspect_freelist() {
-        Ok(free) if free >= t_sqlite::VACUUM_MIN_FREE_BYTES => {
-            log(
-                MaintenanceLogLevel::Info,
-                format!(
-                    "Catalog holds {:.1} MB of free pages; running VACUUM",
-                    free as f64 / (1024.0 * 1024.0)
-                ),
-            );
-            match vacuum() {
-                Ok(()) => log(
-                    MaintenanceLogLevel::Info,
-                    "Catalog VACUUM finished".to_string(),
-                ),
-                Err(error) => log(
-                    MaintenanceLogLevel::Warn,
-                    format!("Catalog VACUUM failed: {error}"),
-                ),
-            }
-        }
-        Ok(_) => {}
-        Err(error) => {
-            log(
-                MaintenanceLogLevel::Warn,
-                format!("Failed to inspect catalog free pages: {error}"),
             );
         }
     }
@@ -783,8 +755,6 @@ pub async fn run() {
                             Ok(Vec::new())
                         }
                     },
-                    t_sqlite::AFile::catalog_freelist_bytes,
-                    t_sqlite::AFile::vacuum_catalog,
                     &mut |level, message| match level {
                         MaintenanceLogLevel::Info => crate::t_log::lap_info!("{}", message),
                         MaintenanceLogLevel::Warn => crate::t_log::lap_warn!("{}", message),
@@ -901,6 +871,7 @@ pub async fn run() {
     t_cmds::scene_pack_status,
     t_cmds::scene_pack_install,
     t_cmds::scene_pack_remove,
+            t_cmds::optimize_catalog,
             t_cmds::gpu_pack_plan,
             t_cmds::gpu_pack_install,
             t_cmds::gpu_pack_remove,
@@ -952,6 +923,7 @@ pub async fn run() {
             t_cmds::get_query_time_line,
             t_cmds::get_query_files,
             t_cmds::get_grouped_query_rows,
+            t_cmds::cancel_query,
             t_cmds::get_group_file_ids,
             t_cmds::get_grouped_file_position,
             t_cmds::get_query_file_ids,
@@ -1178,6 +1150,11 @@ pub async fn run() {
                     t_log::info("app", "Application exiting");
                     metadata::xmp::writeback::shutdown();
                     t_utils::clear_active_index_markers_on_exit();
+                    // Fold WAL files back into the catalog / thumbnail shards and
+                    // clear the dirty-shutdown marker so the next start skips the
+                    // full quick_check.
+                    t_sqlite::checkpoint_current_on_exit();
+                    t_thumb_store::checkpoint_all_shards();
                     t_log::flush_pending();
                 }
 
@@ -1264,11 +1241,9 @@ mod maintenance_tests {
     use std::cell::Cell;
 
     #[test]
-    fn unavailable_cache_root_skips_both_migrations_but_checks_freelist() {
+    fn unavailable_cache_root_skips_both_migrations() {
         let thumbs_calls = Cell::new(0usize);
         let legacy_calls = Cell::new(0usize);
-        let freelist_calls = Cell::new(0usize);
-        let vacuum_calls = Cell::new(0usize);
         let mut logs: Vec<MaintenanceLogEntry> = Vec::new();
 
         run_catalog_maintenance(
@@ -1281,54 +1256,36 @@ mod maintenance_tests {
                 legacy_calls.set(legacy_calls.get() + 1);
                 Ok(Vec::new())
             },
-            || {
-                freelist_calls.set(freelist_calls.get() + 1);
-                Ok(0)
-            },
-            || {
-                vacuum_calls.set(vacuum_calls.get() + 1);
-                Ok(())
-            },
             &mut |level, message| logs.push((level, message)),
         );
 
         assert_eq!(thumbs_calls.get(), 0);
         assert_eq!(legacy_calls.get(), 0);
-        assert_eq!(freelist_calls.get(), 1);
-        assert_eq!(vacuum_calls.get(), 0);
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].0, MaintenanceLogLevel::Warn);
         assert!(logs[0].1.contains("Skipping thumbnail migration"));
     }
 
     #[test]
-    fn maintenance_vacuum_threshold_and_migration_failure_ordering() {
+    fn startup_maintenance_never_runs_vacuum_and_stops_after_migration_failure() {
+        let legacy_calls = Cell::new(0usize);
         let mut logs: Vec<MaintenanceLogEntry> = Vec::new();
-        let vacuum_calls = Cell::new(0usize);
         run_catalog_maintenance(
             Ok(()),
             || Ok(vec![(MaintenanceLogLevel::Info, "moved".to_string())]),
-            || Ok(Vec::new()),
-            || Ok(t_sqlite::VACUUM_MIN_FREE_BYTES),
             || {
-                vacuum_calls.set(vacuum_calls.get() + 1);
-                Ok(())
+                legacy_calls.set(legacy_calls.get() + 1);
+                Ok(Vec::new())
             },
             &mut |level, message| logs.push((level, message)),
         );
-        assert_eq!(vacuum_calls.get(), 1);
+        assert_eq!(legacy_calls.get(), 1);
         assert_eq!(logs[0], (MaintenanceLogLevel::Info, "moved".to_string()));
         assert!(logs
             .iter()
-            .any(|(level, message)| *level == MaintenanceLogLevel::Info
-                && message.contains("running VACUUM")));
-        assert!(logs
-            .iter()
-            .any(|(level, message)| *level == MaintenanceLogLevel::Info
-                && message == "Catalog VACUUM finished"));
+            .all(|(_, message)| !message.contains("VACUUM") && !message.contains("free pages")));
 
         let legacy_calls = Cell::new(0usize);
-        let freelist_calls = Cell::new(0usize);
         let mut error_logs: Vec<MaintenanceLogEntry> = Vec::new();
         run_catalog_maintenance(
             Ok(()),
@@ -1337,15 +1294,9 @@ mod maintenance_tests {
                 legacy_calls.set(legacy_calls.get() + 1);
                 Ok(Vec::new())
             },
-            || {
-                freelist_calls.set(freelist_calls.get() + 1);
-                Ok(0)
-            },
-            || Ok(()),
             &mut |level, message| error_logs.push((level, message)),
         );
         assert_eq!(legacy_calls.get(), 0);
-        assert_eq!(freelist_calls.get(), 0);
         assert_eq!(error_logs.len(), 1);
         assert_eq!(error_logs[0].0, MaintenanceLogLevel::Warn);
         assert!(error_logs[0].1.contains("Thumbnail store migration failed"));

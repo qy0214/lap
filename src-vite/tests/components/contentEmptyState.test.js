@@ -151,6 +151,7 @@ describe('Content empty state', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     libConfig._libraryId = 'lib-1';
+    libConfig._initialized = true;
     config.main.sidebarIndex = SIDEBAR.ALBUM;
   });
 

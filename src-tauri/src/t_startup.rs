@@ -159,7 +159,7 @@ pub fn finish_startup(app: AppHandle, model: i64) {
                         }),
                     );
                 }
-                t_utils::start_folder_mtime_sync(app.clone());
+                t_utils::schedule_folder_mtime_sync(app.clone());
                 Ok(())
             });
         }

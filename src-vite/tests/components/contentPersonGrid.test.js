@@ -212,6 +212,7 @@ describe('Content cluster grid', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     libConfig._libraryId = 'lib-1';
+    libConfig._initialized = true;
     libConfig.person = { id: null, name: null };
     config.main.sidebarIndex = SIDEBAR.PERSON;
     usePersonBrowse().reset();

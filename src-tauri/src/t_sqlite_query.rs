@@ -15,6 +15,35 @@ use crate::t_sqlite::{
     open_conn, subtree_like_pattern, AFile, ATimeLine, QueryGroup, QueryParams, SmartQueryParams,
 };
 
+/// Which predicates a scoped search builder should emit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchScope {
+    /// Legacy combined file + folder query.
+    Full,
+    /// Folder-level visibility/path predicates, evaluated once over `afolders`.
+    FolderOnly,
+    /// Per-file metadata/filter predicates.
+    FileOnly,
+}
+
+impl SearchScope {
+    fn includes_file(self) -> bool {
+        matches!(self, Self::Full | Self::FileOnly)
+    }
+
+    fn includes_folder(self) -> bool {
+        matches!(self, Self::Full | Self::FolderOnly)
+    }
+
+    fn includes_album_filter(self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    fn includes_search_exclusion(self) -> bool {
+        matches!(self, Self::Full | Self::FolderOnly)
+    }
+}
+
 impl AFile {
     /// Exclude files whose folder path is the excluded folder itself or one of its children.
     /// The caller must pass the alias for the file's joined afolders row.
@@ -230,12 +259,46 @@ impl AFile {
         params: &QueryParams,
         search_index: bool,
     ) -> (String, String, Vec<Box<dyn ToSql>>) {
-        let mut joins = Vec::new();
-        let mut conditions: Vec<String> =
-            vec![Self::live_photo_companion_exclusion_condition().to_string()];
-        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
+        let (joins, conditions, sql_params) = Self::build_scoped_search_parts(
+            params,
+            search_index,
+            SearchScope::Full,
+            "b",
+        );
+        let joins_clause = if !joins.is_empty() {
+            format!(" {}", joins.join(" "))
+        } else {
+            String::new()
+        };
+        let where_clause = if !conditions.is_empty() {
+            format!(" WHERE {}", conditions.join(" AND "))
+        } else {
+            String::new()
+        };
+        (joins_clause, where_clause, sql_params)
+    }
 
-        if !params.search_file_name.is_empty() {
+    /// Build only the requested slice of the search conditions. Folder-scoped
+    /// group queries evaluate folder-only predicates once over `afolders` and
+    /// keep the per-file predicates in the aggregation query, while preserving
+    /// the exact predicate semantics of the legacy combined builder.
+    pub(crate) fn build_scoped_search_parts(
+        params: &QueryParams,
+        search_index: bool,
+        scope: SearchScope,
+        folder_alias: &str,
+    ) -> (Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>) {
+        let mut joins = Vec::new();
+        let mut conditions: Vec<String> = Vec::new();
+        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
+        let include_file = scope.includes_file();
+        let include_folder = scope.includes_folder();
+
+        if include_file {
+            conditions.push(Self::live_photo_companion_exclusion_condition());
+        }
+
+        if include_file && !params.search_file_name.is_empty() {
             let columns = [
                 "a.name",
                 "a.comments",
@@ -270,24 +333,29 @@ impl AFile {
             }
         }
 
-        if let Some(condition) = Self::build_browser_file_type_condition(params.search_file_type) {
-            conditions.push(condition);
+        if include_file {
+            if let Some(condition) = Self::build_browser_file_type_condition(params.search_file_type) {
+                conditions.push(condition);
+            }
         }
 
-        Self::append_album_filter(&mut conditions);
+        if scope.includes_album_filter() {
+            Self::append_album_filter(&mut conditions);
+        }
 
-        if !params.search_all_subfolders.is_empty() {
+        if include_folder && !params.search_all_subfolders.is_empty() {
             // Match path that starts with search_folder followed by '/' or end of string
-            conditions.push("(b.path = ? OR b.path LIKE ? ESCAPE '\\')".to_string());
+            conditions.push(format!("({folder_alias}.path = ? OR {folder_alias}.path LIKE ? ESCAPE '\\')"));
             sql_params.push(Box::new(params.search_all_subfolders.clone()));
             sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
         }
 
-        if !params.search_folder.is_empty() {
-            conditions.push("(b.path = ?)".to_string());
+        if include_folder && !params.search_folder.is_empty() {
+            conditions.push(format!("({folder_alias}.path = ?)"));
             sql_params.push(Box::new(params.search_folder.clone()));
         }
 
+        if include_file {
         if params.added_since > 0 {
             conditions.push("a.added_at >= ?".to_string());
             sql_params.push(Box::new(params.added_since));
@@ -408,7 +476,7 @@ impl AFile {
 
 
         if params.person_id > 0 {
-            joins.push("INNER JOIN faces f ON a.id = f.file_id");
+            joins.push("INNER JOIN faces f ON a.id = f.file_id".to_string());
             conditions.push("f.person_id = ?".to_string());
             sql_params.push(Box::new(params.person_id));
         }
@@ -422,22 +490,13 @@ impl AFile {
             );
             sql_params.push(Box::new(params.scene_id));
         }
+        }
 
-        conditions.push(Self::search_exclusion_condition("b"));
+        if scope.includes_search_exclusion() {
+            conditions.push(Self::search_exclusion_condition(folder_alias));
+        }
 
-        let joins_clause = if !joins.is_empty() {
-            format!(" {}", joins.join(" "))
-        } else {
-            String::new()
-        };
-
-        let where_clause = if !conditions.is_empty() {
-            format!(" WHERE {}", conditions.join(" AND "))
-        } else {
-            String::new()
-        };
-
-        (joins_clause, where_clause, sql_params)
+        (joins, conditions, sql_params)
     }
 
     pub fn get_query_count_and_sum(params: &QueryParams) -> Result<(i64, i64), String> {
@@ -462,82 +521,12 @@ impl AFile {
     }
 
     pub(crate) fn query_groups(params: &QueryParams) -> Result<Vec<QueryGroup>, String> {
-        let Some((group_id_expr, sort_expr)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let sql = format!(
-            "SELECT group_id, group_id AS label, COUNT(*), COALESCE(SUM(size), 0)
-             FROM (
-                SELECT DISTINCT a.id, {item_size} AS size, {group_id_expr} AS group_id, {sort_expr} AS group_sort
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {joins}{where_clause}
-             )
-             GROUP BY group_id
-             ORDER BY {}",
-            Self::group_order_clause(params),
-            item_size = Self::ITEM_SIZE_SQL
-        );
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| {
-                Ok(QueryGroup {
-                    id: row.get(0)?,
-                    label: row.get(1)?,
-                    count: row.get(2)?,
-                    size: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut groups = Vec::new();
-        for group in rows {
-            groups.push(group.map_err(|e| e.to_string())?);
-        }
-        Ok(groups)
+        crate::t_sqlite::group_queries::cached_query_groups(params)
     }
 
     pub fn get_group_file_ids(params: &QueryParams, group_id: &str) -> Result<Vec<i64>, String> {
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, mut sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "SELECT a.id
-             FROM afiles a
-             LEFT JOIN afolders b ON a.folder_id = b.id
-             LEFT JOIN albums c ON b.album_id = c.id
-             {joins}{where_clause}"
-        );
-        if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
-        } else {
-            query.push_str(&format!(" AND {group_id_expr} = ?"));
-        }
-        sql_params.push(Box::new(group_id.to_string()));
-        query.push_str(" GROUP BY a.id");
-        query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
-
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?;
-
-        let mut ids = Vec::new();
-        for id in rows {
-            ids.push(id.map_err(|e| e.to_string())?);
-        }
-        Ok(ids)
+        crate::t_sqlite::group_queries::grouped_file_ids_on(&conn, params, group_id)
     }
 
     /// Resolve a file's index in the flattened grouped result without loading

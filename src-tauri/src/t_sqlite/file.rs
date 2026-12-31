@@ -3,6 +3,14 @@ use super::*;
 
 type FolderFileStats = HashMap<String, (i64, Option<i64>, i64)>;
 
+/// Minimal file metadata needed to construct a thumbnail backfill job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThumbFileInfo {
+    pub file_path: String,
+    pub file_type: i64,
+    pub e_orientation: i64,
+}
+
 impl AFile {
     pub fn get_library_visible_counts(id: Option<&str>) -> Result<LibraryVisibleCounts, String> {
         if let Some(id) = id {
@@ -100,11 +108,14 @@ impl AFile {
     /// Follow a rename without reading the file (online-only files).
     pub fn update_path(file_id: i64, file_path: &str, last_scan_time: i64) -> Result<Option<Self>, String> {
         let name = t_utils::get_file_name(file_path);
-        open_conn()?.execute(
+        let changed = open_conn()?.execute(
             "UPDATE afiles SET name = ?1, name_pinyin = ?2, last_scan_time = ?3, cloud_only = ?4 WHERE id = ?5",
             // A file that vanished since the walk is not online-only.
             params![name, t_utils::natural_sort_key(&name.to_lowercase()), last_scan_time, t_utils::is_cloud_only_path(file_path), file_id],
         ).map_err(|e| e.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
         Self::get_file_info(file_id)
     }
 
@@ -901,7 +912,17 @@ impl AFile {
     /// insert a file into db
     pub(super) fn insert(&self) -> Result<usize, String> {
         let conn = open_conn()?;
-        let result = conn.execute(
+        let result = self.insert_with_conn(&conn)?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
+        Ok(result)
+    }
+
+    /// Insert using an existing connection without bumping the catalog revision;
+    /// callers batching multiple writes bump once after commit.
+    pub(crate) fn insert_with_conn(&self, conn: &Connection) -> Result<usize, String> {
+        conn.execute(
             "INSERT INTO afiles (
                 folder_id,
                 name, name_pinyin, size, file_type, format_label, created_at, modified_at, inode, taken_date,
@@ -988,8 +1009,7 @@ impl AFile {
                 self.cloud_only,
                 self.metadata_pending,
             ]
-        ).map_err(|e| e.to_string())?;
-        Ok(result)
+        ).map_err(|e| e.to_string())
     }
 
     /// update a file into db
@@ -1101,6 +1121,7 @@ impl AFile {
         }
         tx.execute("UPDATE axmp_sync_control SET paused=paused-1", []).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(result)
     }
 
@@ -1128,6 +1149,9 @@ impl AFile {
             .execute("DELETE FROM afiles WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -1210,6 +1234,9 @@ impl AFile {
         }
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        if deleted > 0 {
+            bump_catalog_revision();
+        }
         Ok(deleted)
     }
 
@@ -1310,6 +1337,9 @@ impl AFile {
 
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        if updated > 0 || !replaced_file_ids.is_empty() {
+            bump_catalog_revision();
+        }
         Ok(updated)
     }
 
@@ -1371,7 +1401,7 @@ impl AFile {
     // build the base SQL query
 
     // Function to construct `Self` from a database row
-    fn from_row(row: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
+    pub(super) fn from_row(row: &rusqlite::Row) -> Result<Self, rusqlite::Error> {
         Ok(Self {
             id: Some(row.get(0)?),
             folder_id: row.get(1)?,
@@ -1484,7 +1514,14 @@ impl AFile {
 
     fn query_files(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<Self>, String> {
         let conn = open_conn()?;
+        Self::query_files_on(&conn, sql, params)
+    }
 
+    pub(crate) fn query_files_on(
+        conn: &Connection,
+        sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<Self>, String> {
         let deferred = Self::defer_page_join(sql);
         let sql = deferred.as_deref().unwrap_or(sql);
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -1503,6 +1540,14 @@ impl AFile {
 
     pub(crate) fn query_file_ids(sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<i64>, String> {
         let conn = open_conn()?;
+        Self::query_file_ids_on(&conn, sql, params)
+    }
+
+    pub(crate) fn query_file_ids_on(
+        conn: &Connection,
+        sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<i64>, String> {
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params, |row| row.get::<_, i64>(0))
@@ -1889,6 +1934,7 @@ impl AFile {
                      cloud_only = 1, metadata_pending = 1 WHERE id = ?5",
                     params![info.file_size, info.created, info.modified, last_scan_time, file_id],
                 ).map_err(|e| e.to_string())?;
+                bump_catalog_revision();
                 let file = existing_file.ok_or("File not found")?;
                 // Status 0: keep the old thumbnail ([M1]); status 2 would invalidate it.
                 return Ok((Self {
@@ -1922,6 +1968,7 @@ impl AFile {
                     "UPDATE afiles SET e_date_time = ?1, taken_date = ?2 WHERE id = ?3",
                     params![date, taken, id],
                 ).map_err(|e| e.to_string())?;
+                bump_catalog_revision();
                 file.e_date_time = Some(date);
                 file.taken_date = Some(taken);
             }
@@ -2070,6 +2117,7 @@ impl AFile {
                 "UPDATE afiles SET metadata_pending = 0 WHERE id = ?1",
                 params![file_id],
             ) {
+                // metadata_pending does not affect group membership; no revision bump.
                 // The flag stays set, so the merge is retried on the next start;
                 // record why it did not clear instead of hiding the failure.
                 if take_metadata_pending_warning_slot(file_id) {
@@ -2123,6 +2171,60 @@ impl AFile {
         }
 
         Ok(files)
+    }
+
+    /// Lightweight batch lookup for thumbnail backfill jobs. Returns a map keyed
+    /// by file id; missing ids are simply absent and empty input returns empty.
+    pub(crate) fn get_thumb_file_info_batch(
+        file_ids: &[i64],
+    ) -> Result<HashMap<i64, ThumbFileInfo>, String> {
+        let mut ids = file_ids
+            .iter()
+            .copied()
+            .filter(|id| *id > 0)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut result = HashMap::new();
+        if ids.is_empty() {
+            return Ok(result);
+        }
+        let conn = open_conn()?;
+        for chunk in ids.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT a.id, a.name, a.folder_id, COALESCE(a.file_type, 0),
+                        COALESCE(a.e_orientation, 1), b.path
+                 FROM afiles a
+                 JOIN afolders b ON b.id = a.folder_id
+                 WHERE a.id IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                    let id: i64 = row.get(0)?;
+                    let name: String = row.get(1)?;
+                    let file_type: i64 = row.get(3)?;
+                    let e_orientation: i64 = row.get(4)?;
+                    let folder_path: String = row.get(5)?;
+                    Ok((
+                        id,
+                        ThumbFileInfo {
+                            file_path: t_utils::get_file_path(&folder_path, &name),
+                            file_type,
+                            e_orientation,
+                        },
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (id, info) = row.map_err(|e| e.to_string())?;
+                result.insert(id, info);
+            }
+        }
+        Ok(result)
     }
 
     /// Whether any catalog media row in a folder shares the sidecar's stem.
@@ -2611,8 +2713,12 @@ impl AFile {
         value: &dyn rusqlite::ToSql,
     ) -> Result<usize, String> {
         let query = update_column_statement("afiles", column)?;
-        conn.execute(&query, params![value, file_id])
-            .map_err(|e| e.to_string())
+        let changed = conn.execute(&query, params![value, file_id])
+            .map_err(|e| e.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
+        Ok(changed)
     }
 
     pub fn batch_rename_names(updates: &[(i64, String, String, String)]) -> Result<(), String> {
@@ -2650,7 +2756,9 @@ impl AFile {
                 return Err("A file changed during batch rename.".into());
             }
         }
-        tx.commit().map_err(|error| error.to_string())
+        tx.commit().map_err(|error| error.to_string())?;
+        bump_catalog_revision();
+        Ok(())
     }
 
     pub fn batch_update_names(updates: &[(i64, String, Option<String>)]) -> Result<usize, String> {
@@ -2670,6 +2778,9 @@ impl AFile {
                 .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
         Ok(changed)
     }
 
@@ -2747,6 +2858,9 @@ impl AFile {
         }
 
         tx.commit().map_err(|e| e.to_string())?;
+        if updated > 0 {
+            bump_catalog_revision();
+        }
         Ok(updated)
     }
 
@@ -3121,6 +3235,7 @@ impl AFile {
             };
         }
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(changed_candidates.len())
     }
 
@@ -3151,13 +3266,17 @@ impl AFile {
     /// disappeared from a folder.
     pub fn clear_live_photo_pairs_in_folder(folder_id: i64) -> Result<usize, String> {
         let conn = open_conn()?;
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE afiles
              SET media_subtype = NULL, live_photo_video_id = NULL
              WHERE folder_id = ?1 AND media_subtype = 'live_photo'",
             params![folder_id],
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
+        Ok(changed)
     }
 
     pub fn live_photo_component_files(file_id: i64) -> Result<Vec<Self>, String> {
@@ -3244,36 +3363,50 @@ impl AFile {
             if let Some(companion) = companion { tx.execute("UPDATE afiles SET media_subtype = 'raw_jpeg_pair', live_photo_video_id = ?1 WHERE id = ?2", params![companion, id]).map_err(|error| error.to_string())?; }
             else { tx.execute("UPDATE afiles SET media_subtype = NULL, live_photo_video_id = NULL WHERE id = ?1 AND media_subtype = 'raw_jpeg_pair'", params![id]).map_err(|error| error.to_string())?; }
         }
-        tx.commit().map_err(|error| error.to_string())?; Ok(updates.len())
+        tx.commit().map_err(|error| error.to_string())?;
+        bump_catalog_revision();
+        Ok(updates.len())
     }
 
     pub fn clear_raw_jpeg_pairs_in_folder(folder_id: i64) -> Result<usize, String> {
-        open_conn()?.execute(
+        let changed = open_conn()?.execute(
             "UPDATE afiles
              SET media_subtype = NULL, live_photo_video_id = NULL
              WHERE folder_id = ?1 AND media_subtype = 'raw_jpeg_pair'",
             params![folder_id],
-        ).map_err(|error| error.to_string())
+        ).map_err(|error| error.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
+        Ok(changed)
     }
 
     pub fn clear_raw_jpeg_pairs_in_album(album_id: i64) -> Result<usize, String> {
-        open_conn()?.execute(
+        let changed = open_conn()?.execute(
             "UPDATE afiles
              SET media_subtype = NULL, live_photo_video_id = NULL
              WHERE media_subtype = 'raw_jpeg_pair'
                AND folder_id IN (SELECT id FROM afolders WHERE album_id = ?1)",
             params![album_id],
-        ).map_err(|error| error.to_string())
+        ).map_err(|error| error.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
+        Ok(changed)
     }
 
     pub fn retain_excluded_image(album_id: i64, path: &str, width: u32, height: u32) -> Result<usize, String> {
         let path = Path::new(path);
         let parent = path.parent().ok_or("Image has no parent folder")?.to_string_lossy();
         let name = path.file_name().ok_or("Image has no filename")?.to_string_lossy();
-        open_conn()?.execute("UPDATE afiles SET width=?1, height=?2
+        let changed = open_conn()?.execute("UPDATE afiles SET width=?1, height=?2
             WHERE name=?3 AND folder_id IN (SELECT id FROM afolders WHERE album_id=?4 AND path=?5)
             AND (width IS NOT ?1 OR height IS NOT ?2)",
-            params![width, height, name.as_ref(), album_id, parent.as_ref()]).map_err(|e| e.to_string())
+            params![width, height, name.as_ref(), album_id, parent.as_ref()]).map_err(|e| e.to_string())?;
+        if changed > 0 {
+            bump_catalog_revision();
+        }
+        Ok(changed)
     }
 
     pub(crate) fn retain_skipped_scan_file(
@@ -3327,6 +3460,9 @@ impl AFile {
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -3614,42 +3750,6 @@ impl AFile {
     }
 
 
-    fn get_query_files_in_group(
-        params: &QueryParams,
-        group_id: &str,
-        offset: i64,
-        limit: i64,
-    ) -> Result<Vec<Self>, String> {
-        if limit <= 0 {
-            return Ok(Vec::new());
-        }
-        let Some((group_id_expr, _)) =
-            Self::group_key_and_sort_expr(params.group_by, params.calendar_sort)
-        else {
-            return Ok(Vec::new());
-        };
-        let (joins, where_clause, mut sql_params) = Self::build_search_query_parts(params);
-
-        let mut query = Self::build_base_query();
-        query.push_str(&joins);
-        query.push_str(&where_clause);
-        if where_clause.is_empty() {
-            query.push_str(&format!(" WHERE {group_id_expr} = ?"));
-        } else {
-            query.push_str(&format!(" AND {group_id_expr} = ?"));
-        }
-        sql_params.push(Box::new(group_id.to_string()));
-
-        query.push_str(" GROUP BY a.id");
-        query.push_str(&format!(" ORDER BY {}", Self::build_order_clause(params)));
-        query.push_str(" LIMIT ? OFFSET ?");
-
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
-        final_params.push(&limit);
-        final_params.push(&offset);
-        Self::query_files(&query, &final_params)
-    }
-
     fn build_grouped_query_result<F>(
         groups: Vec<QueryGroup>,
         offset: i64,
@@ -3734,25 +3834,62 @@ impl AFile {
         })
     }
 
-    pub fn get_grouped_query_rows(
+    /// Grouped query with optional cooperative cancellation. Returns `Ok(None)`
+    /// when the cancellation flag interrupted SQLite.
+    pub(crate) fn get_grouped_query_rows_cancellable(
         params: &QueryParams,
         offset: i64,
         limit: i64,
-    ) -> Result<GroupedQueryResult, String> {
-        let groups = Self::query_groups(params)?;
-        Self::build_grouped_query_result(
-            groups,
-            offset,
-            limit,
-            |group, group_file_offset, group_file_limit| {
-                Self::get_query_files_in_group(
-                    params,
-                    &group.id,
-                    group_file_offset,
-                    group_file_limit,
-                )
-            },
-        )
+        cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Option<GroupedQueryResult>, String> {
+        if cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Ok(None);
+        }
+        let mut conn = open_conn()?;
+        if let Some(flag) = cancel.clone() {
+            conn.progress_handler(
+                1000,
+                Some(move || flag.load(std::sync::atomic::Ordering::Relaxed)),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let result = (|| -> Result<Option<GroupedQueryResult>, String> {
+            let groups =
+                crate::t_sqlite::group_queries::cached_query_groups_on(&conn, params)?;
+            let result = Self::build_grouped_query_result(
+                groups,
+                offset,
+                limit,
+                |group, group_file_offset, group_file_limit| {
+                    crate::t_sqlite::group_queries::grouped_files_slice_on(
+                        &conn,
+                        params,
+                        &group.id,
+                        group_file_offset,
+                        group_file_limit,
+                    )
+                },
+            )?;
+            Ok(Some(result))
+        })();
+        if cancel.is_some() {
+            let _ = conn.progress_handler(0, None::<fn() -> bool>);
+        }
+        match result {
+            Ok(value) => Ok(value),
+            Err(error)
+                if cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                    || error.to_lowercase().contains("interrupted") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn build_order_clause_values(sort_type: i64, sort_order: i64, random_seed: i64) -> String {
@@ -4640,6 +4777,7 @@ impl AFile {
                 }
             }
             tx.commit().map_err(|e| e.to_string())?;
+            bump_catalog_revision();
         }
         Ok((!changed.is_empty(), needs_indexing))
     }
@@ -4865,6 +5003,9 @@ impl AFile {
                 }
             }
             tx.commit().map_err(|e| e.to_string())?;
+            if deleted > 0 {
+                bump_catalog_revision();
+            }
         }
         if !dry_run && !stale.is_empty() {
             let library_id = Self::current_library_id_for_cleanup();
@@ -5014,6 +5155,7 @@ impl AFile {
 
     /// `VACUUM` the catalog so space freed by the thumbnail migration is actually
     /// returned to the filesystem.
+    #[cfg(test)]
     pub fn vacuum_catalog() -> Result<(), String> {
         let conn = open_conn()?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -5028,6 +5170,7 @@ impl AFile {
     }
 
     /// Bytes of free pages currently held inside the catalog file.
+    #[cfg(test)]
     pub fn catalog_freelist_bytes() -> Result<u64, String> {
         let conn = open_conn()?;
         let page_size: i64 = conn

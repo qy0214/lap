@@ -2094,7 +2094,12 @@
       "cache_title": "清空缩略图缓存",
       "cache_clear": "清空缩略图缓存",
       "cache_confirm": "将删除已缓存的缩略图（可自动重建），目录与照片本身不受影响。继续？",
-      "cache_done": "已清除 {count} 条缓存记录，释放 {size} MB"
+      "cache_done": "已清除 {count} 条缓存记录，释放 {size} MB",
+      "optimize_title": "优化数据库",
+      "optimize_run": "优化数据库",
+      "optimize_confirm": "将重写数据库文件以回收空闲空间（期间界面可能短暂无响应）。继续？",
+      "optimize_running": "正在优化数据库…",
+      "optimize_done": "数据库已优化，释放 {size} MB"
     },
     "components": {
       "title": "组件与模型",

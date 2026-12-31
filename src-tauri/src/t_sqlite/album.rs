@@ -200,7 +200,9 @@ impl Album {
             .map_err(|e| e.to_string())?;
         // A resumed scan must not reuse folder paths from the old root.
         let _ = tx.execute("DELETE FROM album_scan_checkpoints WHERE album_id=?1", [album_id]);
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
+        Ok(())
     }
 
     pub fn allows_file_type(&self, file_type: i64) -> bool {
@@ -309,6 +311,7 @@ impl Album {
         // the new scope must re-evaluate.
         let _ = tx.execute("DELETE FROM album_scan_checkpoints WHERE album_id=?1", [id]);
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(changed)
     }
 
@@ -415,6 +418,7 @@ impl Album {
                 self.last_scan_time,
             ],
         ).map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(result)
     }
 
@@ -460,6 +464,9 @@ impl Album {
         let result = conn
             .execute("DELETE FROM albums WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -549,6 +556,9 @@ impl Album {
         let result = conn
             .execute(&query, params![value, id])
             .map_err(|e| e.to_string())?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -604,6 +614,7 @@ impl Album {
         .map_err(|e| e.to_string())?;
 
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(())
     }
 

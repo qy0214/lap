@@ -14,6 +14,26 @@ use tauri::{AppHandle, Emitter};
 
 const MAX_QUEUE: usize = 4096;
 const REFILL_BATCH: usize = 1024;
+const EVENT_BATCH_SIZE: usize = 32;
+const EVENT_BATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Queue ordering. Lower discriminant runs first; jobs with equal priority are
+/// served FIFO within their bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ThumbPriority {
+    Interactive = 0,
+    FolderSync = 1,
+    ScanRefresh = 2,
+    FacePrewarm = 3,
+}
+
+const PRIORITY_BUCKETS: usize = 4;
+
+impl ThumbPriority {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum ThumbnailJobKind {
@@ -39,6 +59,7 @@ pub(crate) struct ThumbnailJob {
     pub file_path: String,
     pub file_type: i64,
     pub invalidate: bool,
+    pub priority: ThumbPriority,
     pub kind: ThumbnailJobKind,
 }
 
@@ -100,20 +121,47 @@ fn options_from_row(row: &ThumbBackfillRow) -> RawDisplayOptions {
 }
 
 struct QueueState {
-    jobs: VecDeque<ThumbnailJob>,
+    jobs: [VecDeque<ThumbnailJob>; PRIORITY_BUCKETS],
     scheduled: HashSet<(String, i64)>,
     dropped: u64,
+}
+
+impl QueueState {
+    fn new() -> Self {
+        Self {
+            jobs: std::array::from_fn(|_| VecDeque::new()),
+            scheduled: HashSet::new(),
+            dropped: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.jobs.iter().map(VecDeque::len).sum()
+    }
+
+    fn push(&mut self, job: ThumbnailJob) {
+        self.jobs[job.priority.index()].push_back(job);
+    }
+
+    fn push_front(&mut self, job: ThumbnailJob) {
+        self.jobs[job.priority.index()].push_front(job);
+    }
+
+    fn pop_next(&mut self) -> Option<ThumbnailJob> {
+        for bucket in &mut self.jobs {
+            if let Some(job) = bucket.pop_front() {
+                return Some(job);
+            }
+        }
+        None
+    }
 }
 
 type JobQueue = (Mutex<QueueState>, Condvar);
 
 static QUEUE: LazyLock<JobQueue> = LazyLock::new(|| {
     (
-        Mutex::new(QueueState {
-            jobs: VecDeque::new(),
-            scheduled: HashSet::new(),
-            dropped: 0,
-        }),
+        Mutex::new(QueueState::new()),
         Condvar::new(),
     )
 });
@@ -152,7 +200,7 @@ fn push_job(state: &mut QueueState, job: ThumbnailJob, max_queue: usize) -> Enqu
     if state.scheduled.contains(&key) {
         return EnqueueResult::Duplicate;
     }
-    if state.jobs.len() >= max_queue {
+    if state.len() >= max_queue {
         state.dropped += 1;
         if state.dropped == 1 || state.dropped.is_multiple_of(1000) {
             eprintln!("[thumb-queue] full, moving overflow to backfill queue ({})", state.dropped);
@@ -160,19 +208,19 @@ fn push_job(state: &mut QueueState, job: ThumbnailJob, max_queue: usize) -> Enqu
         return EnqueueResult::Full(job);
     }
     state.scheduled.insert(key);
-    state.jobs.push_back(job);
+    state.push(job);
     EnqueueResult::Queued
 }
 
+/// Insert at the front of the job's own priority bucket (used for face
+/// prewarm chunks, which bypass the capacity cap but keep their priority).
 fn push_priority(state: &mut QueueState, job: ThumbnailJob) -> bool {
     let key = job.key();
     if state.scheduled.contains(&key) {
         return false;
     }
     state.scheduled.insert(key);
-    // Face prewarm only queues one chunk at a time; letting it jump ahead keeps
-    // GPU workers fed without waiting behind a large scan backlog.
-    state.jobs.push_front(job);
+    state.push_front(job);
     true
 }
 
@@ -234,7 +282,7 @@ fn refill_backlog() -> bool {
     let Ok(library_id) = crate::t_config::current_library_id() else {
         return false;
     };
-    let capacity = MAX_QUEUE.saturating_sub(lock_queue().jobs.len());
+    let capacity = MAX_QUEUE.saturating_sub(lock_queue().len());
     if capacity == 0 {
         return false;
     }
@@ -248,36 +296,53 @@ fn refill_backlog() -> bool {
     if rows.is_empty() {
         return false;
     }
+    // One lightweight batch lookup instead of one full-row query per file.
+    let file_ids: Vec<i64> = rows.iter().map(|row| row.file_id).collect();
+    let infos: std::collections::HashMap<i64, crate::t_sqlite::ThumbFileInfo> =
+        match AFile::get_thumb_file_info_batch(&file_ids) {
+        Ok(infos) => infos,
+        Err(error) => {
+            eprintln!("[thumb-queue] failed to load backfill file info: {error}");
+            return false;
+        }
+    };
     let mut added = 0usize;
     for row in rows {
-        let file = match AFile::get_file_info(row.file_id) {
-            Ok(Some(file)) => file,
-            _ => continue,
+        let Some(info) = infos.get(&row.file_id) else {
+            continue;
         };
-        let file_path = file.file_path.clone().unwrap_or_default();
-        let file_type = file.file_type.unwrap_or(0);
         let orientation = if row.orientation != 0 {
             row.orientation
         } else {
-            file.e_orientation.unwrap_or(1) as i32
+            i32::try_from(info.e_orientation).unwrap_or(1)
         };
-        let kind = match row.kind {
-            0 => ThumbnailJobKind::ScanRefresh {
-                thumbnail_size: row.thumbnail_size,
-                options: options_from_row(&row),
-            },
-            1 => ThumbnailJobKind::FolderSync { orientation },
-            _ => ThumbnailJobKind::FacePrewarm {
-                thumbnail_size: row.thumbnail_size,
-            },
+        let (kind, priority) = match row.kind {
+            0 => (
+                ThumbnailJobKind::ScanRefresh {
+                    thumbnail_size: row.thumbnail_size,
+                    options: options_from_row(&row),
+                },
+                ThumbPriority::ScanRefresh,
+            ),
+            1 => (
+                ThumbnailJobKind::FolderSync { orientation },
+                ThumbPriority::FolderSync,
+            ),
+            _ => (
+                ThumbnailJobKind::FacePrewarm {
+                    thumbnail_size: row.thumbnail_size,
+                },
+                ThumbPriority::FacePrewarm,
+            ),
         };
         let job = ThumbnailJob {
             library_id: row.library_id,
             album_id: row.album_id,
             file_id: row.file_id,
-            file_path,
-            file_type,
+            file_path: info.file_path.clone(),
+            file_type: info.file_type,
             invalidate: row.invalidate,
+            priority,
             kind,
         };
         let mut state = lock_queue();
@@ -285,7 +350,7 @@ fn refill_backlog() -> bool {
             continue;
         }
         state.scheduled.insert(job.key());
-        state.jobs.push_back(job);
+        state.push(job);
         added += 1;
     }
     if added > 0 {
@@ -296,27 +361,35 @@ fn refill_backlog() -> bool {
     }
 }
 
-fn next_job() -> ThumbnailJob {
+fn try_take_next_job() -> Option<ThumbnailJob> {
+    let mut state = lock_queue();
+    state.pop_next()
+}
+
+/// Take the next job in priority order, waiting at most `timeout` for one to
+/// arrive. Returns `None` when the timeout elapses so workers can flush
+/// pending thumbnail_ready events even without new jobs.
+fn next_job_timeout(timeout: Duration) -> Option<ThumbnailJob> {
     loop {
-        {
-            let mut state = lock_queue();
-            if let Some(job) = state.jobs.pop_front() {
-                return job;
-            }
+        if let Some(job) = try_take_next_job() {
+            return Some(job);
         }
         if refill_backlog() {
             continue;
         }
         let mut state = lock_queue();
-        if let Some(job) = state.jobs.pop_front() {
-            return job;
+        if let Some(job) = state.pop_next() {
+            return Some(job);
         }
-        let (mut state, _) = match QUEUE.1.wait_timeout(state, Duration::from_millis(500)) {
+        let (mut state, wait) = match QUEUE.1.wait_timeout(state, timeout) {
             Ok(result) => result,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(job) = state.jobs.pop_front() {
-            return job;
+        if let Some(job) = state.pop_next() {
+            return Some(job);
+        }
+        if wait.timed_out() {
+            return None;
         }
     }
 }
@@ -331,24 +404,154 @@ impl Drop for ScheduledGuard {
     }
 }
 
-fn worker(app: AppHandle) {
-    loop {
-        let job = next_job();
-        let _guard = ScheduledGuard { key: job.key() };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            process_job(&app, job);
-        }));
-        if outcome.is_err() {
-            eprintln!("[thumb-queue] worker caught a panic; continuing");
+struct JobCompletion {
+    library_id: String,
+    album_id: i64,
+    file_id: i64,
+    invalidate: bool,
+    file_type: i64,
+    priority: ThumbPriority,
+}
+
+/// Group completed thumbnail jobs into one `thumbnail_ready` payload per
+/// (library, album, invalidate) and de-duplicate file ids inside each group.
+fn group_thumbnail_events(completions: &[JobCompletion]) -> Vec<(String, i64, bool, Vec<i64>)> {
+    let mut groups: Vec<(String, i64, bool, Vec<i64>)> = Vec::new();
+    for completion in completions {
+        if completion.album_id <= 0 {
+            continue;
+        }
+        if let Some(group) = groups.iter_mut().find(|(library, album, invalidate, _)| {
+            *library == completion.library_id
+                && *album == completion.album_id
+                && *invalidate == completion.invalidate
+        }) {
+            if !group.3.contains(&completion.file_id) {
+                group.3.push(completion.file_id);
+            }
+        } else {
+            groups.push((
+                completion.library_id.clone(),
+                completion.album_id,
+                completion.invalidate,
+                vec![completion.file_id],
+            ));
+        }
+    }
+    groups
+}
+
+fn group_embedding_requests(completions: &[JobCompletion]) -> Vec<(String, bool, Vec<i64>)> {
+    let mut groups: Vec<(String, bool, Vec<i64>)> = Vec::new();
+    for completion in completions {
+        if !matches!(completion.file_type, 1 | 3) {
+            continue;
+        }
+        let immediate = completion.priority == ThumbPriority::Interactive;
+        if let Some(group) = groups.iter_mut().find(|(library, immediate_flag, _)| {
+            *library == completion.library_id && *immediate_flag == immediate
+        }) {
+            if !group.2.contains(&completion.file_id) {
+                group.2.push(completion.file_id);
+            }
+        } else {
+            groups.push((completion.library_id.clone(), immediate, vec![completion.file_id]));
+        }
+    }
+    groups
+}
+
+#[derive(Default)]
+struct PendingThumbEvents {
+    completions: Vec<JobCompletion>,
+    started: Option<Instant>,
+}
+
+impl PendingThumbEvents {
+    fn push(&mut self, completion: JobCompletion) {
+        if self.started.is_none() {
+            self.started = Some(Instant::now());
+        }
+        self.completions.push(completion);
+    }
+
+    fn should_flush(&self) -> bool {
+        self.completions.len() >= EVENT_BATCH_SIZE
+            || self
+                .started
+                .is_some_and(|started| started.elapsed() >= EVENT_BATCH_INTERVAL)
+    }
+
+    fn next_wait(&self) -> Duration {
+        if self.completions.is_empty() {
+            Duration::from_millis(500)
+        } else {
+            let elapsed = self.started.map_or(Duration::ZERO, |started| started.elapsed());
+            EVENT_BATCH_INTERVAL
+                .saturating_sub(elapsed)
+                .max(Duration::from_millis(1))
+        }
+    }
+
+    fn flush_if_due(&mut self, app: &AppHandle) {
+        if self.should_flush() {
+            self.flush(app);
+        }
+    }
+
+    fn flush(&mut self, app: &AppHandle) {
+        if self.completions.is_empty() {
+            return;
+        }
+        let completions = std::mem::take(&mut self.completions);
+        self.started = None;
+        for (library_id, album_id, invalidate, file_ids) in group_thumbnail_events(&completions) {
+            let _ = app.emit("thumbnail_ready", serde_json::json!({
+                "library_id": library_id,
+                "album_id": album_id,
+                "file_ids": file_ids,
+                "invalidate": invalidate,
+            }));
+        }
+        for (library_id, immediate, file_ids) in group_embedding_requests(&completions) {
+            if immediate {
+                for file_id in file_ids {
+                    crate::t_embed_queue::enqueue(app, &library_id, file_id);
+                }
+            } else {
+                crate::t_embed_queue::enqueue_deferred(app, &library_id, file_ids);
+            }
         }
     }
 }
 
-fn process_job(app: &AppHandle, job: ThumbnailJob) {
+fn worker(app: AppHandle) {
+    let mut pending = PendingThumbEvents::default();
+    loop {
+        let Some(job) = next_job_timeout(pending.next_wait()) else {
+            pending.flush_if_due(&app);
+            continue;
+        };
+        let _guard = ScheduledGuard { key: job.key() };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process_job(job)
+        }));
+        match outcome {
+            Ok(Some(completion)) => {
+                pending.push(completion);
+                pending.flush_if_due(&app);
+            }
+            Ok(None) => {}
+            Err(_) => eprintln!("[thumb-queue] worker caught a panic; continuing"),
+        }
+    }
+}
+
+fn process_job(job: ThumbnailJob) -> Option<JobCompletion> {
     if matches!(job.kind, ThumbnailJobKind::FacePrewarm { .. }) {
         let generated = process_face_prewarm(&job);
         set_prewarm_failed(job.file_id, !generated);
-        return;
+        return None;
     }
     let generated = match &job.kind {
         ThumbnailJobKind::ScanRefresh { thumbnail_size, options } => {
@@ -360,19 +563,16 @@ fn process_job(app: &AppHandle, job: ThumbnailJob) {
         ThumbnailJobKind::FacePrewarm { .. } => unreachable!(),
     };
     if !generated {
-        return;
+        return None;
     }
-    if job.album_id > 0 {
-        let _ = app.emit("thumbnail_ready", serde_json::json!({
-            "library_id": job.library_id,
-            "album_id": job.album_id,
-            "file_ids": [job.file_id],
-            "invalidate": job.invalidate,
-        }));
-    }
-    if matches!(job.file_type, 1 | 3) {
-        crate::t_embed_queue::enqueue(app, &job.library_id, job.file_id);
-    }
+    Some(JobCompletion {
+        library_id: job.library_id,
+        album_id: job.album_id,
+        file_id: job.file_id,
+        invalidate: job.invalidate,
+        file_type: job.file_type,
+        priority: job.priority,
+    })
 }
 
 fn process_scan_refresh(
@@ -452,31 +652,39 @@ enum FolderSyncDecision {
     Generated(bool),
 }
 
+/// Try to take the library read guard used by folder-sync thumbnail work.
+/// Non-blocking by design: if a destructive library operation holds the write
+/// guard, the worker returns Busy and retries instead of waiting or writing
+/// against a catalog that is being switched/cleared.
+pub(crate) fn try_folder_sync_read_guard(
+) -> Result<Option<std::sync::RwLockReadGuard<'static, ()>>, String> {
+    match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
+        Ok(guard) => Ok(Some(guard)),
+        Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> bool {
     let job = job.clone();
     loop {
         let wait_start = Instant::now();
         let decision = (|| -> Result<FolderSyncDecision, String> {
             let lock_start = Instant::now();
+            // Thumbnail generation only needs the library read guard. The
+            // per-album sync lock is deliberately not taken here: a long
+            // background folder scan must not stall thumbnail progress.
+            let Some(_library_guard) = try_folder_sync_read_guard()? else {
+                return Ok(FolderSyncDecision::Busy);
+            };
+            if crate::t_config::current_library_id().as_deref()
+                != Ok(job.library_id.as_str())
+                || (job.album_id > 0
+                    && (crate::t_utils::album_removal_pending(job.album_id)
+                        || Album::get_album_by_id(job.album_id).is_err()
+                        || !AFile::is_album_visible(job.file_id)?))
             {
-                let album_sync_lock = crate::t_utils::album_sync_lock(job.album_id);
-                let _album_sync_guard = album_sync_lock.lock().map_err(|e| e.to_string())?;
-                let _library_guard = match crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.try_read() {
-                    Ok(guard) => guard,
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        return Ok(FolderSyncDecision::Busy);
-                    }
-                    Err(error) => return Err(error.to_string()),
-                };
-                if crate::t_config::current_library_id().as_deref()
-                    != Ok(job.library_id.as_str())
-                    || (job.album_id > 0
-                        && (crate::t_utils::album_removal_pending(job.album_id)
-                            || Album::get_album_by_id(job.album_id).is_err()
-                            || !AFile::is_album_visible(job.file_id)?))
-                {
-                    return Ok(FolderSyncDecision::Skip);
-                }
+                return Ok(FolderSyncDecision::Skip);
             }
             crate::t_scan_timing::add_lock_us(
                 u64::try_from(lock_start.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -497,6 +705,11 @@ fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> bool {
             crate::t_scan_timing::add_thumb_us(
                 u64::try_from(thumb_start.elapsed().as_micros()).unwrap_or(u64::MAX),
             );
+            // Re-check visibility while still holding the library read guard so
+            // an album removal waiting on the write guard cannot interleave.
+            if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
+                return Ok(FolderSyncDecision::Skip);
+            }
             match thumb_result {
                 Ok(Some(_)) => Ok(FolderSyncDecision::Generated(true)),
                 Ok(None) => Ok(FolderSyncDecision::Generated(false)),
@@ -541,16 +754,13 @@ mod tests {
             file_path: format!("C:/photos/{file_id}.jpg"),
             file_type: 1,
             invalidate: false,
+            priority: ThumbPriority::FolderSync,
             kind: ThumbnailJobKind::FolderSync { orientation: 1 },
         }
     }
 
     fn state() -> QueueState {
-        QueueState {
-            jobs: VecDeque::new(),
-            scheduled: HashSet::new(),
-            dropped: 0,
-        }
+        QueueState::new()
     }
 
     #[test]
@@ -558,7 +768,7 @@ mod tests {
         let mut state = state();
         assert!(matches!(push_job(&mut state, job(7), 2), EnqueueResult::Queued));
         assert!(matches!(push_job(&mut state, job(7), 2), EnqueueResult::Duplicate));
-        assert_eq!(state.jobs.len(), 1);
+        assert_eq!(state.len(), 1);
         assert_eq!(state.scheduled.len(), 1);
     }
 
@@ -572,7 +782,7 @@ mod tests {
             _ => panic!("expected Full"),
         }
         assert_eq!(state.dropped, 1);
-        assert_eq!(state.jobs.len(), 2);
+        assert_eq!(state.len(), 2);
         assert!(matches!(push_job(&mut state, job(1), 2), EnqueueResult::Duplicate));
     }
 
@@ -583,8 +793,156 @@ mod tests {
         assert!(matches!(push_job(&mut state, job(2), 2), EnqueueResult::Queued));
         assert!(push_priority(&mut state, job(3)));
         assert!(!push_priority(&mut state, job(3)));
-        assert_eq!(state.jobs.front().map(|job| job.file_id), Some(3));
-        assert_eq!(state.jobs.len(), 3);
+        assert_eq!(state.pop_next().map(|job| job.file_id), Some(3));
+        assert_eq!(state.len(), 2);
+    }
+
+    #[test]
+    fn priority_buckets_serve_interactive_then_folder_then_scan_then_face_fifo() {
+        let mut state = state();
+        let prioritized = |file_id: i64, priority: ThumbPriority| {
+            let mut item = job(file_id);
+            item.priority = priority;
+            item
+        };
+        for (file_id, priority) in [
+            (1, ThumbPriority::ScanRefresh),
+            (2, ThumbPriority::FacePrewarm),
+            (3, ThumbPriority::FolderSync),
+            (4, ThumbPriority::ScanRefresh),
+            (5, ThumbPriority::Interactive),
+            (6, ThumbPriority::FolderSync),
+            (7, ThumbPriority::FacePrewarm),
+            (8, ThumbPriority::Interactive),
+        ] {
+            assert!(matches!(
+                push_job(&mut state, prioritized(file_id, priority), 64),
+                EnqueueResult::Queued
+            ));
+        }
+        let order: Vec<i64> = std::iter::from_fn(|| state.pop_next().map(|job| job.file_id))
+            .collect();
+        assert_eq!(order, vec![5, 8, 3, 6, 1, 4, 2, 7]);
+    }
+
+    #[test]
+    fn completions_batch_into_grouped_deduped_events_and_embedding_requests() {
+        let completions: Vec<JobCompletion> = (1..=40)
+            .map(|file_id| JobCompletion {
+                library_id: "lib".to_string(),
+                album_id: 7,
+                file_id,
+                invalidate: false,
+                file_type: 1,
+                priority: ThumbPriority::FolderSync,
+            })
+            .chain(std::iter::once(JobCompletion {
+                library_id: "lib".to_string(),
+                album_id: 7,
+                file_id: 99,
+                invalidate: true,
+                file_type: 2,
+                priority: ThumbPriority::Interactive,
+            }))
+            .chain(std::iter::once(JobCompletion {
+                library_id: "lib".to_string(),
+                album_id: 0,
+                file_id: 100,
+                invalidate: false,
+                file_type: 1,
+                priority: ThumbPriority::Interactive,
+            }))
+            .collect();
+        let groups = group_thumbnail_events(&completions);
+        assert_eq!(groups.len(), 2, "grouped by album + invalidate");
+        let (_, _, invalidate, file_ids) = groups.iter().find(|group| !group.2).unwrap();
+        assert!(!invalidate);
+        assert_eq!(file_ids.len(), 40);
+        assert_eq!(file_ids[0], 1);
+        assert_eq!(file_ids[39], 40);
+        let (_, _, invalidate, single) = groups.iter().find(|group| group.2).unwrap();
+        assert!(invalidate);
+        assert_eq!(single, &vec![99]);
+
+        let embed = group_embedding_requests(&completions);
+        assert_eq!(embed.len(), 2);
+        let (_, immediate_deferred, ids) = embed.iter().find(|group| !group.1).unwrap();
+        assert!(!immediate_deferred);
+        assert_eq!(ids.len(), 40);
+        let (_, immediate, ids) = embed.iter().find(|group| group.1).unwrap();
+        assert!(immediate);
+        assert_eq!(ids, &vec![100]);
+    }
+
+    #[test]
+    fn pending_events_flush_at_batch_size_or_interval() {
+        let mut pending = PendingThumbEvents::default();
+        assert!(!pending.should_flush());
+        for file_id in 1..EVENT_BATCH_SIZE {
+            pending.push(JobCompletion {
+                library_id: "lib".to_string(),
+                album_id: 1,
+                file_id: file_id as i64,
+                invalidate: false,
+                file_type: 1,
+                priority: ThumbPriority::ScanRefresh,
+            });
+        }
+        assert!(!pending.should_flush());
+        pending.push(JobCompletion {
+            library_id: "lib".to_string(),
+            album_id: 1,
+            file_id: 999,
+            invalidate: false,
+            file_type: 1,
+            priority: ThumbPriority::ScanRefresh,
+        });
+        assert!(pending.should_flush());
+        let mut timed = PendingThumbEvents::default();
+        timed.push(JobCompletion {
+            library_id: "lib".to_string(),
+            album_id: 1,
+            file_id: 1,
+            invalidate: false,
+            file_type: 1,
+            priority: ThumbPriority::ScanRefresh,
+        });
+        assert!(!timed.should_flush());
+        timed.started = Some(Instant::now() - EVENT_BATCH_INTERVAL);
+        assert!(timed.should_flush());
+    }
+
+    #[test]
+    fn folder_sync_lock_check_is_isolated_from_album_lock_and_busy_on_writer() {
+        // Holding the per-album sync lock (background folder scan) must not
+        // block thumbnail folder-sync lock acquisition.
+        let album_lock = crate::t_utils::album_sync_lock(4242);
+        let _album_guard = album_lock.lock().unwrap();
+        let guard = try_folder_sync_read_guard().unwrap();
+        assert!(guard.is_some(), "album lock must not block folder-sync thumbnails");
+        drop(guard);
+        drop(_album_guard);
+
+        // A destructive library operation taking the write guard makes the
+        // worker return Busy instead of blocking or writing concurrently.
+        let writer = std::thread::spawn(|| {
+            let _guard = crate::t_cmds::FILE_REFRESH_LIBRARY_LOCK.write().unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        });
+        // Wait until the writer actually holds the lock.
+        let start = Instant::now();
+        loop {
+            if let Ok(None) = try_folder_sync_read_guard() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "writer never acquired lock"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(try_folder_sync_read_guard(), Ok(None)));
+        writer.join().unwrap();
     }
 
     #[test]

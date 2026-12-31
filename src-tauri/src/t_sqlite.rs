@@ -30,6 +30,7 @@ use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
@@ -53,6 +54,13 @@ mod album;
 
 // File queries and mutations, moved out to keep this module navigable (S11).
 mod file;
+pub(crate) use file::ThumbFileInfo;
+// Indexed grouping queries and folder-scoped file lookups.
+pub(crate) mod group_queries;
+// Batched folder catalog writes and lightweight scan snapshots.
+pub(crate) mod folder_sync;
+// Bounded parallel metadata parsing for new scan files.
+pub(crate) mod scan_pipeline;
 // Thumbnail storage and cache maintenance, split out to keep this module navigable.
 mod thumb;
 
@@ -398,6 +406,7 @@ impl FolderSubfolderState {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(())
     }
 
@@ -427,6 +436,7 @@ impl FolderSubfolderState {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(())
     }
 }
@@ -525,6 +535,7 @@ impl AFolder {
             tx.execute("UPDATE albums SET path=?3 WHERE id=?1 AND path=?2", params![album_id, old_path, new_path]).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(())
     }
 
@@ -583,6 +594,7 @@ impl AFolder {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        bump_catalog_revision();
         Ok(())
     }
 
@@ -737,6 +749,7 @@ impl AFolder {
         Self::new(album_id, folder_path)?.insert_with_conn(conn)?;
         Self::update_inode_with_conn(conn, album_id, folder_path)?;
         let new_folder = Self::fetch_with_conn(conn, folder_path)?;
+        bump_catalog_revision();
         new_folder.ok_or_else(|| "Inserted folder could not be read back".to_string())
     }
 
@@ -850,6 +863,9 @@ impl AFolder {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -905,6 +921,7 @@ impl AFolder {
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        bump_catalog_revision();
         Ok(result)
     }
 
@@ -955,6 +972,7 @@ impl AFolder {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        bump_catalog_revision();
         Self::fetch(folder_path)?
             .ok_or_else(|| format!("Copied folder missing from DB: {folder_path}"))
     }
@@ -1000,6 +1018,7 @@ impl AFolder {
 
         tx.commit().map_err(|e| e.to_string())?;
         crate::t_thumb_store::remove_many(&library_id, &thumb_items);
+        bump_catalog_revision();
         Ok(result)
     }
 
@@ -1014,6 +1033,9 @@ impl AFolder {
         let result = conn
             .execute(&query, params![value, id])
             .map_err(|e| e.to_string())?;
+        if result > 0 {
+            bump_catalog_revision();
+        }
         Ok(result)
     }
 
@@ -2303,9 +2325,6 @@ pub(crate) struct MetadataRefresh {
 }
 
 
-/// Threshold above which startup maintenance runs VACUUM on the catalog file.
-pub(crate) const VACUUM_MIN_FREE_BYTES: u64 = 128 * 1024 * 1024;
-
 fn thumb_tier(size: i64) -> u32 {
     u32::try_from(size.max(0)).unwrap_or(u32::MAX)
 }
@@ -2748,9 +2767,12 @@ fn update_column_statement(table: &str, column: &str) -> Result<String, String> 
 
 /// get connection to the db
 static CONN_POOL: Mutex<Vec<(String, Connection)>> = Mutex::new(Vec::new());
-/// The pool has no hard cap; it grows with peak worker concurrency. Warn once when
-/// idle connections pile up so a runaway worker count shows up in the log.
-const POOL_HIGH_WATER: usize = 32;
+/// Hard cap on idle pooled connections. Connections beyond the cap are closed
+/// instead of being kept alive: each idle connection pins WAL read marks and
+/// prevents SQLite from checkpointing/truncating the WAL, and a large pool
+/// multiplies per-connection page cache memory. Eight is plenty for the query
+/// and thumbnail worker concurrency; excess workers simply open a fresh handle.
+const POOL_MAX_IDLE: usize = 8;
 static POOL_HIGH_WATER_REPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// Path of the library db currently known to be corrupt. Corruption state is stored per-path
@@ -2798,6 +2820,81 @@ fn clear_db_corrupted(path: &str) {
     let mut guard = corrupted_path_guard();
     if guard.as_deref() == Some(path) {
         *guard = None;
+    }
+}
+
+/// Marker written while the catalog is open. It is removed only on a clean
+/// application exit (and before a deliberate library switch). A leftover marker
+/// means the previous session crashed or was killed, so the next start runs the
+/// full `quick_check`; a normal start trusts the file and skips the multi-second
+/// full read of a 1.6 GB catalog.
+fn integrity_marker_path(path: &str) -> PathBuf {
+    PathBuf::from(format!("{path}.needs-check"))
+}
+
+/// Result of the manual "Optimize catalog" maintenance action.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeCatalogReport {
+    pub freed_bytes: u64,
+}
+
+fn catalog_size_on_disk(path: &str) -> u64 {
+    let main = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let wal = fs::metadata(format!("{path}-wal")).map(|m| m.len()).unwrap_or(0);
+    main.saturating_add(wal)
+}
+
+/// Run the PRAGMA optimize pass and VACUUM/truncate the catalog. Caller holds
+/// the exclusive library lock; this is only triggered manually from Settings now.
+pub fn optimize_catalog_database() -> Result<OptimizeCatalogReport, String> {
+    let path = t_storage::get_current_db_path()?;
+    let before = catalog_size_on_disk(&path);
+    // Idle pooled handles keep WAL read marks alive; close them first so the
+    // TRUNCATE checkpoint at the end can actually reclaim the WAL.
+    clear_conn_pool();
+    let conn = open_conn()?;
+    conn.execute_batch("PRAGMA optimize;")
+        .map_err(|e| format!("Catalog optimize failed: {e}"))?;
+    conn.execute_batch("VACUUM;")
+        .map_err(|e| format!("Catalog VACUUM failed: {e}"))?;
+    drop(conn);
+    clear_conn_pool();
+    truncate_wal_at(&path);
+    let after = catalog_size_on_disk(&path);
+    Ok(OptimizeCatalogReport {
+        freed_bytes: before.saturating_sub(after),
+    })
+}
+
+/// Best-effort `wal_checkpoint(TRUNCATE)` for an arbitrary catalog path.
+fn truncate_wal_at(path: &str) {
+    if !Path::new(path).exists() {
+        return;
+    }
+    match Connection::open(path) {
+        Ok(conn) => {
+            let _ = conn.busy_timeout(Duration::from_secs(2));
+            if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                crate::t_log::lap_warn!("wal checkpoint failed for '{path}': {error}");
+            }
+        }
+        Err(error) => crate::t_log::lap_warn!("wal checkpoint open failed for '{path}': {error}"),
+    }
+}
+
+/// Close pooled connections, checkpoint + truncate the WAL and remove the dirty
+/// marker for one catalog path. Safe to call on exit or before a library switch.
+pub fn checkpoint_and_mark_clean(path: &str) {
+    clear_conn_pool();
+    truncate_wal_at(path);
+    let _ = fs::remove_file(integrity_marker_path(path));
+}
+
+/// Clean-exit hook: mark the current catalog clean and shrink its WAL.
+pub fn checkpoint_current_on_exit() {
+    if let Ok(path) = t_storage::get_current_db_path() {
+        checkpoint_and_mark_clean(&path);
     }
 }
 
@@ -2852,11 +2949,12 @@ impl Drop for PooledConn {
         }
         if let Some(entry) = self.0.take() {
             if let Ok(mut pool) = CONN_POOL.lock() {
-                pool.push(entry);
-                if pool.len() > POOL_HIGH_WATER
-                    && !POOL_HIGH_WATER_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
-                {
-                    crate::t_log::lap_warn!("sqlite connection pool holds {} idle connections", pool.len());
+                if pool.len() < POOL_MAX_IDLE {
+                    pool.push(entry);
+                } else if !POOL_HIGH_WATER_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::t_log::lap_warn!(
+                        "sqlite connection pool capped at {POOL_MAX_IDLE} idle connections; closing excess handles"
+                    );
                 }
             }
         }
@@ -2876,7 +2974,11 @@ impl DerefMut for PooledConn {
     }
 }
 
-fn setup_conn(conn: &Connection) -> Result<(), String> {
+/// Shared PRAGMA configuration for catalog connections. Disables SQLite's
+/// per-commit automatic checkpoint (`wal_autocheckpoint=0`) so checkpoints are
+/// scheduled explicitly on idle/background boundaries instead of stalling a
+/// foreground query or a scan commit.
+pub fn configure_write_connection(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
@@ -2887,7 +2989,94 @@ fn setup_conn(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("Failed to set SQLite synchronous mode: {e}"))?;
     conn.execute("PRAGMA foreign_keys = ON", [])
         .map_err(|e| format!("Failed to enable foreign keys: {e}"))?;
+    // Bound the WAL sidecar so checkpoints actually shrink it. Without a
+    // journal_size_limit SQLite keeps the high-water file size forever (an
+    // 800 MB -wal stayed on disk even after checkpoints). 64 MB keeps bursts
+    // from scanning fast without letting the cache run away.
+    let _ = conn.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0;
+         PRAGMA journal_size_limit = 67108864;
+         PRAGMA cache_size = -32768;
+         PRAGMA mmap_size = 268435456;
+         PRAGMA temp_store = MEMORY;",
+    );
     Ok(())
+}
+
+fn setup_conn(conn: &Connection) -> Result<(), String> {
+    configure_write_connection(conn)
+}
+
+/// WAL size above which background maintenance runs a passive checkpoint.
+pub const WAL_CHECKPOINT_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointOutcome {
+    /// Not attempted: foreground work is active or the WAL is under threshold.
+    Skipped,
+    /// Passive checkpoint finished (busy means a reader held a snapshot).
+    Checkpointed {
+        busy: bool,
+        log: i64,
+        checkpointed: i64,
+    },
+    /// The checkpoint could not acquire the database lock right now.
+    Busy,
+}
+
+fn current_catalog_path() -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(path) = TEST_DB_PATH.with(|path| path.borrow().clone()) {
+        return Ok(path);
+    }
+    t_storage::get_current_db_path().map_err(|e| format!("Failed to get the database file path: {e}"))
+}
+
+/// Checkpoint the WAL only when it is safe: foreground heavy queries are idle
+/// (unless `force`) and the WAL has crossed the threshold (unless `force`).
+/// Uses PASSIVE so a concurrent reader snapshot is never invalidated or
+/// blocked; busy is reported instead of failing.
+pub fn checkpoint_if_idle(force: bool) -> Result<CheckpointOutcome, String> {
+    let path = current_catalog_path()?;
+    if !Path::new(&path).exists() {
+        return Ok(CheckpointOutcome::Skipped);
+    }
+    if !force {
+        if crate::t_query_timing::foreground_query_active() {
+            return Ok(CheckpointOutcome::Skipped);
+        }
+        let wal_size = fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len());
+        if wal_size < WAL_CHECKPOINT_THRESHOLD_BYTES {
+            return Ok(CheckpointOutcome::Skipped);
+        }
+    }
+    let conn = match Connection::open(&path) {
+        Ok(conn) => conn,
+        Err(error) => return Err(format!("Failed to open database for checkpoint: {error}")),
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(250));
+    let result = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    });
+    match result {
+        Ok((busy, log, checkpointed)) => Ok(CheckpointOutcome::Checkpointed {
+            busy: busy != 0,
+            log,
+            checkpointed,
+        }),
+        Err(error) => {
+            let message = error.to_string().to_ascii_lowercase();
+            if message.contains("busy") || message.contains("locked") {
+                Ok(CheckpointOutcome::Busy)
+            } else {
+                Err(format!("wal checkpoint failed: {error}"))
+            }
+        }
+    }
 }
 
 fn create_conn() -> Result<(String, Connection), String> {
@@ -2899,9 +3088,29 @@ fn create_conn() -> Result<(String, Connection), String> {
     Ok((path, conn))
 }
 
+static CATALOG_REVISION: AtomicU64 = AtomicU64::new(1);
+pub(crate) const GROUP_QUERY_CACHE_LIMIT: usize = 16;
+pub(crate) static GROUP_QUERY_CACHE: Mutex<Vec<(String, Vec<QueryGroup>)>> = Mutex::new(Vec::new());
+
+/// Monotonic catalog revision; bumped after any write that can change which
+/// files or groups a query returns.
+pub fn catalog_revision() -> u64 {
+    CATALOG_REVISION.load(Ordering::Relaxed)
+}
+
+pub(crate) fn bump_catalog_revision() {
+    CATALOG_REVISION.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
+        cache.clear();
+    }
+}
+
 pub(crate) fn clear_conn_pool() {
     if let Ok(mut pool) = CONN_POOL.lock() {
         pool.clear();
+    }
+    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
+        cache.clear();
     }
     invalidate_search_index_cache();
 }
@@ -2958,7 +3167,13 @@ pub fn create_db() -> Result<(), String> {
     let path = t_storage::get_current_db_path()?;
     // Re-evaluating this library: clear any stale corrupt mark for it before checking.
     clear_db_corrupted(&path);
-    if Path::new(&path).exists() {
+    let marker = integrity_marker_path(&path);
+    let db_existed = Path::new(&path).exists();
+    if db_existed && marker.exists() {
+        // Only a session that did not exit cleanly asks for the full integrity
+        // check. On a healthy catalog this is the single biggest startup cost
+        // (reading 2.5 GB of db + WAL); quick_check can also be triggered again
+        // simply by killing the app, so the marker keeps the safety net.
         // An inconclusive pre-check (Err) must NOT abort: a read-only quick_check can fail on a
         // perfectly healthy WAL db that needs recovery after an unclean shutdown. Fall through to
         // create_db_internal, which opens read-write (running WAL recovery + migrations) and whose
@@ -2975,11 +3190,23 @@ pub fn create_db() -> Result<(), String> {
             }
         }
     }
+    // Mark the session dirty before any write happens; a clean exit removes it.
+    if let Some(parent) = Path::new(&path).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(error) = fs::write(&marker, b"1") {
+        crate::t_log::lap_warn!("create_db: could not write integrity marker: {error}");
+    }
     // Catch page-level corruption that surfaces while the migrations open the db read-write, so
     // the flag is raised and the UI shows the switch-library banner instead of raw errors.
     match create_db_internal() {
         Ok(()) => {
             crate::metadata::xmp::writeback::database_changed(&path);
+            // Drop the pooled migration handle. Do NOT run a blocking TRUNCATE
+            // checkpoint on the startup path: maintenance runs an idle passive
+            // checkpoint after the first screen settles (and a truncate on
+            // clean exit / library switch).
+            clear_conn_pool();
             Ok(())
         }
         Err(err) if is_corruption_error(&err) => {
@@ -5729,6 +5956,110 @@ mod capture_date_tests {
 }
 
 #[cfg(test)]
+mod wal_tests {
+    use super::*;
+
+    struct TempCatalog {
+        dir: PathBuf,
+        path: String,
+        previous: Option<String>,
+    }
+
+    impl TempCatalog {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("lap-wal-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("wal.db").to_str().unwrap().to_string();
+            let previous = TEST_DB_PATH.with(|slot| slot.replace(Some(path.clone())));
+            Self { dir, path, previous }
+        }
+    }
+
+    impl Drop for TempCatalog {
+        fn drop(&mut self) {
+            TEST_DB_PATH.with(|slot| slot.replace(self.previous.clone()));
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn write_connection_disables_autocheckpoint_and_keeps_wal_pragmas() {
+        let fixture = TempCatalog::new();
+        let conn = Connection::open(&fixture.path).unwrap();
+        configure_write_connection(&conn).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        let autocheckpoint: i64 = conn
+            .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(autocheckpoint, 0);
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1);
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+    }
+
+    #[test]
+    fn passive_checkpoint_respects_reader_snapshot_and_reports_idle_skip() {
+        let fixture = TempCatalog::new();
+        let conn = Connection::open(&fixture.path).unwrap();
+        configure_write_connection(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT);")
+            .unwrap();
+        let body = "x".repeat(2048);
+        for batch in 0..20 {
+            conn.execute_batch("BEGIN;").unwrap();
+            for row in 0..100 {
+                conn.execute(
+                    "INSERT INTO t(body) VALUES(?1)",
+                    params![format!("{}-{}", batch * 100 + row, body)],
+                )
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT;").unwrap();
+        }
+        let wal_size = fs::metadata(format!("{}-wal", fixture.path)).map_or(0, |meta| meta.len());
+        assert!(wal_size > 0, "writes should leave WAL frames");
+
+        // Small WAL and idle foreground: non-forced checkpoints skip.
+        let skipped = checkpoint_if_idle(false).unwrap();
+        assert_eq!(skipped, CheckpointOutcome::Skipped);
+
+        // Hold a read snapshot open while forcing a passive checkpoint: it must
+        // not error or disturb the reader's consistent snapshot.
+        let reader = Connection::open(&fixture.path).unwrap();
+        reader.execute_batch("BEGIN;").unwrap();
+        let snapshot_count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snapshot_count, 2000);
+        let first = checkpoint_if_idle(true).unwrap();
+        assert!(matches!(first, CheckpointOutcome::Checkpointed { .. }));
+        let still: i64 = reader
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(still, 2000);
+        reader.execute_batch("COMMIT;").unwrap();
+        drop(reader);
+
+        let second = checkpoint_if_idle(true).unwrap();
+        match second {
+            CheckpointOutcome::Checkpointed { busy, checkpointed, .. } => {
+                assert!(!busy);
+                assert!(checkpointed >= 0);
+            }
+            other => panic!("expected checkpointed, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod scan_test_support {
     use super::*;
 
@@ -5785,7 +6116,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 44);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 45);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));
@@ -6215,6 +6546,86 @@ mod thumb_store_integration_tests {
             Some(&data[..])
         );
         crate::t_thumb_store::remove(&library_id, &key, 64);
+    }
+
+    #[test]
+    fn shard_backed_thumbnails_batch_fetch_hydrates_every_file() {
+        let (_fixture, first, first_id, first_path) = catalog_photo("batch-first.jpg");
+        let library_id = AThumb::get_current_library_id();
+        let options = RawDisplayOptions::default();
+        let first_thumb = AThumb::new_for_library(
+            first_id,
+            first_path.to_str().unwrap(),
+            1,
+            1,
+            64,
+            options,
+            &library_id,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let first_bytes = first_thumb.thumb_data.clone().unwrap();
+        first_thumb.insert().unwrap();
+
+        let second_path = first_path.with_file_name("batch-second.jpg");
+        image::RgbImage::new(32, 24).save(&second_path).unwrap();
+        let second = AFile::new(first.folder_id, second_path.to_str().unwrap(), 1).unwrap();
+        second.insert().unwrap();
+        let second_id = AFile::fetch(first.folder_id, second_path.to_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .id
+            .unwrap();
+        let second_thumb = AThumb::new_for_library(
+            second_id,
+            second_path.to_str().unwrap(),
+            1,
+            1,
+            64,
+            options,
+            &library_id,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let second_bytes = second_thumb.thumb_data.clone().unwrap();
+        second_thumb.insert().unwrap();
+
+        let fetched = AThumb::fetch_many(&[first_id, second_id]).unwrap();
+        assert_eq!(fetched.len(), 2);
+        for (id, expected) in [(first_id, first_bytes), (second_id, second_bytes)] {
+            let encoded = fetched[&id]
+                .thumb_data_base64
+                .as_deref()
+                .expect("batch fetch must encode shard-backed thumbnail bytes");
+            use base64::Engine as _;
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD.decode(encoded).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn clean_checkpoint_removes_dirty_marker_and_truncates_wal() {
+        let fixture = Catalog::new();
+        let db_path = fixture.0.join("catalog.db");
+        let db_path = db_path.to_str().unwrap();
+        let marker = integrity_marker_path(db_path);
+        fs::write(&marker, b"1").unwrap();
+        assert!(marker.exists());
+
+        checkpoint_and_mark_clean(db_path);
+
+        assert!(!marker.exists(), "clean checkpoint must clear the dirty marker");
+        assert!(Path::new(db_path).exists());
+        let wal_size = fs::metadata(format!("{db_path}-wal")).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_size, 0, "clean checkpoint must leave an empty WAL");
     }
 
     #[test]

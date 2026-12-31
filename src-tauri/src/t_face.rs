@@ -2907,6 +2907,7 @@ pub fn run_face_indexing(
                             file_path: file_path.clone(),
                             file_type: 0,
                             invalidate: false,
+                            priority: crate::t_thumb_queue::ThumbPriority::FacePrewarm,
                             kind: crate::t_thumb_queue::ThumbnailJobKind::FacePrewarm {
                                 thumbnail_size,
                             },
