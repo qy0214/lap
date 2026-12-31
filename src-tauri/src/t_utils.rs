@@ -3128,6 +3128,139 @@ pub fn background_sync_should_yield(last_activity: Instant, now: Instant, active
 /// Delay background folder mtime sync until the first screen has settled, then
 /// run the normal mtime sync (which yields between folders when the user is
 /// actively browsing).
+static WAL_MAINTENANCE_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const WAL_MAINTENANCE_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Ask the resident WAL maintenance thread to stop (clean exit).
+pub fn stop_wal_maintenance() {
+    WAL_MAINTENANCE_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::t_sqlite::set_background_writes_paused(false);
+}
+
+struct WalMaintenanceState {
+    was_paused: bool,
+    last_log: Instant,
+    last_threshold_bucket: u8,
+}
+
+fn wal_threshold_bucket(wal_bytes: u64) -> u8 {
+    if wal_bytes >= crate::t_sqlite::WAL_TRUNCATE_THRESHOLD_BYTES {
+        2
+    } else if wal_bytes >= crate::t_sqlite::WAL_SOFT_CHECKPOINT_BYTES {
+        1
+    } else {
+        0
+    }
+}
+
+fn wal_maintenance_tick(state: &mut WalMaintenanceState) {
+    let wal_bytes = crate::t_sqlite::wal_size_bytes();
+    let foreground_active = crate::t_query_timing::foreground_query_active();
+    let paused = crate::t_sqlite::next_background_pause(state.was_paused, wal_bytes);
+    state.was_paused = paused;
+    crate::t_sqlite::set_background_writes_paused(paused);
+
+    let planned = crate::t_sqlite::plan_checkpoint(wal_bytes, foreground_active);
+    let mut outcome_note = String::from("none");
+    if let Some(mode) = planned {
+        // Close idle pooled handles before attempting a truncate so they do
+        // not pin a WAL read mark; never hold the pool lock during the pragma.
+        if mode == crate::t_sqlite::CheckpointMode::Truncate {
+            crate::t_sqlite::release_idle_connections();
+        }
+        match crate::t_sqlite::checkpoint_with_mode(mode) {
+            Ok(crate::t_sqlite::CheckpointOutcome::Checkpointed {
+                busy,
+                log,
+                checkpointed,
+            }) => {
+                outcome_note = format!(
+                    "{mode:?}:busy={busy},log={log},checkpointed={checkpointed}"
+                );
+            }
+            Ok(crate::t_sqlite::CheckpointOutcome::Busy) => {
+                outcome_note = format!("{mode:?}:busy");
+            }
+            Ok(crate::t_sqlite::CheckpointOutcome::Skipped) => {
+                outcome_note = format!("{mode:?}:skipped");
+            }
+            Err(error) => {
+                outcome_note = format!("{mode:?}:error={error}");
+                crate::t_log::lap_warn!("[wal] checkpoint failed: {error}");
+            }
+        }
+    }
+
+    let bucket = wal_threshold_bucket(wal_bytes);
+    let crossed = bucket > state.last_threshold_bucket;
+    let due = state.last_log.elapsed() >= WAL_MAINTENANCE_LOG_INTERVAL;
+    if due || crossed {
+        state.last_log = Instant::now();
+        state.last_threshold_bucket = bucket;
+        let mode_text = planned.map_or("none", |mode| match mode {
+            crate::t_sqlite::CheckpointMode::Passive => "passive",
+            crate::t_sqlite::CheckpointMode::Truncate => "truncate",
+        });
+        crate::t_log::info(
+            "wal",
+            &format!(
+                "[wal] size_bytes={wal_bytes} paused={paused} foreground_active={foreground_active} plan={mode_text} outcome={outcome_note}"
+            ),
+        );
+    } else if bucket < state.last_threshold_bucket {
+        state.last_threshold_bucket = bucket;
+    }
+}
+
+/// Start the resident WAL maintenance thread. It periodically plans checkpoints
+/// from the WAL size and foreground activity, releases idle connections before
+/// TRUNCATE, and updates the background write backpressure flag. Errors are
+/// logged and retried on the next tick; this thread never panics the process.
+pub fn start_wal_maintenance(app_handle: tauri::AppHandle) {
+    WAL_MAINTENANCE_STOP.store(false, std::sync::atomic::Ordering::SeqCst);
+    let spawn = std::thread::Builder::new()
+        .name("wal-maintenance".to_string())
+        .spawn(move || {
+            use std::sync::atomic::Ordering;
+            let mut state = WalMaintenanceState {
+                was_paused: crate::t_sqlite::background_writes_paused(),
+                last_log: Instant::now(),
+                last_threshold_bucket: wal_threshold_bucket(crate::t_sqlite::wal_size_bytes()),
+            };
+            loop {
+                if WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
+                    break;
+                }
+                // If the Tauri state manager is gone the app is shutting down.
+                if app_handle
+                    .try_state::<crate::t_cmds::IndexCancellation>()
+                    .is_none()
+                {
+                    break;
+                }
+                let tick = panic::catch_unwind(AssertUnwindSafe(|| {
+                    wal_maintenance_tick(&mut state);
+                }));
+                if tick.is_err() {
+                    crate::t_log::lap_warn!("[wal] maintenance tick panicked; continuing");
+                }
+                // Sleep in short slices so shutdown does not wait a full tick.
+                let deadline = Instant::now() + crate::t_sqlite::WAL_MAINTENANCE_TICK;
+                while Instant::now() < deadline {
+                    if WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remaining.min(Duration::from_millis(100)));
+                }
+            }
+            crate::t_sqlite::set_background_writes_paused(false);
+        });
+    if let Err(error) = spawn {
+        crate::t_log::lap_warn!("Failed to start WAL maintenance thread: {error}");
+    }
+}
+
 pub fn schedule_folder_mtime_sync(app: tauri::AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         const STARTUP_SETTLE: Duration = Duration::from_millis(1500);

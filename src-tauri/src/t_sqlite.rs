@@ -30,7 +30,7 @@ use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
@@ -2974,10 +2974,10 @@ impl DerefMut for PooledConn {
     }
 }
 
-/// Shared PRAGMA configuration for catalog connections. Disables SQLite's
-/// per-commit automatic checkpoint (`wal_autocheckpoint=0`) so checkpoints are
-/// scheduled explicitly on idle/background boundaries instead of stalling a
-/// foreground query or a scan commit.
+/// Shared PRAGMA configuration for catalog connections. Automatic
+/// checkpoints stay enabled as a safety net (`wal_autocheckpoint=1000`), while
+/// the WAL maintenance thread bounds growth with planned PASSIVE/TRUNCATE
+/// checkpoints and pauses background writes above the hard cap.
 pub fn configure_write_connection(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
@@ -2993,13 +2993,14 @@ pub fn configure_write_connection(conn: &Connection) -> Result<(), String> {
     // journal_size_limit SQLite keeps the high-water file size forever (an
     // 800 MB -wal stayed on disk even after checkpoints). 64 MB keeps bursts
     // from scanning fast without letting the cache run away.
-    let _ = conn.execute_batch(
-        "PRAGMA wal_autocheckpoint = 0;
+    conn.execute_batch(&format!(
+        "PRAGMA wal_autocheckpoint = {WAL_AUTOCHECKPOINT_PAGES};
          PRAGMA journal_size_limit = 67108864;
          PRAGMA cache_size = -32768;
          PRAGMA mmap_size = 268435456;
-         PRAGMA temp_store = MEMORY;",
-    );
+         PRAGMA temp_store = MEMORY;"
+    ))
+    .map_err(|e| format!("Failed to configure SQLite connection pragmas: {e}"))?;
     Ok(())
 }
 
@@ -3007,8 +3008,75 @@ fn setup_conn(conn: &Connection) -> Result<(), String> {
     configure_write_connection(conn)
 }
 
-/// WAL size above which background maintenance runs a passive checkpoint.
-pub const WAL_CHECKPOINT_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+/// WAL size above which background maintenance starts passive checkpoints.
+pub const WAL_SOFT_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
+/// Backward-compatible alias for the soft checkpoint threshold.
+#[allow(dead_code)]
+pub const WAL_CHECKPOINT_THRESHOLD_BYTES: u64 = WAL_SOFT_CHECKPOINT_BYTES;
+/// WAL size above which idle maintenance tries to truncate the WAL file.
+pub const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
+/// WAL size above which background writes are paused until hysteresis clears.
+pub const WAL_HARD_PAUSE_BYTES: u64 = 512 * 1024 * 1024;
+/// SQLite's per-commit automatic checkpoint safety net.
+pub const WAL_AUTOCHECKPOINT_PAGES: i64 = 1000;
+/// Cadence of the resident WAL maintenance thread.
+pub const WAL_MAINTENANCE_TICK: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointMode {
+    Passive,
+    Truncate,
+}
+
+/// Pick the checkpoint mode for the current WAL size and foreground state.
+/// Small WALs are left alone; passive checkpoints run only when the foreground
+/// is idle; above the truncate threshold an active foreground still gets a
+/// non-blocking passive checkpoint rather than skipping maintenance entirely.
+pub fn plan_checkpoint(wal_bytes: u64, foreground_active: bool) -> Option<CheckpointMode> {
+    if wal_bytes < WAL_SOFT_CHECKPOINT_BYTES {
+        None
+    } else if wal_bytes >= WAL_TRUNCATE_THRESHOLD_BYTES {
+        if foreground_active {
+            Some(CheckpointMode::Passive)
+        } else {
+            Some(CheckpointMode::Truncate)
+        }
+    } else if foreground_active {
+        None
+    } else {
+        Some(CheckpointMode::Passive)
+    }
+}
+
+/// Hard-cap hysteresis for background writes: enter pause at the hard limit
+/// and stay paused until the WAL drains back to the soft threshold.
+pub fn next_background_pause(was_paused: bool, wal_bytes: u64) -> bool {
+    if wal_bytes >= WAL_HARD_PAUSE_BYTES {
+        true
+    } else if was_paused {
+        wal_bytes > WAL_SOFT_CHECKPOINT_BYTES
+    } else {
+        false
+    }
+}
+
+static BACKGROUND_WRITES_PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn background_writes_paused() -> bool {
+    BACKGROUND_WRITES_PAUSED.load(Ordering::Relaxed)
+}
+
+pub fn set_background_writes_paused(paused: bool) {
+    BACKGROUND_WRITES_PAUSED.store(paused, Ordering::Relaxed);
+}
+
+/// Size of the current catalog's `-wal` sidecar, or 0 when absent/unavailable.
+pub fn wal_size_bytes() -> u64 {
+    match current_catalog_path() {
+        Ok(path) => fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len()),
+        Err(_) => 0,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointOutcome {
@@ -3032,30 +3100,24 @@ fn current_catalog_path() -> Result<String, String> {
     t_storage::get_current_db_path().map_err(|e| format!("Failed to get the database file path: {e}"))
 }
 
-/// Checkpoint the WAL only when it is safe: foreground heavy queries are idle
-/// (unless `force`) and the WAL has crossed the threshold (unless `force`).
-/// Uses PASSIVE so a concurrent reader snapshot is never invalidated or
-/// blocked; busy is reported instead of failing.
-pub fn checkpoint_if_idle(force: bool) -> Result<CheckpointOutcome, String> {
+/// Execute a PASSIVE or TRUNCATE checkpoint on the current catalog with a
+/// short busy timeout; lock contention is reported as `Busy` rather than an
+/// error. Checkpoints run on their own connection and never hold the pool lock.
+pub fn checkpoint_with_mode(mode: CheckpointMode) -> Result<CheckpointOutcome, String> {
     let path = current_catalog_path()?;
     if !Path::new(&path).exists() {
         return Ok(CheckpointOutcome::Skipped);
-    }
-    if !force {
-        if crate::t_query_timing::foreground_query_active() {
-            return Ok(CheckpointOutcome::Skipped);
-        }
-        let wal_size = fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len());
-        if wal_size < WAL_CHECKPOINT_THRESHOLD_BYTES {
-            return Ok(CheckpointOutcome::Skipped);
-        }
     }
     let conn = match Connection::open(&path) {
         Ok(conn) => conn,
         Err(error) => return Err(format!("Failed to open database for checkpoint: {error}")),
     };
     let _ = conn.busy_timeout(Duration::from_millis(250));
-    let result = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+    let statement = match mode {
+        CheckpointMode::Passive => "PRAGMA wal_checkpoint(PASSIVE)",
+        CheckpointMode::Truncate => "PRAGMA wal_checkpoint(TRUNCATE)",
+    };
+    let result = conn.query_row(statement, [], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, i64>(1)?,
@@ -3076,6 +3138,26 @@ pub fn checkpoint_if_idle(force: bool) -> Result<CheckpointOutcome, String> {
                 Err(format!("wal checkpoint failed: {error}"))
             }
         }
+    }
+}
+
+/// Checkpoint the WAL only when it is safe: foreground heavy queries are idle
+/// (unless `force`) and the WAL has crossed the threshold (unless `force`).
+/// Uses `plan_checkpoint` so a large WAL still gets a non-blocking PASSIVE
+/// checkpoint while the foreground is busy. `force` always runs PASSIVE.
+pub fn checkpoint_if_idle(force: bool) -> Result<CheckpointOutcome, String> {
+    let path = current_catalog_path()?;
+    if !Path::new(&path).exists() {
+        return Ok(CheckpointOutcome::Skipped);
+    }
+    if force {
+        return checkpoint_with_mode(CheckpointMode::Passive);
+    }
+    let wal_size = fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len());
+    let active = crate::t_query_timing::foreground_query_active();
+    match plan_checkpoint(wal_size, active) {
+        None => Ok(CheckpointOutcome::Skipped),
+        Some(mode) => checkpoint_with_mode(mode),
     }
 }
 
@@ -3105,10 +3187,16 @@ pub(crate) fn bump_catalog_revision() {
     }
 }
 
-pub(crate) fn clear_conn_pool() {
+/// Drop idle pooled connections so SQLite can reclaim WAL frames, without
+/// touching query/visibility caches or search-index metadata.
+pub(crate) fn release_idle_connections() {
     if let Ok(mut pool) = CONN_POOL.lock() {
         pool.clear();
     }
+}
+
+pub(crate) fn clear_conn_pool() {
+    release_idle_connections();
     if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
         cache.clear();
     }
@@ -5983,7 +6071,7 @@ mod wal_tests {
     }
 
     #[test]
-    fn write_connection_disables_autocheckpoint_and_keeps_wal_pragmas() {
+    fn write_connection_sets_autocheckpoint_and_keeps_wal_pragmas() {
         let fixture = TempCatalog::new();
         let conn = Connection::open(&fixture.path).unwrap();
         configure_write_connection(&conn).unwrap();
@@ -5994,7 +6082,7 @@ mod wal_tests {
         let autocheckpoint: i64 = conn
             .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(autocheckpoint, 0);
+        assert_eq!(autocheckpoint, WAL_AUTOCHECKPOINT_PAGES);
         let synchronous: i64 = conn
             .query_row("PRAGMA synchronous", [], |row| row.get(0))
             .unwrap();
@@ -6003,6 +6091,141 @@ mod wal_tests {
             .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
             .unwrap();
         assert_eq!(foreign_keys, 1);
+    }
+
+    #[test]
+    fn plan_checkpoint_applies_soft_and_truncate_thresholds() {
+        assert_eq!(plan_checkpoint(0, false), None);
+        assert_eq!(plan_checkpoint(WAL_SOFT_CHECKPOINT_BYTES - 1, false), None);
+        assert_eq!(
+            plan_checkpoint(WAL_SOFT_CHECKPOINT_BYTES, false),
+            Some(CheckpointMode::Passive)
+        );
+        assert_eq!(
+            plan_checkpoint(WAL_SOFT_CHECKPOINT_BYTES, true),
+            None
+        );
+        assert_eq!(
+            plan_checkpoint(WAL_TRUNCATE_THRESHOLD_BYTES, false),
+            Some(CheckpointMode::Truncate)
+        );
+        assert_eq!(
+            plan_checkpoint(WAL_TRUNCATE_THRESHOLD_BYTES, true),
+            Some(CheckpointMode::Passive)
+        );
+        assert_eq!(
+            plan_checkpoint(WAL_HARD_PAUSE_BYTES, false),
+            Some(CheckpointMode::Truncate)
+        );
+    }
+
+    #[test]
+    fn next_background_pause_has_hysteresis() {
+        assert!(next_background_pause(false, WAL_HARD_PAUSE_BYTES));
+        assert!(next_background_pause(true, WAL_TRUNCATE_THRESHOLD_BYTES));
+        assert!(!next_background_pause(true, WAL_SOFT_CHECKPOINT_BYTES));
+        assert!(next_background_pause(
+            true,
+            WAL_SOFT_CHECKPOINT_BYTES + 1
+        ));
+        assert!(!next_background_pause(
+            false,
+            WAL_SOFT_CHECKPOINT_BYTES - 1
+        ));
+        assert_eq!(
+            WAL_CHECKPOINT_THRESHOLD_BYTES,
+            WAL_SOFT_CHECKPOINT_BYTES
+        );
+    }
+
+    #[test]
+    fn background_pause_flag_roundtrips() {
+        let previous = background_writes_paused();
+        set_background_writes_paused(true);
+        assert!(background_writes_paused());
+        set_background_writes_paused(false);
+        assert!(!background_writes_paused());
+        set_background_writes_paused(previous);
+    }
+
+    #[test]
+    fn release_idle_connections_keeps_caches_while_clear_conn_pool_clears_them() {
+        let fixture = TempCatalog::new();
+        {
+            let mut cache = GROUP_QUERY_CACHE.lock().unwrap();
+            cache.clear();
+            cache.push(("sentinel".to_string(), Vec::new()));
+        }
+        {
+            let mut cache = SEARCH_INDEX_CACHE.lock().unwrap();
+            *cache = Some(("sentinel".to_string(), true));
+        }
+        {
+            let mut pool = CONN_POOL.lock().unwrap();
+            pool.push((
+                fixture.path.clone(),
+                Connection::open(&fixture.path).unwrap(),
+            ));
+        }
+        release_idle_connections();
+        assert!(CONN_POOL.lock().unwrap().is_empty(), "idle pool should be closed");
+        assert_eq!(
+            GROUP_QUERY_CACHE.lock().unwrap().len(),
+            1,
+            "release_idle_connections must keep GROUP_QUERY_CACHE"
+        );
+        assert_eq!(
+            SEARCH_INDEX_CACHE.lock().unwrap().as_ref().map(|(_, hit)| *hit),
+            Some(true),
+            "release_idle_connections must keep SEARCH_INDEX_CACHE"
+        );
+        clear_conn_pool();
+        assert!(GROUP_QUERY_CACHE.lock().unwrap().is_empty());
+        assert!(SEARCH_INDEX_CACHE.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn truncate_checkpoint_shrinks_wal_and_preserves_data() {
+        let fixture = TempCatalog::new();
+        let conn = Connection::open(&fixture.path).unwrap();
+        configure_write_connection(&conn).unwrap();
+        // Keep frames around so the test can force a TRUNCATE explicitly.
+        conn.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+        conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT);")
+            .unwrap();
+        let body = "y".repeat(8192);
+        for batch in 0..32 {
+            conn.execute_batch("BEGIN;").unwrap();
+            for row in 0..100 {
+                conn.execute(
+                    "INSERT INTO t(body) VALUES(?1)",
+                    params![format!("{}-{}", batch * 100 + row, body)],
+                )
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT;").unwrap();
+        }
+        let before = wal_size_bytes();
+        assert!(before > 0, "writes should leave WAL frames");
+        assert_eq!(before, fs::metadata(format!("{}-wal", fixture.path)).unwrap().len());
+        let outcome = checkpoint_with_mode(CheckpointMode::Truncate).unwrap();
+        assert!(
+            matches!(outcome, CheckpointOutcome::Checkpointed { .. }),
+            "expected checkpointed, got {outcome:?}"
+        );
+        let after = wal_size_bytes();
+        assert!(
+            after < 64 * 1024,
+            "TRUNCATE checkpoint should shrink WAL, before={before} after={after}"
+        );
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 3200);
     }
 
     #[test]

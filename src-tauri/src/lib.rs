@@ -682,6 +682,7 @@ pub async fn run() {
                 }
             }
 
+            t_utils::start_wal_maintenance(_app.handle().clone());
             metadata::xmp::writeback::start(_app.handle().clone());
 
             // Catalog slimming runs in the background so the window opens at once:
@@ -1153,6 +1154,7 @@ pub async fn run() {
                     // Fold WAL files back into the catalog / thumbnail shards and
                     // clear the dirty-shutdown marker so the next start skips the
                     // full quick_check.
+                    t_utils::stop_wal_maintenance();
                     t_sqlite::checkpoint_current_on_exit();
                     t_thumb_store::checkpoint_all_shards();
                     t_log::flush_pending();
