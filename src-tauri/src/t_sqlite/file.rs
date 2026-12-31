@@ -1747,18 +1747,18 @@ impl AFile {
 
     /// The scan and all query surfaces share the same exclusion rules. Retained
     /// excluded rows are protected from sweep so restoring a rule restores metadata.
-    pub(super) fn album_scan_predicate(alias: &str) -> String {
+    pub(crate) fn album_scan_predicate(alias: &str) -> String {
         Self::album_query_predicate(alias)
     }
 
-    fn album_media_predicate(file: &str, album: &str) -> String {
+    pub(crate) fn album_media_predicate(file: &str, album: &str) -> String {
         format!("(({album}.file_types & CASE {file}.file_type WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 4 ELSE 0 END) != 0
             AND ({file}.file_type = 2 OR IFNULL({file}.width, 0) <= 0 OR IFNULL({file}.height, 0) <= 0
                 OR {file}.width >= COALESCE({album}.small_image_filter, 0)
                 OR {file}.height >= COALESCE({album}.small_image_filter, 0)))")
     }
 
-    pub(super) fn album_folder_excluded_predicate(folder: &str, album: &str) -> String {
+    pub(crate) fn album_folder_excluded_predicate(folder: &str, album: &str) -> String {
         format!("EXISTS (SELECT 1 FROM json_each({album}.excluded_folders) excluded
             WHERE replace({folder}.path, char(92), '/') = rtrim(replace({album}.path, char(92), '/'), '/') || '/' || excluded.value
             OR substr(replace({folder}.path, char(92), '/'), 1,

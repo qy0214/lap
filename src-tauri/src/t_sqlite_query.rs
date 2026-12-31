@@ -15,6 +15,13 @@ use crate::t_sqlite::{
     open_conn, subtree_like_pattern, AFile, ATimeLine, QueryGroup, QueryParams, SmartQueryParams,
 };
 
+/// Result of [`AFile::build_visibility_sql`]: a WITH-clause prefix plus its
+/// bind parameters (empty today; reserved for future predicates).
+pub(crate) struct VisibilitySql {
+    pub cte: String,
+    pub params: Vec<Box<dyn ToSql>>,
+}
+
 /// Which predicates a scoped search builder should emit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchScope {
@@ -282,6 +289,125 @@ impl AFile {
     /// group queries evaluate folder-only predicates once over `afolders` and
     /// keep the per-file predicates in the aggregation query, while preserving
     /// the exact predicate semantics of the legacy combined builder.
+    /// Shared visibility CTE for bulk queries (round2 Task 2).
+    ///
+    /// The album scan predicate mixes folder-level checks (the album exists,
+    /// the folder is not excluded) with file-level checks (media type and the
+    /// small-image filter). Splitting them keeps the semantics identical:
+    ///
+    /// - `visible_folders` holds one row per folder with the folder-level
+    ///   booleans plus the owning album's `file_types` / `small_image_filter`
+    ///   columns (LEFT JOIN: a folder without an album yields NULL columns so
+    ///   the media predicate fails exactly like the original EXISTS did);
+    /// - `visible_companions` materialises the live-photo video ids excluded
+    ///   by the companion rule, computed over primaries that pass the album
+    ///   scan predicate through their folder row.
+    ///
+    /// Both predicates used to run as per-file correlated subqueries; per-
+    /// folder evaluation is equivalent because every folder-level part reads
+    /// folder columns only. The builder currently emits no bind parameters;
+    /// the `params` field is kept so callers can concatenate parameter lists
+    /// uniformly if a future predicate needs binds.
+    pub(crate) fn build_visibility_sql(
+        _params: &QueryParams,
+        _search_index: bool,
+    ) -> Result<VisibilitySql, String> {
+        let album_exists = format!(
+            "EXISTS (SELECT 1 FROM afolders scope_folder
+                JOIN albums scope_album ON scope_album.id = scope_folder.album_id
+                WHERE scope_folder.id = b.id)"
+        );
+        // Self-contained NOT IN form of the album's excluded-folder list,
+        // matching the tail of AFile::album_query_predicate.
+        let folder_allowed = format!(
+            "(b.id NOT IN (
+                SELECT excluded_folder.id FROM afolders excluded_folder
+                JOIN albums excluded_album ON excluded_album.id = excluded_folder.album_id
+                WHERE excluded_album.excluded_folders != '[]'
+                  AND {excluded}
+            ))",
+            excluded = Self::album_folder_excluded_predicate("excluded_folder", "excluded_album"),
+        );
+        let cte = format!(
+            "WITH visible_folders AS (
+                SELECT b.id AS folder_id, b.path,
+                       ({album_exists}) AS album_exists,
+                       ({folder_allowed}) AS folder_allowed,
+                       sa.file_types AS file_types,
+                       sa.small_image_filter AS small_image_filter,
+                       {search_ok} AS search_ok
+                FROM afolders b
+                LEFT JOIN albums sa ON sa.id = b.album_id
+             ),
+             visible_companions AS (
+                SELECT DISTINCT a.live_photo_video_id AS video_id
+                FROM afiles a
+                JOIN visible_folders vf ON a.folder_id = vf.folder_id
+                WHERE a.live_photo_video_id IS NOT NULL
+                  AND vf.album_exists = 1
+                  AND vf.folder_allowed = 1
+                  AND {media}
+             )",
+            album_exists = album_exists,
+            folder_allowed = folder_allowed,
+            search_ok = Self::search_exclusion_condition("b"),
+            media = Self::album_media_predicate("a", "vf"),
+        );
+        Ok(VisibilitySql { cte, params: Vec::new() })
+    }
+
+    /// File-level joins/conditions for a query that has the visibility CTE
+    /// attached. Conditions reference the `vf` (visible_folders) alias for
+    /// folder-scoped predicates and recombine the album scan predicate from
+    /// its folder-level booleans plus the file-level media predicate. Bind
+    /// parameters from this builder come AFTER any CTE parameters, in order.
+    pub(crate) fn build_visibility_scoped_parts(
+        params: &QueryParams,
+        _search_index: bool,
+        scope: SearchScope,
+        _file_alias: &str,
+        _folder_scope_alias: &str,
+    ) -> Result<(Vec<String>, Vec<String>, Vec<Box<dyn ToSql>>), String> {
+        let mut joins = Vec::new();
+        let mut conditions: Vec<String> = Vec::new();
+        let mut sql_params: Vec<Box<dyn ToSql>> = Vec::new();
+
+        joins.push("JOIN visible_folders vf ON a.folder_id = vf.folder_id".to_string());
+
+        if scope.includes_file() {
+            conditions.push(
+                "NOT EXISTS (SELECT 1 FROM visible_companions vc WHERE vc.video_id = a.id)"
+                    .to_string(),
+            );
+        }
+
+        if scope.includes_album_filter() {
+            conditions.push(format!(
+                "vf.album_exists = 1 AND vf.folder_allowed = 1 AND {media}",
+                media = Self::album_media_predicate("a", "vf"),
+            ));
+        }
+
+        if scope.includes_search_exclusion() {
+            conditions.push("vf.search_ok = 1".to_string());
+        }
+
+        if scope.includes_folder() && !params.search_all_subfolders.is_empty() {
+            conditions.push(format!(
+                "(vf.path = ? OR vf.path LIKE ? ESCAPE '\\')"
+            ));
+            sql_params.push(Box::new(params.search_all_subfolders.clone()));
+            sql_params.push(Box::new(subtree_like_pattern(&params.search_all_subfolders)));
+        }
+
+        if scope.includes_folder() && !params.search_folder.is_empty() {
+            conditions.push("(vf.path = ?)".to_string());
+            sql_params.push(Box::new(params.search_folder.clone()));
+        }
+
+        Ok((joins, conditions, sql_params))
+    }
+
     pub(crate) fn build_scoped_search_parts(
         params: &QueryParams,
         search_index: bool,
@@ -1269,5 +1395,205 @@ impl AGpsMapPoint {
             .filter_map(std::result::Result::ok)
             .collect();
         Ok(points)
+    }
+}
+
+#[cfg(test)]
+mod visibility_equivalence_tests {
+    use super::*;
+    use crate::t_sqlite::TEST_DB_PATH;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("lap-vis-equiv-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            let fixture = Self(path);
+            TEST_DB_PATH.with(|slot| {
+                let db = fixture.0.join("default.db");
+                slot.replace(Some(db.to_string_lossy().to_string()));
+            });
+            crate::t_sqlite::create_db().unwrap();
+            fixture
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            TEST_DB_PATH.with(|slot| slot.replace(None));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_params() -> QueryParams {
+        serde_json::from_value(serde_json::json!({
+            "searchFileName": "",
+            "searchFileType": 0,
+            "sortType": 0,
+            "sortOrder": 0,
+            "searchAllSubfolders": "",
+            "searchFolder": "",
+            "startDate": 0,
+            "endDate": 0,
+            "calendarSort": 0,
+            "make": "",
+            "model": "",
+            "lensMake": "",
+            "lensModel": "",
+            "locationAdmin1": "",
+            "locationName": "",
+            "isFavorite": false,
+            "rating": 0,
+            "tagId": 0,
+        }))
+        .unwrap()
+    }
+
+    /// Seed layout:
+    /// album 1 "keep"   -> folders keep/ (visible) and keep/hidden (excluded
+    ///                     through albums.excluded_folders)
+    /// album 2 "small"  -> folder small/ with small_image_filter=800 (tiny
+    ///                     images are filtered by the album media predicate)
+    /// album 3 "nosearch" -> folder nosearch/ with is_excluded_from_search=1
+    /// plus a live-photo pair whose primary lives in keep/.
+    fn seed() {
+        let conn = open_conn().unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO albums (id, name, path, file_types, small_image_filter, excluded_folders)
+               VALUES (1, 'keep', 'keep', 7, 0, '[]'),
+                      (2, 'small', 'small', 7, 800, '[]'),
+                      (3, 'nosearch', 'nosearch', 7, 0, '[]');
+               INSERT INTO afolders (id, album_id, path, name, is_excluded_from_search)
+               VALUES (1, 1, 'keep', 'keep', 0),
+                      (2, 1, 'keep/hidden', 'hidden', 0),
+                      (3, 2, 'small', 'small', 0),
+                      (4, 3, 'nosearch', 'nosearch', 1);
+               UPDATE albums SET excluded_folders = '["keep/hidden"]' WHERE id = 1;"#,
+        )
+        .unwrap();
+        // Plain rows first (auto ids), then the live pair whose video row is
+        // the file row 1 points at.
+        let plain: [(i64, &str, i64, i64); 4] = [
+            (1, "keep/a.jpg", 1200, 900),
+            (2, "keep/hidden/x.jpg", 1200, 900),
+            (3, "small/tiny.jpg", 400, 300),
+            (4, "nosearch/n.jpg", 1200, 900),
+        ];
+        for (folder, name, w, h) in plain {
+            conn.execute(
+                "INSERT INTO afiles (folder_id, name, size, file_type, width, height,
+                     added_at, cloud_only, metadata_pending)
+                 VALUES (?1, ?2, 100, 1, ?3, ?4, 1000, 0, 0)",
+                rusqlite::params![folder, name, w, h],
+            )
+            .unwrap();
+        }
+        let primary_id: i64 = conn.last_insert_rowid();
+        // The keep/a.jpg row (first insert) becomes the live-photo primary.
+        let a_id: i64 = conn
+            .query_row("SELECT id FROM afiles WHERE name = 'keep/a.jpg'", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO afiles (folder_id, name, size, file_type, width, height,
+                 live_photo_video_id, added_at, cloud_only, metadata_pending)
+             VALUES (1, 'keep/b.jpg', 100, 1, 1200, 900, ?1, 1000, 0, 0)",
+            rusqlite::params![a_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO afiles (folder_id, name, size, file_type, width, height,
+                 added_at, cloud_only, metadata_pending)
+             VALUES (1, 'keep/video.mov', 100, 2, 0, 0, 1000, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let _ = primary_id;
+    }
+
+    /// Legacy ad-hoc query: per-file correlated subqueries, composed exactly
+    /// the way build_scoped_search_parts does it for a Full-scope query.
+    fn legacy_ids(params: &QueryParams) -> Vec<i64> {
+        let (joins, conditions, sql_params) =
+            AFile::build_scoped_search_parts(params, false, SearchScope::Full, "b");
+        let sql = format!(
+            "SELECT a.id FROM afiles a
+             LEFT JOIN afolders b ON a.folder_id = b.id
+             LEFT JOIN albums c ON b.album_id = c.id
+             {joins}{where_clause}",
+            joins = joins.iter().map(|j| format!(" {j}")).collect::<String>(),
+            where_clause = if conditions.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", conditions.join(" AND "))
+            },
+        );
+        let final_params: Vec<&dyn rusqlite::ToSql> =
+            sql_params.iter().map(|p| p.as_ref() as &dyn rusqlite::ToSql).collect();
+        let conn = open_conn().unwrap();
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows = stmt
+            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let mut ids: Vec<i64> = rows.map(|r| r.unwrap()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// New path: shared visibility CTE + scoped conditions.
+    fn cte_ids(params: &QueryParams) -> Vec<i64> {
+        let visibility = AFile::build_visibility_sql(params, false).unwrap();
+        let (joins, conditions, mut sql_params) = AFile::build_visibility_scoped_parts(
+            params, false, SearchScope::Full, "a", "vf",
+        )
+        .unwrap();
+        assert!(visibility.params.is_empty(), "CTE binds are reserved");
+        let sql = format!(
+            "{cte} SELECT a.id FROM afiles a
+             LEFT JOIN afolders b ON a.folder_id = b.id
+             LEFT JOIN albums c ON b.album_id = c.id
+             {joins}{where_clause}",
+            cte = visibility.cte,
+            joins = joins.iter().map(|j| format!(" {j}")).collect::<String>(),
+            where_clause = if conditions.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", conditions.join(" AND "))
+            },
+        );
+        let final_params: Vec<&dyn rusqlite::ToSql> =
+            sql_params.iter().map(|p| p.as_ref() as &dyn rusqlite::ToSql).collect();
+        let conn = open_conn().unwrap();
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows = stmt
+            .query_map(&final_params[..], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let mut ids: Vec<i64> = rows.map(|r| r.unwrap()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn full_scope_matches_legacy_paths() {
+        let _f = Fixture::new();
+        seed();
+        let params = base_params();
+        assert_eq!(legacy_ids(&params), cte_ids(&params));
+    }
+
+    #[test]
+    fn folder_scope_matches_legacy_paths() {
+        let _f = Fixture::new();
+        seed();
+        let mut subtree = base_params();
+        subtree.search_all_subfolders = "keep".to_string();
+        assert_eq!(legacy_ids(&subtree), cte_ids(&subtree));
+
+        let mut exact = base_params();
+        exact.search_folder = "small".to_string();
+        assert_eq!(legacy_ids(&exact), cte_ids(&exact));
     }
 }
