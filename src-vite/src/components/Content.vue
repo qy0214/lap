@@ -4922,6 +4922,18 @@ function contentEventRefreshKey() {
     config.main.sidebarIndex,
     libConfig.activePane,
     libConfig.activePane === 'collection' ? libConfig.collection.selectedId ?? null : null,
+    (libConfig.library as any).item,
+    libConfig.library.smartId,
+    libConfig.rating.item,
+    libConfig.culling.item,
+    libConfig.smartAlbum.type,
+    libConfig.smartAlbum.id,
+    libConfig.person.id,
+    config.calendar.view, libConfig.calendar.year, libConfig.calendar.month, libConfig.calendar.date,
+    libConfig.tag.id, libConfig.tag.multi, libConfig.tag.matchAny, libConfig.tag.selectedIds,
+    libConfig.location.cc, libConfig.location.admin1, libConfig.location.name,
+    config.camera.isCamera, libConfig.camera.make, libConfig.camera.model,
+    (libConfig.camera as any).lensMake, (libConfig.camera as any).lensModel,
     libConfig.album.id,
     libConfig.album.folderId,
     libConfig.album.folderPath,
@@ -9636,11 +9648,6 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
   displayedViewFocusKey = null;
   deferredVisibleRange = null;
   pendingScopeSelectionChange = false;
-  const viewKey = contentEventRefreshKey();
-  // Same-view refreshes keep the current rows and scroll position until the
-  // new result arrives; view switches still clear immediately.
-  const sameViewRefresh = viewKey === lastContentUpdateViewKey;
-  lastContentUpdateViewKey = viewKey;
   const updateSeq = ++contentUpdateSeq;
   const newIndex = config.main.sidebarIndex;
   const nextAlbumId = newIndex === SIDEBAR.ALBUM ? Number(libConfig.album.id || 0) : 0;
@@ -9661,6 +9668,14 @@ async function updateContent(force = false, preserveMultiSelection = selectMode.
     queueScanStreamingPull(nextAlbumId, Number(libConfig.index.discovered || 0));
     return;
   }
+
+  // Same-view refreshes (events, sort/filter changes) keep the current rows
+  // and scroll position until the new result arrives; view switches clear
+  // immediately. Computed only after the early returns above so a skipped
+  // refresh never records the new view key against the old rows.
+  const viewKey = contentEventRefreshKey();
+  const sameViewRefresh = viewKey === lastContentUpdateViewKey;
+  lastContentUpdateViewKey = viewKey;
 
   // Reset temp view mode on any content update
   tempViewMode.value = 'none';

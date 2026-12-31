@@ -49,7 +49,10 @@ static QUERY_CANCELLATIONS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mu
 
 #[tauri::command]
 pub fn cancel_query(request_id: String) -> Result<(), String> {
-    let guard = QUERY_CANCELLATIONS.lock().map_err(|e| e.to_string())?;
+    let guard = match QUERY_CANCELLATIONS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     if let Some(flag) = guard.as_ref().and_then(|map| map.get(&request_id)) {
         flag.store(true, Ordering::Relaxed);
     }
@@ -72,7 +75,10 @@ impl QueryCancelRegistration {
         };
         let flag = Arc::new(AtomicBool::new(false));
         {
-            let mut guard = QUERY_CANCELLATIONS.lock().map_err(|e| e.to_string())?;
+            let mut guard = match QUERY_CANCELLATIONS.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
             guard
                 .get_or_insert_with(HashMap::new)
                 .insert(id.clone(), flag.clone());
@@ -83,15 +89,17 @@ impl QueryCancelRegistration {
 
 impl Drop for QueryCancelRegistration {
     fn drop(&mut self) {
-        if let Ok(mut guard) = QUERY_CANCELLATIONS.lock() {
-            if let Some(map) = guard.as_mut() {
-                // Only remove our own entry: a newer request may reuse the id.
-                if map
-                    .get(&self.request_id)
-                    .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
-                {
-                    map.remove(&self.request_id);
-                }
+        let mut guard = match QUERY_CANCELLATIONS.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(map) = guard.as_mut() {
+            // Only remove our own entry: a newer request may reuse the id.
+            if map
+                .get(&self.request_id)
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+            {
+                map.remove(&self.request_id);
             }
         }
     }
@@ -1771,12 +1779,15 @@ pub async fn get_query_count_and_sum(
     params: QueryParams,
     request_id: Option<String>,
 ) -> Result<Option<(i64, i64)>, String> {
+    // Register before handing the work to the blocking pool so a cancel that
+    // arrives while the task is still queued is observed instead of lost.
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "query_count_sum",
             crate::t_query_timing::query_params_summary(&params),
         );
-        let (cancel, _registration) = QueryCancelRegistration::register(request_id)?;
         let result = AFile::get_query_count_and_sum_cancellable(&params, cancel)
             .map_err(|e| format!("Error while getting query files count: {e}"))?;
         scope.finish(usize::from(result.is_some()));
@@ -1811,7 +1822,9 @@ pub async fn get_query_files(
     limit: i64,
     request_id: Option<String>,
 ) -> Result<Option<Vec<AFile>>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "query_files",
             format!(
@@ -1819,7 +1832,6 @@ pub async fn get_query_files(
                 crate::t_query_timing::query_params_summary(&params)
             ),
         );
-        let (cancel, _registration) = QueryCancelRegistration::register(request_id)?;
         let result = AFile::get_query_files_cancellable(&params, offset, limit, cancel)
             .map_err(|e| format!("Error while getting query files: {e}"))?;
         scope.finish(result.as_ref().map_or(0, Vec::len));
@@ -1849,7 +1861,9 @@ pub async fn get_grouped_query_rows(
     limit: i64,
     request_id: Option<String>,
 ) -> Result<Option<GroupedQueryResult>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "grouped_query",
             format!(
@@ -1857,7 +1871,6 @@ pub async fn get_grouped_query_rows(
                 crate::t_query_timing::query_params_summary(&params)
             ),
         );
-        let (cancel, _registration) = QueryCancelRegistration::register(request_id)?;
         let result = AFile::get_grouped_query_rows_cancellable(&params, offset, limit, cancel);
         let result = result
             .map_err(|e| format!("Error while getting grouped query rows: {e}"))?;
@@ -1893,12 +1906,13 @@ pub async fn get_grouped_file_position(
     file_id: i64,
     request_id: Option<String>,
 ) -> Result<Option<i64>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "grouped_file_position",
             crate::t_query_timing::query_params_summary(&params),
         );
-        let (cancel, _registration) = QueryCancelRegistration::register(request_id)?;
         let result = AFile::get_grouped_file_position_cancellable(&params, file_id, cancel)
             .map_err(|e| format!("Error while getting grouped file position: {e}"))?;
         scope.finish(usize::from(result.is_some()));
@@ -1916,12 +1930,13 @@ pub async fn get_query_file_ids(
     params: QueryParams,
     request_id: Option<String>,
 ) -> Result<Option<Vec<i64>>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "query_file_ids",
             crate::t_query_timing::query_params_summary(&params),
         );
-        let (cancel, _registration) = QueryCancelRegistration::register(request_id)?;
         let result = AFile::get_query_file_ids_cancellable(&params, cancel)
             .map_err(|e| format!("Error while getting query file ids: {e}"))?;
         scope.finish(result.as_ref().map_or(0, Vec::len));

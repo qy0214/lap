@@ -395,4 +395,13 @@ test('Content.vue routes foreground queries through ContentQueryCoordinator and 
   assert.ok(source.includes('new CoalescedUpdater'));
   assert.ok(source.includes('contentEventRefreshUpdater.cancel()'));
   assert.ok(source.includes('libraryTotalRefreshUpdater.cancel()'));
+  // A scan-streaming early return must not record the pending view key, or the
+  // next real refresh would keep the previous view's rows as "same view".
+  const earlyReturn = source.indexOf('queueScanStreamingPull(nextAlbumId, Number(libConfig.index.discovered || 0));');
+  const sameView = source.indexOf('const sameViewRefresh = viewKey === lastContentUpdateViewKey;');
+  assert.ok(earlyReturn > 0 && sameView > earlyReturn);
+  // The refresh key covers the view identity (not just album/folder) so
+  // switching library/rating/tag views clears rows instead of preserving them.
+  assert.ok(source.includes('(libConfig.library as any).item,'));
+  assert.ok(source.includes('libConfig.tag.id, libConfig.tag.multi, libConfig.tag.matchAny, libConfig.tag.selectedIds,'));
 });

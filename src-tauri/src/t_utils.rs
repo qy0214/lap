@@ -3120,6 +3120,7 @@ fn sync_generation_valid(generation: u64) -> bool {
 /// A recent foreground activity (or an active query) delays background sync for
 /// a short grace window without cancelling it, so user interactions stay
 /// responsive while scanning still makes steady low-frequency progress.
+#[allow(dead_code)]
 pub fn background_sync_should_yield(last_activity: Instant, now: Instant, active_queries: usize) -> bool {
     const IDLE_GRACE: Duration = Duration::from_millis(750);
     active_queries > 0 || now.saturating_duration_since(last_activity) < IDLE_GRACE
@@ -3546,9 +3547,7 @@ fn sync_dirty_folders_by_mtime(
                 return Ok((FolderMtimeSyncResult::default(), Vec::new()));
             }
         }
-        let active_queries = usize::from(crate::t_query_timing::foreground_query_active());
-        let now = Instant::now();
-        if background_sync_should_yield(now, now, active_queries) {
+        if crate::t_query_timing::foreground_query_active() {
             std::thread::sleep(Duration::from_millis(300));
         } else {
             let _ = crate::t_sqlite::checkpoint_if_idle(false);
@@ -4998,18 +4997,9 @@ where
 }
 
 fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFileTask) {
-    // Back off dispatching background sync work while the user is querying or
-    // the WAL hard cap is engaged.
-    if crate::t_background_pacer::should_pace_background() {
-        let _ = crate::t_background_pacer::wait_while_background_paused(
-            std::time::Duration::from_millis(150),
-        );
-        let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
-        let delay = pacer.delay_before(crate::t_background_pacer::BackgroundWork::Scan);
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
-        }
-    }
+    // Dispatch only: this runs once per synced file inside a folder-sync loop,
+    // so it must not sleep here. Background pacing for FolderSync jobs is
+    // applied by the thumbnail worker right before it does any work.
     let job = crate::t_thumb_queue::ThumbnailJob {
         library_id: task.library_id,
         album_id: task.album_id,

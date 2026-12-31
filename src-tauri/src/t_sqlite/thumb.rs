@@ -1396,6 +1396,11 @@ static THUMB_UPSERT_QUEUE: Mutex<std::collections::VecDeque<PendingThumbUpsert>>
     Mutex::new(std::collections::VecDeque::new());
 static THUMB_UPSERT_QUEUE_LEN: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+/// Serialises whole flush cycles (drain + per-library transactions). Without
+/// it a reader whose flush sees an emptied queue could read the catalog while
+/// another thread's batch is still uncommitted, breaking read-your-writes;
+/// it also keeps two writers from contending for the same SQLite write lock.
+static THUMB_UPSERT_FLUSH_LOCK: Mutex<()> = Mutex::new(());
 
 /// Single-connection form of the athumbs UPSERT, kept in one place so the
 /// synchronous `insert()` and tests share the exact same SQL as the batch.
@@ -1418,8 +1423,9 @@ pub(crate) fn insert_thumb_with_conn(conn: &Connection, thumb: &AThumb) -> rusql
 /// Enqueue one metadata write. Flushes inline once the batch is full.
 pub(crate) fn queue_thumb_upsert(library_id: &str, thumb: AThumb) {
     let should_flush = {
-        let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() else {
-            return;
+        let mut queue = match THUMB_UPSERT_QUEUE.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
         };
         queue.push_back(PendingThumbUpsert { library_id: library_id.to_string(), thumb });
         THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
@@ -1489,9 +1495,14 @@ fn flush_library_thumb_upserts(
 /// back and restores the unwritten entries (current batch and later groups) to
 /// the front of the queue so no metadata is lost.
 pub(crate) fn flush_pending_thumb_upserts() -> Result<usize, String> {
+    let _flush_guard = match THUMB_UPSERT_FLUSH_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     let pending: Vec<PendingThumbUpsert> = {
-        let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() else {
-            return Ok(0);
+        let mut queue = match THUMB_UPSERT_QUEUE.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
         };
         let items = queue.drain(..).collect();
         THUMB_UPSERT_QUEUE_LEN.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -1520,22 +1531,24 @@ pub(crate) fn flush_pending_thumb_upserts() -> Result<usize, String> {
                 }
             }
             Err(error) => {
-                if let Ok(mut queue) = THUMB_UPSERT_QUEUE.lock() {
-                    let mut restore: Vec<PendingThumbUpsert> = thumbs
-                        .into_iter()
-                        .map(|thumb| PendingThumbUpsert { library_id: library_id.clone(), thumb })
-                        .collect();
-                    for (later_library, later_thumbs) in groups {
-                        restore.extend(later_thumbs.into_iter().map(|thumb| PendingThumbUpsert {
-                            library_id: later_library.clone(),
-                            thumb,
-                        }));
-                    }
-                    for item in restore.into_iter().rev() {
-                        queue.push_front(item);
-                    }
-                    THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
+                let mut queue = match THUMB_UPSERT_QUEUE.lock() {
+                    Ok(queue) => queue,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let mut restore: Vec<PendingThumbUpsert> = thumbs
+                    .into_iter()
+                    .map(|thumb| PendingThumbUpsert { library_id: library_id.clone(), thumb })
+                    .collect();
+                for (later_library, later_thumbs) in groups {
+                    restore.extend(later_thumbs.into_iter().map(|thumb| PendingThumbUpsert {
+                        library_id: later_library.clone(),
+                        thumb,
+                    }));
                 }
+                for item in restore.into_iter().rev() {
+                    queue.push_front(item);
+                }
+                THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
                 return Err(error);
             }
         }

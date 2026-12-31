@@ -13,6 +13,10 @@ use crate::t_sqlite::background_writes_paused;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackgroundWork {
+    /// Foreground-active backoff for scan/import batches; the dedicated
+    /// dispatch helper no longer sleeps per file (the thumbnail worker paces
+    /// FolderSync jobs before they write).
+    #[allow(dead_code)]
     Scan,
     FolderSync,
     ThumbBackground,

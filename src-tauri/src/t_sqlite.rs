@@ -3304,11 +3304,12 @@ pub(crate) fn cached_group_query_at(db_key: &str, revision: u64, key: &str) -> O
 
 pub(crate) fn store_group_query_at(db_key: &str, revision: u64, key: String, groups: Vec<QueryGroup>) {
     // Never write a result computed under an older revision as if it were
-    // fresh: if a write landed meanwhile the next read will just miss.
-    if catalog_revision() != revision {
-        return;
-    }
+    // fresh: compare under the cache lock so a concurrent bump cannot land
+    // between the check and the insert.
     if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
+        if catalog_revision() != revision {
+            return;
+        }
         cache.insert(db_key.to_string(), revision, key, groups);
     }
 }
@@ -3322,10 +3323,10 @@ pub(crate) fn cached_query_count_at(db_key: &str, revision: u64, key: &str) -> O
 }
 
 pub(crate) fn store_query_count_at(db_key: &str, revision: u64, key: String, value: (i64, i64)) {
-    if catalog_revision() != revision {
-        return;
-    }
     if let Ok(mut cache) = COUNT_QUERY_CACHE.lock() {
+        if catalog_revision() != revision {
+            return;
+        }
         cache.insert(db_key.to_string(), revision, key, value);
     }
 }
@@ -3349,10 +3350,10 @@ pub(crate) fn store_visible_counts_at(
     key: String,
     value: LibraryVisibleCounts,
 ) {
-    if catalog_revision() != revision {
-        return;
-    }
     if let Ok(mut cache) = VISIBLE_COUNT_CACHE.lock() {
+        if catalog_revision() != revision {
+            return;
+        }
         cache.insert(db_key.to_string(), revision, key, value);
     }
 }
