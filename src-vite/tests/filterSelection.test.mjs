@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { reactive, ref, watch, nextTick, effectScope } from 'vue';
+import { computed, reactive, ref, watch, nextTick, effectScope } from 'vue';
 import ts from 'typescript';
 
 const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8')
@@ -46,7 +46,25 @@ function fixture(index = 1) {
   // The scope watcher reads the browse open request, so the sliced code
   // needs the shared state it comes from.
   const personBrowse = { openRequest: ref(0) };
-  const deps = { config, libConfig, personBrowse, selectedItemIndex, fileList, contentReady, totalFileCount, watch, ref,
+  // The scope watcher now keys off the same primitive fingerprint Content.vue
+  // builds, so the harness derives it from the reactive fixture fields.
+  const contentViewIdentityKey = computed(() => [
+    libConfig._libraryId, config.main.sidebarIndex, libConfig.activePane,
+    libConfig.activePane === 'collection' ? libConfig.collection.selectedId ?? '' : '',
+    libConfig.library?.item ?? '', libConfig.library?.smartId ?? '', libConfig.search.searchText ?? '',
+    libConfig.rating?.item ?? '', libConfig.culling?.item ?? '',
+    libConfig.album?.id ?? '', libConfig.album?.folderId ?? '', libConfig.album?.folderPath ?? '',
+    libConfig.album?.selected ? 1 : 0,
+    libConfig.smartAlbum?.type ?? '', libConfig.smartAlbum?.id ?? '',
+    libConfig.person?.id ?? '', personBrowse.openRequest.value ?? '',
+    config.calendar?.view ?? '', libConfig.calendar?.year ?? '', libConfig.calendar?.month ?? '', libConfig.calendar?.date ?? '',
+    libConfig.tag?.id ?? '', libConfig.tag?.multi ? 1 : 0, libConfig.tag?.matchAny ? 1 : 0,
+    (libConfig.tag?.selectedIds || []).join(','),
+    libConfig.location?.cc ?? '', libConfig.location?.admin1 ?? '', libConfig.location?.name ?? '',
+    config.camera?.isCamera ? 1 : 0, libConfig.camera?.make ?? '', libConfig.camera?.model ?? '',
+    libConfig.camera?.lensMake ?? '', libConfig.camera?.lensModel ?? '',
+  ].join('\u0001'));
+  const deps = { config, libConfig, personBrowse, contentViewIdentityKey, selectedItemIndex, fileList, contentReady, totalFileCount, watch, ref,
     selectMode, selectedCount, selectedSize, selectedFileIds, scrollPosition: ref(0), console,
     suppressImageViewerSync: false, pendingRestoreScrollTop: ref(null), syncSelectionToImageViewer() {},
     showQuickView: ref(false),

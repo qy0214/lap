@@ -70,9 +70,11 @@ function extractApiFunction(name, nextName) {
 
 const queryApiSource = [
   extractApiFunction('getQueryCountAndSum', 'getLibraryVisibleCounts'),
+  extractApiFunction('getQueryTimeLine', 'getQueryFiles'),
   extractApiFunction('getQueryFiles', 'getFilesByIds'),
   extractApiFunction('getGroupedFilePosition', 'getGroupFileIds'),
   extractApiFunction('getQueryFileIds', 'getQueryFilePosition'),
+  extractApiFunction('getQueryFilePosition', 'listCollections'),
 ].join('\n');
 
 function createQueryApi(invoke) {
@@ -80,7 +82,7 @@ function createQueryApi(invoke) {
   const api = new Function(
     'invoke',
     'console',
-    `${queryApiSource}\nreturn { getQueryCountAndSum, getQueryFiles, getGroupedFilePosition, getQueryFileIds };`,
+    `${queryApiSource}\nreturn { getQueryCountAndSum, getQueryTimeLine, getQueryFiles, getGroupedFilePosition, getQueryFileIds, getQueryFilePosition };`,
   )(invoke, { error: (...args) => errors.push(args) });
   return { ...api, errors };
 }
@@ -100,6 +102,10 @@ test('query APIs forward requestId only when provided and keep legacy calls unch
   await api.getQueryFileIds(params);
   await api.getGroupedFilePosition(params, 7, 'content-position-4');
   await api.getGroupedFilePosition(params, 7);
+  await api.getQueryTimeLine(params, 'content-timeline-5');
+  await api.getQueryTimeLine(params);
+  await api.getQueryFilePosition(params, 9, 'content-filePosition-6');
+  await api.getQueryFilePosition(params, 9);
   assert.deepEqual(calls, [
     { command: 'get_query_files', args: { params, offset: 0, limit: 50, requestId: 'content-files-1' } },
     { command: 'get_query_files', args: { params, offset: 0, limit: 50 } },
@@ -109,6 +115,10 @@ test('query APIs forward requestId only when provided and keep legacy calls unch
     { command: 'get_query_file_ids', args: { params } },
     { command: 'get_grouped_file_position', args: { params, fileId: 7, requestId: 'content-position-4' } },
     { command: 'get_grouped_file_position', args: { params, fileId: 7 } },
+    { command: 'get_query_time_line', args: { params, requestId: 'content-timeline-5' } },
+    { command: 'get_query_time_line', args: { params } },
+    { command: 'get_query_file_position', args: { params, fileId: 9, requestId: 'content-filePosition-6' } },
+    { command: 'get_query_file_position', args: { params, fileId: 9 } },
   ]);
 });
 

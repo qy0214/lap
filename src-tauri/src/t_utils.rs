@@ -97,7 +97,7 @@ pub fn guard_command<T>(name: &str, body: impl FnOnce() -> Result<T, String>) ->
             } else {
                 "unknown panic payload".to_string()
             };
-            eprintln!("Command '{name}' panicked: {detail}");
+            crate::t_log::lap_warn!("Command '{name}' panicked: {detail}");
             Err(format!("Internal error in {name}: {detail}"))
         }
     }
@@ -352,14 +352,14 @@ impl ReverseGeocoder {
                 record: &self.records[nearest.idx as usize],
             }),
             Ok(None) => {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "Geocoder: no nearest neighbor found for ({}, {})",
                     loc.0, loc.1
                 );
                 None
             }
             Err(_) => {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "Geocoder: rstar nearest_neighbor panicked for ({}, {})",
                     loc.0, loc.1
                 );
@@ -565,7 +565,7 @@ impl FileNode {
             Self::collect_paths(children, &mut paths);
         }
         let flags = AFolder::get_flags_many(&paths).unwrap_or_else(|error| {
-            eprintln!("Failed to read folder flags: {error}");
+            crate::t_log::lap_warn!("Failed to read folder flags: {error}");
             HashMap::new()
         });
         let deferred = match album.as_ref() {
@@ -680,7 +680,7 @@ impl FileNode {
     fn hydrate_subfolder_states(nodes: &mut [Self], sync_timestamps: &[Option<i64>]) {
         let paths = nodes.iter().map(|node| node.path.clone()).collect::<Vec<_>>();
         let cached = FolderSubfolderState::get_many(&paths).unwrap_or_else(|error| {
-            eprintln!("Failed to read folder subfolder-state cache: {error}");
+            crate::t_log::lap_warn!("Failed to read folder subfolder-state cache: {error}");
             HashMap::new()
         });
         for (node, sync_ts) in nodes.iter_mut().zip(sync_timestamps.iter().copied()) {
@@ -1525,7 +1525,7 @@ pub fn create_new_folder(folder_path: &str) -> Option<String> {
     let path = Path::new(folder_path);
 
     if path.exists() {
-        eprintln!("Folder already exists: {folder_path}");
+        crate::t_log::lap_warn!("Folder already exists: {folder_path}");
         return None;
     }
 
@@ -1536,7 +1536,7 @@ pub fn create_new_folder(folder_path: &str) -> Option<String> {
             Some(folder_name)
         }
         Err(e) => {
-            eprintln!("Failed to create folder '{folder_path}': {e}");
+            crate::t_log::lap_warn!("Failed to create folder '{folder_path}': {e}");
             None
         }
     }
@@ -1549,7 +1549,7 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Option<String>
 
     // Check if the folder exists
     if !path.exists() {
-        eprintln!("Folder does not exist: {folder_path}");
+        crate::t_log::lap_warn!("Folder does not exist: {folder_path}");
         return None;
     }
 
@@ -1559,7 +1559,7 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Option<String>
 
     // Check if the new folder name already exists
     if new_folder_path.exists() {
-        eprintln!(
+        crate::t_log::lap_warn!(
             "A file or folder with the name '{}' already exists at: {}",
             new_folder_name,
             new_folder_path.display()
@@ -1575,7 +1575,7 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Option<String>
             Some(new_path_str)
         }
         Err(e) => {
-            eprintln!("Failed to rename folder '{folder_path}': {e}");
+            crate::t_log::lap_warn!("Failed to rename folder '{folder_path}': {e}");
             None
         }
     }
@@ -1688,7 +1688,7 @@ impl TransferResult {
                 fs::remove_file(&backup)
             };
             if let Err(error) = result {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "Transfer completed but backup cleanup failed for '{}': {}",
                     backup.display(),
                     error
@@ -1983,7 +1983,7 @@ pub fn import_file(source_path: &str, dest_folder: &str) -> Option<String> {
             Ok(()) => return candidate.to_str().map(str::to_owned),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                eprintln!("Failed to import file: {error}");
+                crate::t_log::lap_warn!("Failed to import file: {error}");
                 return None;
             }
         }
@@ -2190,7 +2190,7 @@ where
         if !content_readable(&path_string)
             || companion.is_some_and(|component| !content_readable(&component.to_string_lossy()))
         {
-            eprintln!("Skipping online-only import source: {path_string}");
+            crate::t_log::lap_warn!("Skipping online-only import source: {path_string}");
             failed += 1;
             continue;
         }
@@ -2234,7 +2234,7 @@ where
         };
         files.push((path, companion, file_type, relative_folder, raw_info));
     }
-    eprintln!("Import preparation: {:?}, files: {}", started.elapsed(), files.len() + failed);
+    crate::t_log::lap_warn!("Import preparation: {:?}, files: {}", started.elapsed(), files.len() + failed);
     let import_started = Instant::now();
     let mut compare_time = Duration::ZERO;
     let mut copy_time = Duration::ZERO;
@@ -2458,7 +2458,7 @@ where
                 }
             }
             Err(error) => {
-                eprintln!("Failed to import '{path_string}': {error}");
+                crate::t_log::lap_warn!("Failed to import '{path_string}': {error}");
                 failed += 1;
             }
         };
@@ -2479,7 +2479,7 @@ where
         );
         for (primary, companion, pair, sidecars) in pairs {
             if let Err(error) = &result {
-                eprintln!("Failed to pair imported media '{}': {error}", primary.display());
+                crate::t_log::lap_warn!("Failed to pair imported media '{}': {error}", primary.display());
                 pair.rollback();
                 for sidecar in sidecars { let _ = fs::remove_file(sidecar); }
                 completed_paths.remove(primary.to_string_lossy().as_ref());
@@ -2495,8 +2495,8 @@ where
         phase: "importing".to_string(), processed, total, total_size, imported, skipped, failed, cancelled,
     });
 
-    eprintln!("Import successful steps: comparison {compare_time:?}, copy/sidecars {copy_time:?}, file database {database_time:?}");
-    eprintln!("Import processing: {:?}, imported: {}, skipped: {}, failed: {}", import_started.elapsed(), imported, skipped, failed);
+    crate::t_log::lap_warn!("Import successful steps: comparison {compare_time:?}, copy/sidecars {copy_time:?}, file database {database_time:?}");
+    crate::t_log::lap_warn!("Import processing: {:?}, imported: {}, skipped: {}, failed: {}", import_started.elapsed(), imported, skipped, failed);
     Ok(ImportOrganizeResult { completed_paths: completed_paths.into_iter().collect(), total, imported, skipped, failed, cancelled })
 }
 
@@ -2550,7 +2550,7 @@ fn write_unique_bytes(base_dest: PathBuf, bytes: &[u8]) -> Option<String> {
         {
             Ok(mut file) => {
                 if let Err(e) = std::io::Write::write_all(&mut file, bytes) {
-                    eprintln!("Failed to write file: {}", e);
+                    crate::t_log::lap_warn!("Failed to write file: {}", e);
                     let _ = fs::remove_file(&destination);
                     return None;
                 }
@@ -2558,7 +2558,7 @@ fn write_unique_bytes(base_dest: PathBuf, bytes: &[u8]) -> Option<String> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
-                eprintln!("Failed to create file: {}", e);
+                crate::t_log::lap_warn!("Failed to create file: {}", e);
                 return None;
             }
         }
@@ -2588,7 +2588,7 @@ pub fn save_downloaded_bytes_with_name(
 ) -> Option<String> {
     let ext = image_mime_to_ext(content_type)?;
     if !validate_image_bytes(ext, bytes) {
-        eprintln!("Downloaded bytes do not match expected format for .{ext}");
+        crate::t_log::lap_warn!("Downloaded bytes do not match expected format for .{ext}");
         return None;
     }
 
@@ -2625,7 +2625,7 @@ pub fn save_downloaded_bytes_with_name(
 pub fn save_bytes_to_folder(bytes: &[u8], content_type: &str, dest_folder: &str) -> Option<String> {
     let ext = image_mime_to_ext(content_type)?;
     if !validate_image_bytes(ext, bytes) {
-        eprintln!("Downloaded bytes do not match expected format for .{ext}");
+        crate::t_log::lap_warn!("Downloaded bytes do not match expected format for .{ext}");
         return None;
     }
 
@@ -2675,7 +2675,7 @@ pub fn rename_file(file_path: &str, new_file_name: &str) -> Option<String> {
 
     // Check if the file exists
     if !path.exists() {
-        eprintln!("File does not exist: {file_path}");
+        crate::t_log::lap_warn!("File does not exist: {file_path}");
         return None;
     }
 
@@ -2689,7 +2689,7 @@ pub fn rename_file(file_path: &str, new_file_name: &str) -> Option<String> {
     let case_only = is_case_only_rename(path, &new_file_path);
     // Check if the new file name already exists (unless this is a case-only rename of the same file)
     if !case_only && new_file_path.exists() {
-        eprintln!(
+        crate::t_log::lap_warn!(
             "Target file already exists: {}",
             new_file_path.to_string_lossy()
         );
@@ -2709,7 +2709,7 @@ pub fn rename_file(file_path: &str, new_file_name: &str) -> Option<String> {
             Some(new_path_str)
         }
         Err(e) => {
-            eprintln!("Failed to rename file '{file_path}': {e}");
+            crate::t_log::lap_warn!("Failed to rename file '{file_path}': {e}");
             None
         }
     }
@@ -2819,7 +2819,7 @@ pub fn get_folder_files(
         Ok(Some(folder)) if !album_removal_pending(folder.album_id) => {
             let database_folder_id = folder.id.unwrap_or(folder_id);
             if database_folder_id != folder_id {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "get_folder_files: using folder id {database_folder_id} from DB for path {folder_path} instead of stale id {folder_id}"
                 );
             }
@@ -2835,7 +2835,7 @@ pub fn get_folder_files(
         match AFile::get_files_by_folder_id(resolved_folder_id) {
             Ok(files) => files,
             Err(e) => {
-                eprintln!("Failed to get files from DB: {e}");
+                crate::t_log::lap_warn!("Failed to get files from DB: {e}");
                 Vec::new()
             }
         }
@@ -2864,7 +2864,7 @@ pub fn get_folder_files(
                     }
                     Ok(None) => {},
                     Err(error) => {
-                        eprintln!("Failed to retain excluded image: {error}");
+                        crate::t_log::lap_warn!("Failed to retain excluded image: {error}");
                         continue;
                     }
                 }
@@ -2881,7 +2881,7 @@ pub fn get_folder_files(
                         }
                     }
                     Err(e) => {
-                        eprintln!("Failed to add file to DB: {file_path_str} ({e})");
+                        crate::t_log::lap_warn!("Failed to add file to DB: {file_path_str} ({e})");
                     }
                 }
             }
@@ -3110,6 +3110,7 @@ pub async fn wait_for_album_scan_end(album_id: i64) -> Result<(), String> {
 
 pub(crate) fn cancel_folder_mtime_sync() {
     FOLDER_SYNC_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::t_background_pacer::notify_pacing_changed();
 }
 
 fn sync_generation_valid(generation: u64) -> bool {
@@ -3136,13 +3137,19 @@ const WAL_MAINTENANCE_LOG_INTERVAL: Duration = Duration::from_secs(30);
 pub fn stop_wal_maintenance() {
     WAL_MAINTENANCE_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::t_sqlite::set_background_writes_paused(false);
+    crate::t_background_pacer::notify_pacing_changed();
 }
 
 struct WalMaintenanceState {
     was_paused: bool,
     last_log: Instant,
     last_threshold_bucket: u8,
+    last_optimize: Instant,
+    last_optimize_revision: u64,
 }
+
+/// Minimum interval between idle `PRAGMA optimize` passes.
+const PRAGMA_OPTIMIZE_INTERVAL: Duration = Duration::from_secs(300);
 
 fn wal_threshold_bucket(wal_bytes: u64) -> u8 {
     if wal_bytes >= crate::t_sqlite::WAL_TRUNCATE_THRESHOLD_BYTES {
@@ -3192,6 +3199,24 @@ fn wal_maintenance_tick(state: &mut WalMaintenanceState) {
         }
     }
 
+    // Lightweight planner-statistics refresh while completely idle: only when
+    // the catalog changed since the last pass and the WAL is small, so the
+    // optimize write never competes with foreground reads or a checkpoint.
+    if !foreground_active && !paused && wal_bytes < crate::t_sqlite::WAL_SOFT_CHECKPOINT_BYTES {
+        let revision = crate::t_sqlite::catalog_revision();
+        if revision != state.last_optimize_revision
+            && state.last_optimize.elapsed() >= PRAGMA_OPTIMIZE_INTERVAL
+        {
+            match crate::t_sqlite::run_pragma_optimize() {
+                Ok(()) => {
+                    state.last_optimize = Instant::now();
+                    state.last_optimize_revision = revision;
+                }
+                Err(error) => crate::t_log::lap_warn!("[wal] PRAGMA optimize failed: {error}"),
+            }
+        }
+    }
+
     let bucket = wal_threshold_bucket(wal_bytes);
     let crossed = bucket > state.last_threshold_bucket;
     let due = state.last_log.elapsed() >= WAL_MAINTENANCE_LOG_INTERVAL;
@@ -3227,6 +3252,8 @@ pub fn start_wal_maintenance(app_handle: tauri::AppHandle) {
                 was_paused: crate::t_sqlite::background_writes_paused(),
                 last_log: Instant::now(),
                 last_threshold_bucket: wal_threshold_bucket(crate::t_sqlite::wal_size_bytes()),
+                last_optimize: Instant::now(),
+                last_optimize_revision: crate::t_sqlite::catalog_revision(),
             };
             loop {
                 if WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
@@ -3245,14 +3272,15 @@ pub fn start_wal_maintenance(app_handle: tauri::AppHandle) {
                 if tick.is_err() {
                     crate::t_log::lap_warn!("[wal] maintenance tick panicked; continuing");
                 }
-                // Sleep in short slices so shutdown does not wait a full tick.
+                // Park on the pacing signal until the next tick, waking early
+                // for shutdown and pacing-state notifications.
                 let deadline = Instant::now() + crate::t_sqlite::WAL_MAINTENANCE_TICK;
-                while Instant::now() < deadline {
-                    if WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
+                while !WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         break;
                     }
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    std::thread::sleep(remaining.min(Duration::from_millis(100)));
+                    crate::t_background_pacer::wait_for_pacing_signal(remaining);
                 }
             }
             crate::t_sqlite::set_background_writes_paused(false);
@@ -3266,12 +3294,20 @@ pub fn schedule_folder_mtime_sync(app: tauri::AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         const STARTUP_SETTLE: Duration = Duration::from_millis(1500);
         const YIELD_POLL: Duration = Duration::from_millis(250);
-        std::thread::sleep(STARTUP_SETTLE);
+        crate::t_background_pacer::wait_for_pacing_signal(STARTUP_SETTLE);
         // Wait for an initial foreground query burst to finish, but bounded so
         // a continuously busy UI never starves maintenance forever.
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline && crate::t_query_timing::foreground_query_active() {
-            std::thread::sleep(YIELD_POLL);
+            crate::t_background_pacer::wait_for_pacing_signal(YIELD_POLL);
+        }
+        // One lightweight PRAGMA optimize pass per startup session once the
+        // first screen has settled; best effort and skipped while the user is
+        // still actively querying.
+        if !crate::t_query_timing::foreground_query_active() {
+            if let Err(error) = crate::t_sqlite::run_pragma_optimize() {
+                crate::t_log::lap_warn!("startup PRAGMA optimize failed: {error}");
+            }
         }
         // Reclaim a WAL left by a previous session only if it has crossed the
         // threshold and the foreground is idle; never on the startup path.
@@ -3307,7 +3343,7 @@ pub fn start_folder_mtime_sync(app_handle: tauri::AppHandle) {
                     let _ = app_handle.emit("library-total-refreshed", ());
                 }
             }
-            Err(e) => eprintln!("folder mtime sync failed: {e}"),
+            Err(e) => crate::t_log::lap_warn!("folder mtime sync failed: {e}"),
         }
     });
 }
@@ -3372,6 +3408,7 @@ fn sync_dirty_folders_by_mtime(
     } else {
         FolderScanState::unvisited_deferred_folders()?
     };
+    let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
     for folder in folders {
         if deferred_albums.contains(&folder.album_id)
             && folder.id.is_none_or(|id| unvisited_folders.contains(&id))
@@ -3385,14 +3422,10 @@ fn sync_dirty_folders_by_mtime(
         ) {
             break;
         }
-        {
-            let mut pacer =
-                crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
-            let delay =
-                pacer.delay_before(crate::t_background_pacer::BackgroundWork::FolderSync);
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
-            }
+        if crate::t_query_timing::foreground_query_active() {
+            // Stateful condvar-based pacing wait, woken early when the UI goes
+            // idle or the sync generation is cancelled.
+            pacer.wait_before(crate::t_background_pacer::BackgroundWork::FolderSync);
         }
         if !sync_generation_valid(generation) {
             return Ok((FolderMtimeSyncResult::default(), Vec::new()));
@@ -3420,7 +3453,7 @@ fn sync_dirty_folders_by_mtime(
                     // its parent. Keep its metadata until an explicit parent
                     // refresh can reconcile or remove it.
                 } else {
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "sync_dirty_folders_by_mtime: failed to stat {} ({})",
                         folder.path, e
                     );
@@ -3436,6 +3469,7 @@ fn sync_dirty_folders_by_mtime(
         }
     }
 
+    let mut folders_since_checkpoint: u32 = 0;
     while let Some((folder, latest_mtime, needs_live_photo_reindex)) = queue.pop() {
         if !sync_generation_valid(generation) {
             return Ok((FolderMtimeSyncResult::default(), Vec::new()));
@@ -3455,7 +3489,7 @@ fn sync_dirty_folders_by_mtime(
                 return Ok((FolderMtimeSyncResult::default(), Vec::new()));
             }
             Err(error) => {
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "sync_dirty_folders_by_mtime: failed to validate album {} ({error})",
                     folder.album_id
                 );
@@ -3484,7 +3518,7 @@ fn sync_dirty_folders_by_mtime(
                 return Ok((FolderMtimeSyncResult::default(), Vec::new()));
             }
             Err(error) => {
-                eprintln!("Skipping unreadable folder during mtime sync ({}): {}", folder.path, error);
+                crate::t_log::lap_warn!("Skipping unreadable folder during mtime sync ({}): {}", folder.path, error);
                 continue;
             }
         };
@@ -3512,7 +3546,7 @@ fn sync_dirty_folders_by_mtime(
                 return Ok((FolderMtimeSyncResult::default(), Vec::new()));
             }
             Err(error) => {
-                eprintln!("Skipping folder direct sync ({}): {}", folder.path, error);
+                crate::t_log::lap_warn!("Skipping folder direct sync ({}): {}", folder.path, error);
                 continue;
             }
         };
@@ -3547,11 +3581,20 @@ fn sync_dirty_folders_by_mtime(
                 return Ok((FolderMtimeSyncResult::default(), Vec::new()));
             }
         }
+        // Interruptible batch yield instead of a fixed per-folder sleep: the
+        // wait parks on the pacing signal, ends immediately when the sync
+        // generation is cancelled or the foreground becomes idle, and idle
+        // scanning checkpoints once per batch rather than sleeping per folder.
+        folders_since_checkpoint = folders_since_checkpoint.wrapping_add(1);
         if crate::t_query_timing::foreground_query_active() {
-            std::thread::sleep(Duration::from_millis(300));
-        } else {
+            if !crate::t_background_pacer::yield_to_foreground(
+                crate::t_background_pacer::BackgroundWork::FolderSync,
+                || sync_generation_valid(generation),
+            ) {
+                return Ok((FolderMtimeSyncResult::default(), Vec::new()));
+            }
+        } else if folders_since_checkpoint.is_multiple_of(8) {
             let _ = crate::t_sqlite::checkpoint_if_idle(false);
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -3798,7 +3841,7 @@ fn process_pending_new_files(
             Err(error) => {
                 *failed_file_count += 1;
                 counts.failed_size += fs::metadata(&output.job.file_path).map_or(0, |m| m.len());
-                eprintln!(
+                crate::t_log::lap_warn!(
                     "sync_folder: failed to add file to DB: {} ({error})",
                     output.job.file_path
                 );
@@ -3962,7 +4005,7 @@ fn sync_folder_direct_files(
                     }
                     failed_file_count += 1;
                     counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
-                    eprintln!("sync_folder: failed to retain excluded image {file_path_str}: {error}");
+                    crate::t_log::lap_warn!("sync_folder: failed to retain excluded image {file_path_str}: {error}");
                     continue;
                 }
             }
@@ -4004,7 +4047,7 @@ fn sync_folder_direct_files(
                         failed_file_count += 1;
                         counts.failed_size += fs::metadata(file_path_str).map_or(0, |m| m.len());
                         let error = result.err().unwrap_or_else(|| "Catalog row not found".into());
-                        eprintln!("sync_folder: failed to update renamed file {file_path_str}: {error}");
+                        crate::t_log::lap_warn!("sync_folder: failed to update renamed file {file_path_str}: {error}");
                         continue;
                     }
                 };
@@ -4177,7 +4220,7 @@ fn sync_folder_direct_files(
                             failed_file_count += 1;
                             counts.failed_size +=
                                 fs::metadata(file_path_str).map_or(0, |m| m.len());
-                            eprintln!(
+                            crate::t_log::lap_warn!(
                                 "sync_folder: failed to add file to DB: {file_path_str} ({error})"
                             );
                         }
@@ -4311,7 +4354,7 @@ fn sync_folder_direct_files(
                 )
             })?;
         } else if let Err(error) = pairing_result {
-            eprintln!(
+            crate::t_log::lap_warn!(
                 "Failed to pair Live Photos in folder {folder_path}: {error}"
             );
         }
@@ -4553,7 +4596,7 @@ pub fn sync_single_folder(
         .id
         .ok_or_else(|| format!("Folder has no id: {folder_path}"))?;
     if let Some(folder_id) = folder_id.filter(|id| *id != resolved_folder_id) {
-        eprintln!(
+        crate::t_log::lap_warn!(
             "sync_single_folder: using DB folder id {resolved_folder_id} for path {folder_path} instead of stale id {folder_id}"
         );
     }
@@ -5016,7 +5059,7 @@ fn schedule_synced_file_processing(app_handle: tauri::AppHandle, task: SyncedFil
         crate::t_thumb_queue::enqueue(&app_handle, job)
     {
         if let Err(error) = crate::t_thumb_queue::persist_backlog(&[job]) {
-            eprintln!("Failed to persist thumbnail backfill job: {error}");
+            crate::t_log::lap_warn!("Failed to persist thumbnail backfill job: {error}");
         }
     }
 }
@@ -5914,13 +5957,13 @@ fn index_single_file(
                             search_ready_immediately,
                         });
                     } else {
-                        eprintln!(
+                        crate::t_log::lap_warn!(
                             "Indexed file has no id, skipping follow-up tasks: {path_str}"
                         );
                     }
                 }
             } else {
-                eprintln!("Indexed folder has no id, skipping file: {parent_path}");
+                crate::t_log::lap_warn!("Indexed folder has no id, skipping file: {parent_path}");
             }
         None
     }));
@@ -5928,7 +5971,7 @@ fn index_single_file(
     match result {
         Ok(task) => task,
         Err(_) => {
-            eprintln!("Panic while indexing file, skipping: {path_str}");
+            crate::t_log::lap_warn!("Panic while indexing file, skipping: {path_str}");
             None
         }
     }
@@ -5958,7 +6001,7 @@ pub async fn index_album_worker(
         } else {
             let path = index_marker_path(&scan_library_id, album_id)?;
             IndexMarker::start(path).unwrap_or_else(|error| {
-                eprintln!("Failed to record active album scan: {error}");
+                crate::t_log::lap_warn!("Failed to record active album scan: {error}");
                 None
             })
         }
@@ -6076,7 +6119,7 @@ pub async fn index_album_worker(
         if let Err(error) = crate::t_cmds::with_current_library(&scan_library_id, || {
             AFolder::migrate_path_by_inode(album_id, &directory_path, inode)
         }) {
-            eprintln!("Failed to migrate folder path for album {album_id}: {error}");
+            crate::t_log::lap_warn!("Failed to migrate folder path for album {album_id}: {error}");
         }
         let directory_index = folder_subfolder_states.len();
         if let Some(parent) = parent_index.and_then(|index| folder_subfolder_states.get_mut(index)) {
@@ -6100,13 +6143,13 @@ pub async fn index_album_worker(
                 &directory_path,
                 current_scan_time,
             ) {
-                eprintln!("Failed to keep scanned files in album {album_id}: {error}");
+                crate::t_log::lap_warn!("Failed to keep scanned files in album {album_id}: {error}");
             }
         }
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
-                eprintln!("Album directory unreadable for {}: {}", directory_path, error);
+                crate::t_log::lap_warn!("Album directory unreadable for {}: {}", directory_path, error);
                 traversal_errors = true;
                 let counts = directory_counts.entry(directory_path.clone()).or_default();
                 counts.failed_count += 1;
@@ -6131,7 +6174,7 @@ pub async fn index_album_worker(
             let entry = match entry_result {
                 Ok(entry) => entry,
                 Err(error) => {
-                    eprintln!("Album entry unreadable in {}: {}", directory_path, error);
+                    crate::t_log::lap_warn!("Album entry unreadable in {}: {}", directory_path, error);
                     traversal_errors = true;
                     let counts = directory_counts.entry(directory_path.clone()).or_default();
                     counts.failed_count += 1;
@@ -6154,7 +6197,7 @@ pub async fn index_album_worker(
             let entry_type = match entry.file_type() {
                 Ok(file_type) => file_type,
                 Err(error) => {
-                    eprintln!("Album entry type unreadable in {}: {}", directory_path, error);
+                    crate::t_log::lap_warn!("Album entry type unreadable in {}: {}", directory_path, error);
                     traversal_errors = true;
                     let counts = directory_counts.entry(directory_path.clone()).or_default();
                     counts.failed_count += 1;
@@ -6201,11 +6244,11 @@ pub async fn index_album_worker(
                     continue;
                 }
                 if skip_file_path.as_deref() == Some(path_str.as_str()) {
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "Skipping suspected problematic file during recovered indexing: {path_str}"
                     );
                     if let Err(error) = AFile::retain_skipped_scan_file(album_id, &entry_path, current_scan_time) {
-                        eprintln!("Failed to retain skipped file in index: {error}");
+                        crate::t_log::lap_warn!("Failed to retain skipped file in index: {error}");
                     }
                     let counts = directory_counts.entry(directory_path.clone()).or_default();
                     counts.failed_count += 1;
@@ -6268,7 +6311,7 @@ pub async fn index_album_worker(
                                 if let Err(error) =
                                     crate::t_thumb_queue::persist_backlog(&backlog_jobs)
                                 {
-                                    eprintln!(
+                                    crate::t_log::lap_warn!(
                                         "Failed to persist thumbnail backfill queue: {error}"
                                     );
                                 }
@@ -6327,7 +6370,7 @@ pub async fn index_album_worker(
                     completed_dirs.insert(directory_path, dir_modified);
                 }
                 Err(error) => {
-                    eprintln!("Failed to save scan checkpoint for album {album_id}: {error}");
+                    crate::t_log::lap_warn!("Failed to save scan checkpoint for album {album_id}: {error}");
                 }
             }
         }
@@ -6335,7 +6378,7 @@ pub async fn index_album_worker(
 
     if !backlog_jobs.is_empty() {
         if let Err(error) = crate::t_thumb_queue::persist_backlog(&backlog_jobs) {
-            eprintln!("Failed to persist thumbnail backfill queue: {error}");
+            crate::t_log::lap_warn!("Failed to persist thumbnail backfill queue: {error}");
         }
         backlog_jobs.clear();
     }
@@ -6360,10 +6403,10 @@ pub async fn index_album_worker(
             // Delete files that are in DB but not in file system (Mark-and-Sweep)
             if scan_complete {
                 if let Err(error) = crate::t_sqlite::AlbumScanCheckpoint::clear(album_id) {
-                    eprintln!("Failed to clear scan checkpoint for album {album_id}: {error}");
+                    crate::t_log::lap_warn!("Failed to clear scan checkpoint for album {album_id}: {error}");
                 }
                 if let Err(error) = AFolder::ensure_subfolder_states(album_id, &folder_subfolder_states) {
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "Failed to persist folder subfolder states for album {album_id}: {error}"
                     );
                 }
@@ -6375,13 +6418,13 @@ pub async fn index_album_worker(
                     album_id,
                     &folder_subfolder_states,
                 ) {
-                    eprintln!("Failed to remove stale folders from album {album_id}: {error}");
+                    crate::t_log::lap_warn!("Failed to remove stale folders from album {album_id}: {error}");
                 }
 
                 let folders = AFolder::get_in_album(album_id)?;
                 if let Err(error) = FolderScanState::save_counts(folders.iter()
                     .filter_map(|folder| Some((folder.id?, directory_counts.get(&folder.path)?)))) {
-                    eprintln!("Failed to save directory scan counts for album {album_id}: {error}");
+                    crate::t_log::lap_warn!("Failed to save directory scan counts for album {album_id}: {error}");
                 }
 
                 if !traversal_errors {
@@ -6393,7 +6436,7 @@ pub async fn index_album_worker(
                 }
 
                 if let Err(error) = pair_live_photos_after_album_index(album_id) {
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "Failed to pair Live Photos after indexing album {album_id}: {error}"
                     );
                 }
@@ -6401,7 +6444,7 @@ pub async fn index_album_worker(
                     album_id,
                     group_raw_jpeg_pairs,
                 ) {
-                    eprintln!(
+                    crate::t_log::lap_warn!(
                         "Failed to pair RAW+JPEG files after indexing album {album_id}: {error}"
                     );
                 }
@@ -6417,7 +6460,7 @@ pub async fn index_album_worker(
                 // Only a successful explicit full scan restores automatic reconciliation.
                 if final_snapshot.failed == 0 && metadata_failures.count() == 0 {
                     if let Err(error) = Album::clear_relink_protection(album_id) {
-                        eprintln!("Failed to clear Relink protection for album {album_id}: {error}");
+                        crate::t_log::lap_warn!("Failed to clear Relink protection for album {album_id}: {error}");
                     }
                 }
                 // Update last scan time only after a complete filesystem traversal.

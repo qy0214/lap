@@ -1490,10 +1490,46 @@ fn flush_library_thumb_upserts(
     write_thumb_batch(&conn, thumbs)
 }
 
-/// Flush all queued thumbnail metadata, one transaction per library. Rows whose
-/// file was deleted are skipped; any other error rolls that library's batch
-/// back and restores the unwritten entries (current batch and later groups) to
-/// the front of the queue so no metadata is lost.
+/// Rows committed per transaction: large write bursts are split into bounded
+/// transactions so a single huge commit cannot spike the WAL or block
+/// checkpoints, and the WAL hard pause is honoured between chunks.
+pub(crate) const THUMB_UPSERT_TX_CHUNK: usize = 64;
+
+fn restore_pending_thumb_upserts(items: Vec<PendingThumbUpsert>) {
+    if items.is_empty() {
+        return;
+    }
+    let mut queue = match THUMB_UPSERT_QUEUE.lock() {
+        Ok(queue) => queue,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    for item in items.into_iter().rev() {
+        queue.push_front(item);
+    }
+    THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn pending_from_groups(groups: &[(String, Vec<AThumb>)], skip_first: usize) -> Vec<PendingThumbUpsert> {
+    let mut restore = Vec::new();
+    for (index, (library_id, thumbs)) in groups.iter().enumerate() {
+        let start = if index == 0 { skip_first } else { 0 };
+        for thumb in thumbs.iter().skip(start) {
+            restore.push(PendingThumbUpsert {
+                library_id: library_id.clone(),
+                thumb: thumb.clone(),
+            });
+        }
+    }
+    restore
+}
+
+/// Flush queued thumbnail metadata in bounded transactions (at most
+/// [`THUMB_UPSERT_TX_CHUNK`] rows each), checking the WAL pause between
+/// chunks. Rows whose file was deleted are skipped; any other error rolls the
+/// current chunk back and restores every unwritten entry (current chunk
+/// remainder and later libraries) to the front of the queue so no metadata is
+/// lost. When the WAL hard pause engages mid-flush the remaining entries are
+/// restored to the queue and the already committed count is returned.
 pub(crate) fn flush_pending_thumb_upserts() -> Result<usize, String> {
     let _flush_guard = match THUMB_UPSERT_FLUSH_LOCK.lock() {
         Ok(guard) => guard,
@@ -1521,36 +1557,50 @@ pub(crate) fn flush_pending_thumb_upserts() -> Result<usize, String> {
         }
     }
     let mut written = 0usize;
-    let mut groups = groups.into_iter();
-    while let Some((library_id, thumbs)) = groups.next() {
-        match flush_library_thumb_upserts(&library_id, &current_library, &thumbs) {
-            Ok((ok, skipped)) => {
-                written += ok;
-                if skipped > 0 {
-                    crate::t_log::lap_warn!("thumb upsert skipped {skipped} rows whose file no longer exists");
-                }
-            }
-            Err(error) => {
-                let mut queue = match THUMB_UPSERT_QUEUE.lock() {
-                    Ok(queue) => queue,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let mut restore: Vec<PendingThumbUpsert> = thumbs
-                    .into_iter()
-                    .map(|thumb| PendingThumbUpsert { library_id: library_id.clone(), thumb })
+    while !groups.is_empty() {
+        if crate::t_sqlite::background_writes_paused() {
+            restore_pending_thumb_upserts(pending_from_groups(&groups, 0));
+            return Ok(written);
+        }
+        let (library_id, thumbs) = groups.remove(0);
+        let mut offset = 0usize;
+        while offset < thumbs.len() {
+            if offset > 0 && crate::t_sqlite::background_writes_paused() {
+                let mut restore: Vec<PendingThumbUpsert> = thumbs[offset..]
+                    .iter()
+                    .map(|thumb| PendingThumbUpsert {
+                        library_id: library_id.clone(),
+                        thumb: thumb.clone(),
+                    })
                     .collect();
-                for (later_library, later_thumbs) in groups {
-                    restore.extend(later_thumbs.into_iter().map(|thumb| PendingThumbUpsert {
-                        library_id: later_library.clone(),
-                        thumb,
-                    }));
-                }
-                for item in restore.into_iter().rev() {
-                    queue.push_front(item);
-                }
-                THUMB_UPSERT_QUEUE_LEN.store(queue.len(), std::sync::atomic::Ordering::Relaxed);
-                return Err(error);
+                restore.extend(pending_from_groups(&groups, 0));
+                restore_pending_thumb_upserts(restore);
+                return Ok(written);
             }
+            let end = (offset + THUMB_UPSERT_TX_CHUNK).min(thumbs.len());
+            match flush_library_thumb_upserts(&library_id, &current_library, &thumbs[offset..end]) {
+                Ok((ok, skipped)) => {
+                    written += ok;
+                    if skipped > 0 {
+                        crate::t_log::lap_warn!(
+                            "thumb upsert skipped {skipped} rows whose file no longer exists"
+                        );
+                    }
+                }
+                Err(error) => {
+                    let mut restore: Vec<PendingThumbUpsert> = thumbs[offset..]
+                        .iter()
+                        .map(|thumb| PendingThumbUpsert {
+                            library_id: library_id.clone(),
+                            thumb: thumb.clone(),
+                        })
+                        .collect();
+                    restore.extend(pending_from_groups(&groups, 0));
+                    restore_pending_thumb_upserts(restore);
+                    return Err(error);
+                }
+            }
+            offset = end;
         }
     }
     Ok(written)

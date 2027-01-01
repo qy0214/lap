@@ -30,7 +30,7 @@ use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
@@ -62,6 +62,22 @@ pub(crate) mod folder_sync;
 // Bounded parallel metadata parsing for new scan files.
 pub(crate) mod scan_pipeline;
 // Thumbnail storage and cache maintenance, split out to keep this module navigable.
+mod maintenance;
+mod query_cache;
+pub use maintenance::*;
+pub(crate) use maintenance::run_pragma_optimize_at;
+pub(crate) use query_cache::{
+    cached_group_query_at, cached_live_companions_at, cached_query_count_at,
+    cached_timeline_at, cached_visible_counts_at, clear_query_caches, store_group_query_at,
+    store_live_companions_at, store_query_count_at, store_timeline_at, store_visible_counts_at,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use query_cache::{
+    RevisionCache, COUNT_QUERY_CACHE, COUNT_QUERY_CACHE_LIMIT, GROUP_QUERY_CACHE,
+    GROUP_QUERY_CACHE_LIMIT, LIVE_COMPANION_CACHE, TIMELINE_QUERY_CACHE,
+    TIMELINE_QUERY_CACHE_LIMIT, VISIBLE_COUNT_CACHE, VISIBLE_COUNT_CACHE_LIMIT,
+};
 mod thumb;
 pub(crate) use thumb::{
     flush_pending_thumb_upserts, pending_thumb_upsert_count, THUMB_UPSERT_FLUSH_INTERVAL_MS,
@@ -1526,99 +1542,166 @@ pub(crate) type FileGps = (Option<f64>, Option<f64>, Option<f64>);
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AFile {
     // e_* stores extracted source metadata, not exclusively EXIF.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>, // unique id (autoincrement by db)
     pub folder_id: i64,  // folder id (from folders table)
 
     // file basic info
     pub name: String,                 // file name
+    /// Not rendered by the list/webview payload; skipped to shrink IPC JSON.
+    #[serde(skip_serializing)]
     pub name_pinyin: Option<String>,  // file name pinyin(for sort)
     pub size: i64,                    // physical file size
     #[serde(default)]
     pub companion_size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_type: Option<i64>,       // file type (0: all, 1: image, 2: video, 3: audio, 4: other)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub format_label: Option<String>, // normalized file format label (from file content)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,      // file create timestamp
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub modified_at: Option<i64>,     // file modified timestamp
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inode: Option<i64>,           // filesystem inode (for rename detection)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub taken_date: Option<i64>,      // taken date timestamp (e_date_time || modified_at)
 
     // Image/video properties
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,    // image/video width
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,   // image/video height
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>, // video duration
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icc_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color_space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u16>,
 
     // extra info
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_favorite: Option<bool>, // is favorite
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rating: Option<i32>,       // 0-5 stars
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub culling_flag: Option<i32>, // 0: unreviewed, 1: pick, 2: reject
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rotate: Option<i32>,       // rotate angle (0, 90, 180, 270)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comments: Option<String>,  // comments
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_tags: Option<bool>,    // has tags
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_faces: Option<i32>,    // has faces (0: unprocessed, 1: has faces, 2: no faces)
 
     // Camera and lens metadata (legacy e_* names)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_make: Option<String>,  // camera make
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_model: Option<String>, // camera model
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_lens_make: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_lens_model: Option<String>,
 
     // Capture metadata (legacy e_* names)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_date_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_exposure_bias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_exposure_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_f_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_focal_length: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_iso_speed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_flash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_orientation: Option<u32>,
 
     // Descriptive metadata (effective values; may come from EXIF, IPTC or XMP)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_headline: Option<String>,
+    /// Not rendered by the list/webview payload; skipped to shrink IPC JSON.
+    #[serde(skip_serializing)]
     pub e_description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_artist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_copyright: Option<String>,
 
     // Source software metadata
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_software: Option<String>,
 
     // gps info
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gps_latitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gps_longitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gps_altitude: Option<f64>,
 
     // geo info (from http://www.geonames.org/)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub geo_name: Option<String>,   // Location name
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub geo_admin1: Option<String>, // Administrative district 1
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub geo_admin2: Option<String>, // Administrative district 2
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub geo_cc: Option<String>,     // Country code
 
     // IPTC Core structured location metadata
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_sublocation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_city: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub e_country_code: Option<String>,
 
     // output only
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,          // file path (for webview)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub album_id: Option<i64>,              // album id (for webview)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub album_name: Option<String>,         // album name (for webview)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_thumbnail: Option<bool>,        // has thumbnail (for webview)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_collections: Option<bool>,      // belongs to one or more collections
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_embedding: Option<bool>,        // has embedding (for webview)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_scan_time: Option<i64>,        // last scan timestamp
+    /// Not rendered by the list/webview payload; skipped to shrink IPC JSON.
+    #[serde(skip_serializing)]
     pub content_identifier: Option<String>, // Apple Live Photo content identifier
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub media_subtype: Option<String>,      // live_photo, motion_photo, raw_jpeg_pair, ...
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub live_photo_video_id: Option<i64>,   // paired Live Photo MOV file id
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub live_photo_video_path: Option<String>, // paired Live Photo MOV path
     #[serde(default = "default_album_visible")]
     pub album_accessible: bool, // output-only; never controls catalog visibility
     #[serde(default = "default_album_visible")]
     pub album_visible: bool, // output-only: visibility under this album's filters
+    /// Not rendered by the list/webview payload; skipped to shrink IPC JSON.
+    #[serde(skip_serializing)]
     pub motion_photo_offset: Option<i64>,   // byte offset of embedded MP4 (Android Motion Photo)
     #[serde(default)]
     pub cloud_only: bool, // online-only placeholder when last scanned
@@ -2060,7 +2143,7 @@ impl ACollection {
 }
 
 /// Define the timeline marker struct for scrollbar markers
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ATimeLine {
     pub year: Option<i32>,
     pub month: Option<i32>,
@@ -2897,6 +2980,9 @@ pub fn checkpoint_and_mark_clean(path: &str) {
 /// Clean-exit hook: mark the current catalog clean and shrink its WAL.
 pub fn checkpoint_current_on_exit() {
     if let Ok(path) = t_storage::get_current_db_path() {
+        // Best-effort planner-statistics refresh before the final checkpoint so
+        // the next session starts with current PRAGMA optimize state.
+        let _ = run_pragma_optimize_at(&path);
         checkpoint_and_mark_clean(&path);
     }
 }
@@ -3011,159 +3097,6 @@ fn setup_conn(conn: &Connection) -> Result<(), String> {
     configure_write_connection(conn)
 }
 
-/// WAL size above which background maintenance starts passive checkpoints.
-pub const WAL_SOFT_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
-/// Backward-compatible alias for the soft checkpoint threshold.
-#[allow(dead_code)]
-pub const WAL_CHECKPOINT_THRESHOLD_BYTES: u64 = WAL_SOFT_CHECKPOINT_BYTES;
-/// WAL size above which idle maintenance tries to truncate the WAL file.
-pub const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
-/// WAL size above which background writes are paused until hysteresis clears.
-pub const WAL_HARD_PAUSE_BYTES: u64 = 512 * 1024 * 1024;
-/// SQLite's per-commit automatic checkpoint safety net.
-pub const WAL_AUTOCHECKPOINT_PAGES: i64 = 1000;
-/// Cadence of the resident WAL maintenance thread.
-pub const WAL_MAINTENANCE_TICK: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckpointMode {
-    Passive,
-    Truncate,
-}
-
-/// Pick the checkpoint mode for the current WAL size and foreground state.
-/// Small WALs are left alone; passive checkpoints run only when the foreground
-/// is idle; above the truncate threshold an active foreground still gets a
-/// non-blocking passive checkpoint rather than skipping maintenance entirely.
-pub fn plan_checkpoint(wal_bytes: u64, foreground_active: bool) -> Option<CheckpointMode> {
-    if wal_bytes < WAL_SOFT_CHECKPOINT_BYTES {
-        None
-    } else if wal_bytes >= WAL_TRUNCATE_THRESHOLD_BYTES {
-        if foreground_active {
-            Some(CheckpointMode::Passive)
-        } else {
-            Some(CheckpointMode::Truncate)
-        }
-    } else if foreground_active {
-        None
-    } else {
-        Some(CheckpointMode::Passive)
-    }
-}
-
-/// Hard-cap hysteresis for background writes: enter pause at the hard limit
-/// and stay paused until the WAL drains back to the soft threshold.
-pub fn next_background_pause(was_paused: bool, wal_bytes: u64) -> bool {
-    if wal_bytes >= WAL_HARD_PAUSE_BYTES {
-        true
-    } else if was_paused {
-        wal_bytes > WAL_SOFT_CHECKPOINT_BYTES
-    } else {
-        false
-    }
-}
-
-static BACKGROUND_WRITES_PAUSED: AtomicBool = AtomicBool::new(false);
-
-pub fn background_writes_paused() -> bool {
-    BACKGROUND_WRITES_PAUSED.load(Ordering::Relaxed)
-}
-
-pub fn set_background_writes_paused(paused: bool) {
-    BACKGROUND_WRITES_PAUSED.store(paused, Ordering::Relaxed);
-}
-
-/// Size of the current catalog's `-wal` sidecar, or 0 when absent/unavailable.
-pub fn wal_size_bytes() -> u64 {
-    match current_catalog_path() {
-        Ok(path) => fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len()),
-        Err(_) => 0,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckpointOutcome {
-    /// Not attempted: foreground work is active or the WAL is under threshold.
-    Skipped,
-    /// Passive checkpoint finished (busy means a reader held a snapshot).
-    Checkpointed {
-        busy: bool,
-        log: i64,
-        checkpointed: i64,
-    },
-    /// The checkpoint could not acquire the database lock right now.
-    Busy,
-}
-
-fn current_catalog_path() -> Result<String, String> {
-    #[cfg(test)]
-    if let Some(path) = TEST_DB_PATH.with(|path| path.borrow().clone()) {
-        return Ok(path);
-    }
-    t_storage::get_current_db_path().map_err(|e| format!("Failed to get the database file path: {e}"))
-}
-
-/// Execute a PASSIVE or TRUNCATE checkpoint on the current catalog with a
-/// short busy timeout; lock contention is reported as `Busy` rather than an
-/// error. Checkpoints run on their own connection and never hold the pool lock.
-pub fn checkpoint_with_mode(mode: CheckpointMode) -> Result<CheckpointOutcome, String> {
-    let path = current_catalog_path()?;
-    if !Path::new(&path).exists() {
-        return Ok(CheckpointOutcome::Skipped);
-    }
-    let conn = match Connection::open(&path) {
-        Ok(conn) => conn,
-        Err(error) => return Err(format!("Failed to open database for checkpoint: {error}")),
-    };
-    let _ = conn.busy_timeout(Duration::from_millis(250));
-    let statement = match mode {
-        CheckpointMode::Passive => "PRAGMA wal_checkpoint(PASSIVE)",
-        CheckpointMode::Truncate => "PRAGMA wal_checkpoint(TRUNCATE)",
-    };
-    let result = conn.query_row(statement, [], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    });
-    match result {
-        Ok((busy, log, checkpointed)) => Ok(CheckpointOutcome::Checkpointed {
-            busy: busy != 0,
-            log,
-            checkpointed,
-        }),
-        Err(error) => {
-            let message = error.to_string().to_ascii_lowercase();
-            if message.contains("busy") || message.contains("locked") {
-                Ok(CheckpointOutcome::Busy)
-            } else {
-                Err(format!("wal checkpoint failed: {error}"))
-            }
-        }
-    }
-}
-
-/// Checkpoint the WAL only when it is safe: foreground heavy queries are idle
-/// (unless `force`) and the WAL has crossed the threshold (unless `force`).
-/// Uses `plan_checkpoint` so a large WAL still gets a non-blocking PASSIVE
-/// checkpoint while the foreground is busy. `force` always runs PASSIVE.
-pub fn checkpoint_if_idle(force: bool) -> Result<CheckpointOutcome, String> {
-    let path = current_catalog_path()?;
-    if !Path::new(&path).exists() {
-        return Ok(CheckpointOutcome::Skipped);
-    }
-    if force {
-        return checkpoint_with_mode(CheckpointMode::Passive);
-    }
-    let wal_size = fs::metadata(format!("{path}-wal")).map_or(0, |meta| meta.len());
-    let active = crate::t_query_timing::foreground_query_active();
-    match plan_checkpoint(wal_size, active) {
-        None => Ok(CheckpointOutcome::Skipped),
-        Some(mode) => checkpoint_with_mode(mode),
-    }
-}
-
 fn create_conn() -> Result<(String, Connection), String> {
     let path = t_storage::get_current_db_path()
         .map_err(|e| format!("Failed to get the database file path: {e}"))?;
@@ -3174,85 +3107,6 @@ fn create_conn() -> Result<(String, Connection), String> {
 }
 
 static CATALOG_REVISION: AtomicU64 = AtomicU64::new(1);
-pub(crate) const GROUP_QUERY_CACHE_LIMIT: usize = 16;
-pub(crate) const COUNT_QUERY_CACHE_LIMIT: usize = 64;
-pub(crate) const VISIBLE_COUNT_CACHE_LIMIT: usize = 16;
-
-/// Bounded cache whose entries are tagged with `(db_key, revision, key)`.
-/// A catalog write bumps the revision, which logically invalidates every
-/// older entry without clearing memory (the next insert naturally evicts the
-/// oldest entry). Access is serialised by the `Mutex` wrapping each cache;
-/// callers clone the value out and never hold the lock while running SQL.
-pub(crate) struct RevisionCache<T> {
-    entries: Vec<(String, u64, String, T)>,
-    limit: usize,
-    hits: u64,
-    misses: u64,
-}
-
-impl<T> RevisionCache<T> {
-    pub(crate) const fn new(limit: usize) -> Self {
-        Self { entries: Vec::new(), limit, hits: 0, misses: 0 }
-    }
-
-    /// Look up an entry; a hit moves it to the most-recent position.
-    pub(crate) fn get(&mut self, db_key: &str, revision: u64, key: &str) -> Option<&T> {
-        let found = self
-            .entries
-            .iter()
-            .position(|(db, rev, k, _)| db == db_key && *rev == revision && k == key);
-        match found {
-            Some(pos) => {
-                let entry = self.entries.remove(pos);
-                self.entries.push(entry);
-                self.hits += 1;
-                self.entries.last().map(|entry| &entry.3)
-            }
-            None => {
-                self.misses += 1;
-                None
-            }
-        }
-    }
-
-    pub(crate) fn insert(&mut self, db_key: String, revision: u64, key: String, value: T) {
-        if self.limit == 0 {
-            return;
-        }
-        self.entries
-            .retain(|(db, _, k, _)| !(db == &db_key && k == &key));
-        while self.entries.len() >= self.limit {
-            self.entries.remove(0);
-        }
-        self.entries.push((db_key, revision, key, value));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hits(&self) -> u64 {
-        self.hits
-    }
-
-    #[cfg(test)]
-    pub(crate) fn misses(&self) -> u64 {
-        self.misses
-    }
-}
-
-pub(crate) static GROUP_QUERY_CACHE: Mutex<RevisionCache<Vec<QueryGroup>>> =
-    Mutex::new(RevisionCache::new(GROUP_QUERY_CACHE_LIMIT));
-pub(crate) static COUNT_QUERY_CACHE: Mutex<RevisionCache<(i64, i64)>> =
-    Mutex::new(RevisionCache::new(COUNT_QUERY_CACHE_LIMIT));
-pub(crate) static VISIBLE_COUNT_CACHE: Mutex<RevisionCache<LibraryVisibleCounts>> =
-    Mutex::new(RevisionCache::new(VISIBLE_COUNT_CACHE_LIMIT));
 
 /// Monotonic catalog revision; bumped after any write that can change which
 /// files or groups a query returns.
@@ -3273,89 +3127,25 @@ pub(crate) fn catalog_db_key() -> String {
 }
 
 /// Drop idle pooled connections so SQLite can reclaim WAL frames, without
-/// touching query/visibility caches or search-index metadata.
+/// touching query/visibility caches or search-index metadata. Two warm
+/// connections are kept so the next query does not reopen the catalog.
+pub(crate) const POOL_WARM_KEEP: usize = 2;
+
 pub(crate) fn release_idle_connections() {
     if let Ok(mut pool) = CONN_POOL.lock() {
-        pool.clear();
+        if pool.len() > POOL_WARM_KEEP {
+            let excess = pool.len() - POOL_WARM_KEEP;
+            pool.drain(0..excess);
+        }
     }
 }
 
 pub(crate) fn clear_conn_pool() {
-    release_idle_connections();
-    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
-        cache.clear();
+    if let Ok(mut pool) = CONN_POOL.lock() {
+        pool.clear();
     }
-    if let Ok(mut cache) = COUNT_QUERY_CACHE.lock() {
-        cache.clear();
-    }
-    if let Ok(mut cache) = VISIBLE_COUNT_CACHE.lock() {
-        cache.clear();
-    }
+    clear_query_caches();
     invalidate_search_index_cache();
-}
-
-/// Group rows cache, keyed by `(db_key, revision, normalized params)`.
-pub(crate) fn cached_group_query_at(db_key: &str, revision: u64, key: &str) -> Option<Vec<QueryGroup>> {
-    GROUP_QUERY_CACHE
-        .lock()
-        .ok()
-        .and_then(|mut cache| cache.get(db_key, revision, key).cloned())
-}
-
-pub(crate) fn store_group_query_at(db_key: &str, revision: u64, key: String, groups: Vec<QueryGroup>) {
-    // Never write a result computed under an older revision as if it were
-    // fresh: compare under the cache lock so a concurrent bump cannot land
-    // between the check and the insert.
-    if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
-        if catalog_revision() != revision {
-            return;
-        }
-        cache.insert(db_key.to_string(), revision, key, groups);
-    }
-}
-
-/// `(count, sum)` cache for the current query parameters.
-pub(crate) fn cached_query_count_at(db_key: &str, revision: u64, key: &str) -> Option<(i64, i64)> {
-    COUNT_QUERY_CACHE
-        .lock()
-        .ok()
-        .and_then(|mut cache| cache.get(db_key, revision, key).copied())
-}
-
-pub(crate) fn store_query_count_at(db_key: &str, revision: u64, key: String, value: (i64, i64)) {
-    if let Ok(mut cache) = COUNT_QUERY_CACHE.lock() {
-        if catalog_revision() != revision {
-            return;
-        }
-        cache.insert(db_key.to_string(), revision, key, value);
-    }
-}
-
-/// Sidebar visible counts for the current library (includes the "today"
-/// bucket, so the key carries the local date).
-pub(crate) fn cached_visible_counts_at(
-    db_key: &str,
-    revision: u64,
-    key: &str,
-) -> Option<LibraryVisibleCounts> {
-    VISIBLE_COUNT_CACHE
-        .lock()
-        .ok()
-        .and_then(|mut cache| cache.get(db_key, revision, key).cloned())
-}
-
-pub(crate) fn store_visible_counts_at(
-    db_key: &str,
-    revision: u64,
-    key: String,
-    value: LibraryVisibleCounts,
-) {
-    if let Ok(mut cache) = VISIBLE_COUNT_CACHE.lock() {
-        if catalog_revision() != revision {
-            return;
-        }
-        cache.insert(db_key.to_string(), revision, key, value);
-    }
 }
 
 /// Cached answer of "does the current catalog have the FTS5 search index",
@@ -6258,7 +6048,8 @@ mod wal_tests {
         );
         assert_eq!(
             plan_checkpoint(WAL_SOFT_CHECKPOINT_BYTES, true),
-            None
+            Some(CheckpointMode::Passive),
+            "PASSIVE never blocks readers, so it is allowed while browsing"
         );
         assert_eq!(
             plan_checkpoint(WAL_TRUNCATE_THRESHOLD_BYTES, false),
@@ -6323,7 +6114,11 @@ mod wal_tests {
             ));
         }
         release_idle_connections();
-        assert!(CONN_POOL.lock().unwrap().is_empty(), "idle pool should be closed");
+        assert_eq!(
+            CONN_POOL.lock().unwrap().len(),
+            1,
+            "release_idle_connections keeps warm connections up to POOL_WARM_KEEP"
+        );
         assert_eq!(
             GROUP_QUERY_CACHE.lock().unwrap().len(),
             1,
@@ -6335,6 +6130,7 @@ mod wal_tests {
             "release_idle_connections must keep SEARCH_INDEX_CACHE"
         );
         clear_conn_pool();
+        assert!(CONN_POOL.lock().unwrap().is_empty(), "clear_conn_pool closes every connection");
         assert_eq!(GROUP_QUERY_CACHE.lock().unwrap().len(), 0);
         assert!(SEARCH_INDEX_CACHE.lock().unwrap().is_none());
     }

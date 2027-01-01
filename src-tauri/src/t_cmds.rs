@@ -1799,15 +1799,20 @@ pub async fn get_query_count_and_sum(
 
 /// get query time line
 #[tauri::command]
-pub async fn get_query_time_line(params: QueryParams) -> Result<Vec<ATimeLine>, String> {
+pub async fn get_query_time_line(
+    params: QueryParams,
+    request_id: Option<String>,
+) -> Result<Option<Vec<ATimeLine>>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "query_timeline",
             crate::t_query_timing::query_params_summary(&params),
         );
-        let result = AFile::get_query_time_line(&params)
+        let result = AFile::get_query_time_line_cancellable(&params, cancel)
             .map_err(|e| format!("Error while getting query timeline: {e}"))?;
-        scope.finish(result.len());
+        scope.finish(result.as_ref().map_or(0, Vec::len));
         Ok(result)
     })
     .await
@@ -1958,16 +1963,19 @@ pub async fn get_library_visible_counts(id: Option<String>) -> Result<t_sqlite::
 pub async fn get_query_file_position(
     params: QueryParams,
     file_id: i64,
+    request_id: Option<String>,
 ) -> Result<Option<i64>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "query_file_position",
             crate::t_query_timing::query_params_summary(&params),
         );
-        let result = AFile::get_query_file_position(&params, file_id)
+        let result = AFile::get_query_file_position_cancellable(&params, file_id, cancel)
             .map_err(|e| format!("Error while getting query file position: {e}"))?;
         scope.finish(usize::from(result.is_some()));
-        Ok(result)
+        Ok(result.flatten())
     })
     .await
     .map_err(|e| format!("Query file position task failed: {e}"))?
@@ -2131,15 +2139,20 @@ pub async fn get_smart_query_count_and_sum(params: SmartQueryParams) -> Result<(
 }
 
 #[tauri::command]
-pub async fn get_smart_query_time_line(params: SmartQueryParams) -> Result<Vec<ATimeLine>, String> {
+pub async fn get_smart_query_time_line(
+    params: SmartQueryParams,
+    request_id: Option<String>,
+) -> Result<Option<Vec<ATimeLine>>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let scope = crate::t_query_timing::begin(
             "smart_query_timeline",
             format!("groupBy={} sortType={}", params.group_by, params.sort_type),
         );
-        let result = AFile::get_smart_query_time_line(&params)
+        let result = AFile::get_smart_query_time_line_cancellable(&params, cancel)
             .map_err(|e| format!("Error while getting smart query timeline: {e}"))?;
-        scope.finish(result.len());
+        scope.finish(result.as_ref().map_or(0, Vec::len));
         Ok(result)
     })
     .await

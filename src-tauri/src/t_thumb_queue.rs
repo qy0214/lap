@@ -4,6 +4,11 @@
 //! fit in the in-memory queue are persisted to `thumb_backfill_queue` and
 //! loaded back in batches by idle workers. Jobs are de-duplicated by
 //! `(library_id, file_id)`.
+//!
+//! Round3: interactive thumbnail requests have their own worker and wake
+//! channel so background scans cannot queue ahead of what the user is looking
+//! at; busy work is re-scheduled with a delay and parked on a condition
+//! variable instead of sleeping inside the worker.
 
 use crate::t_raw_display::{RawDisplayOptions, RawPreviewMode};
 use crate::t_sqlite::{AFile, AThumb, Album, ThumbBackfill, ThumbBackfillRow};
@@ -16,6 +21,10 @@ const MAX_QUEUE: usize = 4096;
 const REFILL_BATCH: usize = 1024;
 const EVENT_BATCH_SIZE: usize = 32;
 const EVENT_BATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// Delay before a folder-sync job that hit the library write guard is retried.
+const FOLDER_SYNC_BUSY_RETRY: Duration = Duration::from_millis(120);
+/// Delay before a paused background thumbnail job is considered again.
+const PAUSED_RETRY_DELAY: Duration = Duration::from_millis(150);
 
 /// Queue ordering. Lower discriminant runs first; jobs with equal priority are
 /// served FIFO within their bucket.
@@ -122,6 +131,9 @@ fn options_from_row(row: &ThumbBackfillRow) -> RawDisplayOptions {
 
 struct QueueState {
     jobs: [VecDeque<ThumbnailJob>; PRIORITY_BUCKETS],
+    /// Jobs waiting for a retry time (busy lock / WAL pause). The dedupe key
+    /// stays in `scheduled` so no duplicate is enqueued while waiting.
+    delayed: Vec<(Instant, ThumbnailJob)>,
     scheduled: HashSet<(String, i64)>,
     dropped: u64,
 }
@@ -130,13 +142,18 @@ impl QueueState {
     fn new() -> Self {
         Self {
             jobs: std::array::from_fn(|_| VecDeque::new()),
+            delayed: Vec::new(),
             scheduled: HashSet::new(),
             dropped: 0,
         }
     }
 
     fn len(&self) -> usize {
-        self.jobs.iter().map(VecDeque::len).sum()
+        self.jobs.iter().map(VecDeque::len).sum::<usize>() + self.delayed.len()
+    }
+
+    fn has_delayed(&self) -> bool {
+        !self.delayed.is_empty()
     }
 
     fn push(&mut self, job: ThumbnailJob) {
@@ -147,6 +164,7 @@ impl QueueState {
         self.jobs[job.priority.index()].push_front(job);
     }
 
+    #[cfg(test)]
     fn pop_next(&mut self) -> Option<ThumbnailJob> {
         for bucket in &mut self.jobs {
             if let Some(job) = bucket.pop_front() {
@@ -155,14 +173,68 @@ impl QueueState {
         }
         None
     }
+
+    /// Pop the next job this worker role is allowed to run. The interactive
+    /// worker only serves the interactive bucket; background workers never
+    /// hold an interactive slot.
+    fn pop_next_for(&mut self, interactive_only: bool) -> Option<ThumbnailJob> {
+        if interactive_only {
+            return self.jobs[ThumbPriority::Interactive.index()].pop_front();
+        }
+        for bucket in &mut self.jobs[1..] {
+            if let Some(job) = bucket.pop_front() {
+                return Some(job);
+            }
+        }
+        None
+    }
+
+    /// Move retry-due jobs back to the front of their priority bucket. Returns
+    /// whether any background job became runnable so other workers can be woken.
+    fn promote_ready_delayed(&mut self, now: Instant) -> bool {
+        if self.delayed.is_empty() {
+            return false;
+        }
+        let mut promoted_background = false;
+        let mut keep = Vec::with_capacity(self.delayed.len());
+        let delayed = std::mem::take(&mut self.delayed);
+        for (ready_at, job) in delayed {
+            if ready_at <= now {
+                if job.priority != ThumbPriority::Interactive {
+                    promoted_background = true;
+                }
+                self.jobs[job.priority.index()].push_front(job);
+            } else {
+                keep.push((ready_at, job));
+            }
+        }
+        self.delayed = keep;
+        promoted_background
+    }
+
+    fn next_delayed_wait(&self, now: Instant, default: Duration) -> Duration {
+        self.delayed
+            .iter()
+            .map(|(ready_at, _)| ready_at.saturating_duration_since(now))
+            .min()
+            .map_or(default, |wait| wait.min(default))
+    }
 }
 
-type JobQueue = (Mutex<QueueState>, Condvar);
+struct QueueSignal {
+    background: Condvar,
+    interactive: Condvar,
+}
+
+type JobQueue = (Mutex<QueueState>, QueueSignal);
 
 static QUEUE: LazyLock<JobQueue> = LazyLock::new(|| {
     (
         Mutex::new(QueueState::new()),
-        Condvar::new(),
+        QueueSignal {
+            background: Condvar::new(),
+            interactive: Condvar::new(),
+        },
     )
 });
 static STARTED: Once = Once::new();
@@ -195,6 +267,19 @@ fn lock_queue() -> MutexGuard<'static, QueueState> {
     }
 }
 
+fn notify_for_priority(priority: ThumbPriority) {
+    if priority == ThumbPriority::Interactive {
+        QUEUE.1.interactive.notify_one();
+    } else {
+        QUEUE.1.background.notify_one();
+    }
+}
+
+fn notify_all_workers() {
+    QUEUE.1.background.notify_all();
+    QUEUE.1.interactive.notify_all();
+}
+
 fn push_job(state: &mut QueueState, job: ThumbnailJob, max_queue: usize) -> EnqueueResult {
     let key = job.key();
     if state.scheduled.contains(&key) {
@@ -203,7 +288,10 @@ fn push_job(state: &mut QueueState, job: ThumbnailJob, max_queue: usize) -> Enqu
     if state.len() >= max_queue {
         state.dropped += 1;
         if state.dropped == 1 || state.dropped.is_multiple_of(1000) {
-            eprintln!("[thumb-queue] full, moving overflow to backfill queue ({})", state.dropped);
+            crate::t_log::lap_warn!(
+                "[thumb-queue] full, moving overflow to backfill queue ({})",
+                state.dropped
+            );
         }
         return EnqueueResult::Full(job);
     }
@@ -224,18 +312,47 @@ fn push_priority(state: &mut QueueState, job: ThumbnailJob) -> bool {
     true
 }
 
+fn reinsert_delayed(job: ThumbnailJob, delay: Duration) {
+    let priority = job.priority;
+    {
+        let mut state = lock_queue();
+        // The caller dropped its ScheduledGuard, so re-register the dedupe key.
+        state.scheduled.insert(job.key());
+        state.delayed.push((Instant::now() + delay, job));
+    }
+    notify_for_priority(priority);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerRole {
+    Interactive,
+    Background,
+}
+
 fn start_workers(app: &AppHandle) {
     STARTED.call_once(|| {
         let cores = std::thread::available_parallelism()
             .map_or(4, std::num::NonZero::get);
         let workers = (cores.saturating_mul(7) / 10).clamp(2, 16);
-        for index in 0..workers {
+        // One dedicated interactive worker keeps already-requested thumbnails
+        // from waiting behind a long background folder-sync / scan backlog.
+        {
+            let app = app.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("lap-thumb-interactive".to_string())
+                .spawn(move || worker(app, WorkerRole::Interactive))
+            {
+                crate::t_log::lap_warn!("[thumb-queue] could not start interactive worker: {error}");
+            }
+        }
+        let background_workers = workers.saturating_sub(1).max(1);
+        for index in 0..background_workers {
             let app = app.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name(format!("lap-thumb-{index}"))
-                .spawn(move || worker(app))
+                .spawn(move || worker(app, WorkerRole::Background))
             {
-                eprintln!("[thumb-queue] could not start worker {index}: {error}");
+                crate::t_log::lap_warn!("[thumb-queue] could not start worker {index}: {error}");
             }
         }
     });
@@ -243,12 +360,13 @@ fn start_workers(app: &AppHandle) {
 
 pub(crate) fn enqueue(app: &AppHandle, job: ThumbnailJob) -> EnqueueResult {
     start_workers(app);
+    let priority = job.priority;
     let result = {
         let mut state = lock_queue();
         push_job(&mut state, job, MAX_QUEUE)
     };
     if matches!(result, EnqueueResult::Queued) {
-        QUEUE.1.notify_one();
+        notify_for_priority(priority);
     }
     result
 }
@@ -263,7 +381,7 @@ pub(crate) fn enqueue_priority(app: &AppHandle, job: ThumbnailJob) -> bool {
         push_priority(&mut state, job)
     };
     if accepted {
-        QUEUE.1.notify_all();
+        notify_all_workers();
     }
     accepted
 }
@@ -271,7 +389,7 @@ pub(crate) fn enqueue_priority(app: &AppHandle, job: ThumbnailJob) -> bool {
 pub(crate) fn persist_backlog(jobs: &[ThumbnailJob]) -> Result<(), String> {
     let rows: Vec<ThumbBackfillRow> = jobs.iter().map(ThumbnailJob::to_backfill_row).collect();
     ThumbBackfill::insert_batch(&rows)?;
-    QUEUE.1.notify_all();
+    notify_all_workers();
     Ok(())
 }
 
@@ -289,7 +407,7 @@ fn refill_backlog() -> bool {
     let rows = match ThumbBackfill::take_batch(&library_id, capacity.min(REFILL_BATCH)) {
         Ok(rows) => rows,
         Err(error) => {
-            eprintln!("[thumb-queue] failed to read backfill queue: {error}");
+            crate::t_log::lap_warn!("[thumb-queue] failed to read backfill queue: {error}");
             return false;
         }
     };
@@ -302,7 +420,7 @@ fn refill_backlog() -> bool {
         match AFile::get_thumb_file_info_batch(&file_ids) {
         Ok(infos) => infos,
         Err(error) => {
-            eprintln!("[thumb-queue] failed to load backfill file info: {error}");
+            crate::t_log::lap_warn!("[thumb-queue] failed to load backfill file info: {error}");
             return false;
         }
     };
@@ -354,41 +472,63 @@ fn refill_backlog() -> bool {
         added += 1;
     }
     if added > 0 {
-        QUEUE.1.notify_all();
+        QUEUE.1.background.notify_all();
         true
     } else {
         false
     }
 }
 
-fn try_take_next_job() -> Option<ThumbnailJob> {
-    let mut state = lock_queue();
-    state.pop_next()
-}
-
-/// Take the next job in priority order, waiting at most `timeout` for one to
-/// arrive. Returns `None` when the timeout elapses so workers can flush
+/// Take the next job for the worker's role, waiting at most `timeout` for one
+/// to arrive. Returns `None` when the timeout elapses so workers can flush
 /// pending thumbnail_ready events even without new jobs.
-fn next_job_timeout(timeout: Duration) -> Option<ThumbnailJob> {
+fn next_job_timeout(role: WorkerRole, timeout: Duration) -> Option<ThumbnailJob> {
+    let interactive_only = role == WorkerRole::Interactive;
     loop {
-        if let Some(job) = try_take_next_job() {
-            return Some(job);
+        {
+            let mut state = lock_queue();
+            let promoted = state.promote_ready_delayed(Instant::now());
+            if let Some(job) = state.pop_next_for(interactive_only) {
+                return Some(job);
+            }
+            if promoted {
+                drop(state);
+                QUEUE.1.background.notify_all();
+            }
         }
-        if refill_backlog() {
+        if !interactive_only && refill_backlog() {
             continue;
         }
         let mut state = lock_queue();
-        if let Some(job) = state.pop_next() {
+        state.promote_ready_delayed(Instant::now());
+        if let Some(job) = state.pop_next_for(interactive_only) {
             return Some(job);
         }
-        let (mut state, wait) = match QUEUE.1.wait_timeout(state, timeout) {
-            Ok(result) => result,
-            Err(poisoned) => poisoned.into_inner(),
+        let wait_timeout = if interactive_only {
+            timeout
+        } else {
+            state.next_delayed_wait(Instant::now(), timeout)
         };
-        if let Some(job) = state.pop_next() {
+        let (mut state, wait) = if interactive_only {
+            match QUEUE.1.interactive.wait_timeout(state, wait_timeout) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        } else {
+            match QUEUE.1.background.wait_timeout(state, wait_timeout) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        };
+        state.promote_ready_delayed(Instant::now());
+        if let Some(job) = state.pop_next_for(interactive_only) {
             return Some(job);
         }
         if wait.timed_out() {
+            // A delayed retry may be due now; keep looping until it is served.
+            if !interactive_only && state.has_delayed() {
+                continue;
+            }
             return None;
         }
     }
@@ -525,21 +665,25 @@ impl PendingThumbEvents {
     }
 }
 
-fn worker(app: AppHandle) {
+fn worker(app: AppHandle, role: WorkerRole) {
     let mut pending = PendingThumbEvents::default();
+    let mut pacer = crate::t_background_pacer::BackgroundPacer::new(Duration::ZERO);
     loop {
-        let wait = if crate::t_sqlite::pending_thumb_upsert_count() > 0 {
-            pending.next_wait().min(std::time::Duration::from_millis(
+        let flush_pending_upserts = role == WorkerRole::Background
+            && crate::t_sqlite::pending_thumb_upsert_count() > 0;
+        let wait = if flush_pending_upserts {
+            pending.next_wait().min(Duration::from_millis(
                 crate::t_sqlite::THUMB_UPSERT_FLUSH_INTERVAL_MS,
             ))
         } else {
             pending.next_wait()
         };
-        let Some(job) = next_job_timeout(wait) else {
-            // Idle tick: flush batched thumbnail metadata.
-            if crate::t_sqlite::pending_thumb_upsert_count() > 0 {
+        let Some(job) = next_job_timeout(role, wait) else {
+            // Idle tick: background workers flush batched thumbnail metadata;
+            // the interactive worker only flushes its own event batch.
+            if flush_pending_upserts {
                 if let Err(error) = crate::t_sqlite::flush_pending_thumb_upserts() {
-                    crate::t_log::lap_warn!("thumb upsert flush failed: {error}");
+                    crate::t_log::lap_warn!("[thumb-queue] thumb upsert flush failed: {error}");
                 }
             }
             pending.flush_if_due(&app);
@@ -547,68 +691,95 @@ fn worker(app: AppHandle) {
         };
         // Background thumbnails yield to foreground queries and to the WAL
         // hard pause; Interactive requests are never paced.
-        if job.priority != ThumbPriority::Interactive
-            && crate::t_background_pacer::should_pace_background()
-        {
-            let resumed = crate::t_background_pacer::wait_while_background_paused(
-                std::time::Duration::from_millis(250),
-            );
-            if !resumed || crate::t_sqlite::background_writes_paused() {
-                let key = job.key();
-                let mut state = lock_queue();
-                state.scheduled.remove(&key);
-                let _ = push_priority(&mut state, job);
-                drop(state);
-                QUEUE.1.notify_one();
+        if job.priority != ThumbPriority::Interactive {
+            let mut defer = false;
+            if crate::t_sqlite::background_writes_paused() {
+                let resumed = crate::t_background_pacer::wait_while_background_paused(
+                    Duration::from_millis(250),
+                );
+                if !resumed || crate::t_sqlite::background_writes_paused() {
+                    defer = true;
+                }
+            }
+            if !defer && should_wait_for_foreground() {
+                // Stateful pacing wait parks on the pacing signal rather than
+                // sleeping blindly; it returns early when the UI goes idle.
+                pacer.wait_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
+                if crate::t_sqlite::background_writes_paused() {
+                    defer = true;
+                }
+            }
+            if defer {
+                reinsert_delayed(job, PAUSED_RETRY_DELAY);
                 continue;
             }
-            let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
-            let delay = pacer.delay_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
-            }
         }
-        let _guard = ScheduledGuard { key: job.key() };
+        let retry_job = job.clone();
+        let guard = ScheduledGuard { key: job.key() };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process_job(job)
         }));
         match outcome {
-            Ok(Some(completion)) => {
+            Ok(JobOutcome::Done(Some(completion))) => {
+                drop(guard);
                 pending.push(completion);
                 pending.flush_if_due(&app);
             }
-            Ok(None) => {}
-            Err(_) => eprintln!("[thumb-queue] worker caught a panic; continuing"),
+            Ok(JobOutcome::Done(None)) => {
+                drop(guard);
+            }
+            Ok(JobOutcome::Busy) => {
+                // Requeue for a later retry instead of sleeping in the worker.
+                drop(guard);
+                reinsert_delayed(retry_job, FOLDER_SYNC_BUSY_RETRY);
+            }
+            Err(_) => {
+                drop(guard);
+                crate::t_log::lap_warn!("[thumb-queue] worker caught a panic; continuing");
+            }
         }
     }
 }
 
-fn process_job(job: ThumbnailJob) -> Option<JobCompletion> {
+fn should_wait_for_foreground() -> bool {
+    crate::t_query_timing::foreground_query_active()
+}
+
+enum JobOutcome {
+    Done(Option<JobCompletion>),
+    Busy,
+}
+
+fn process_job(job: ThumbnailJob) -> JobOutcome {
     if matches!(job.kind, ThumbnailJobKind::FacePrewarm { .. }) {
         let generated = process_face_prewarm(&job);
         set_prewarm_failed(job.file_id, !generated);
-        return None;
+        return JobOutcome::Done(None);
     }
     let generated = match &job.kind {
         ThumbnailJobKind::ScanRefresh { thumbnail_size, options } => {
             process_scan_refresh(&job, *thumbnail_size, *options)
         }
         ThumbnailJobKind::FolderSync { orientation } => {
-            process_folder_sync(&job, *orientation)
+            match process_folder_sync(&job, *orientation) {
+                FolderSyncDecision::Busy => return JobOutcome::Busy,
+                FolderSyncDecision::Generated(true) => true,
+                FolderSyncDecision::Skip | FolderSyncDecision::Generated(false) => false,
+            }
         }
         ThumbnailJobKind::FacePrewarm { .. } => unreachable!(),
     };
     if !generated {
-        return None;
+        return JobOutcome::Done(None);
     }
-    Some(JobCompletion {
+    JobOutcome::Done(Some(JobCompletion {
         library_id: job.library_id,
         album_id: job.album_id,
         file_id: job.file_id,
         invalidate: job.invalidate,
         file_type: job.file_type,
         priority: job.priority,
-    })
+    }))
 }
 
 fn process_scan_refresh(
@@ -628,7 +799,7 @@ fn process_scan_refresh(
         match AThumb::refresh_file_and_thumbnail(job.file_id, thumbnail_size, options, false) {
             Ok((refresh, None)) if !refresh.skipped => Ok(Some(true)),
             Ok((_, Some(error))) | Err(error) => {
-                eprintln!("Failed to generate thumb for {}: {error}", job.file_path);
+                crate::t_log::lap_warn!("Failed to generate thumb for {}: {error}", job.file_path);
                 Ok(Some(false))
             }
             Ok(_) => Ok(None),
@@ -670,14 +841,14 @@ fn process_face_prewarm(job: &ThumbnailJob) -> bool {
             Ok(Some(thumb)) => Ok(thumb.thumb_data.is_some()),
             Ok(None) => Ok(false),
             Err(error) => {
-                eprintln!("Failed to prewarm thumb for {path}: {error}");
+                crate::t_log::lap_warn!("Failed to prewarm thumb for {path}: {error}");
                 Ok(false)
             }
         }
     });
     let generated = matches!(result, Ok(true));
     if !generated {
-        eprintln!("Failed to prewarm thumb for {}", job.file_path);
+        crate::t_log::lap_warn!("Failed to prewarm thumb for {}", job.file_path);
     }
     generated
 }
@@ -701,79 +872,82 @@ pub(crate) fn try_folder_sync_read_guard(
     }
 }
 
-fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> bool {
+/// Single folder-sync attempt. A busy library lock reports `Busy` and lets the
+/// worker re-schedule the job after [`FOLDER_SYNC_BUSY_RETRY`] instead of
+/// sleeping inside this function.
+fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> FolderSyncDecision {
     let job = job.clone();
-    loop {
-        let wait_start = Instant::now();
-        let decision = (|| -> Result<FolderSyncDecision, String> {
-            let lock_start = Instant::now();
-            // Thumbnail generation only needs the library read guard. The
-            // per-album sync lock is deliberately not taken here: a long
-            // background folder scan must not stall thumbnail progress.
-            let Some(_library_guard) = try_folder_sync_read_guard()? else {
-                return Ok(FolderSyncDecision::Busy);
-            };
-            if crate::t_config::current_library_id().as_deref()
-                != Ok(job.library_id.as_str())
-                || (job.album_id > 0
-                    && (crate::t_utils::album_removal_pending(job.album_id)
-                        || Album::get_album_by_id(job.album_id).is_err()
-                        || !AFile::is_album_visible(job.file_id)?))
-            {
-                return Ok(FolderSyncDecision::Skip);
-            }
-            crate::t_scan_timing::add_lock_us(
-                u64::try_from(lock_start.elapsed().as_micros()).unwrap_or(u64::MAX),
-            );
-            let thumb_start = Instant::now();
-            let thumb_result = AThumb::get_or_create_thumb(
-                job.file_id,
-                &job.file_path,
-                job.file_type,
-                orientation,
-                crate::t_utils::FOLDER_SYNC_THUMBNAIL_SIZE,
-                RawDisplayOptions::rendered_bright(),
-                false,
-                None,
-                None,
-                false,
-            );
-            crate::t_scan_timing::add_thumb_us(
-                u64::try_from(thumb_start.elapsed().as_micros()).unwrap_or(u64::MAX),
-            );
-            // Re-check visibility while still holding the library read guard so
-            // an album removal waiting on the write guard cannot interleave.
-            if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
-                return Ok(FolderSyncDecision::Skip);
-            }
-            match thumb_result {
-                Ok(Some(_)) => Ok(FolderSyncDecision::Generated(true)),
-                Ok(None) => Ok(FolderSyncDecision::Generated(false)),
-                Err(error) => {
-                    eprintln!("Failed to generate synced thumb for {}: {error}", job.file_path);
-                    Ok(FolderSyncDecision::Generated(false))
-                }
-            }
-        })();
-        match decision {
-            Ok(FolderSyncDecision::Busy) => {
-                crate::t_scan_timing::record_busy();
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(FolderSyncDecision::Generated(true)) => {
-                if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
-                    return false;
-                }
-                crate::t_scan_timing::record_task_done(wait_start);
-                return true;
-            }
-            Ok(FolderSyncDecision::Skip) | Ok(FolderSyncDecision::Generated(false)) => {
-                return false;
-            }
+    let wait_start = Instant::now();
+    let decision = (|| -> Result<FolderSyncDecision, String> {
+        let lock_start = Instant::now();
+        // Thumbnail generation only needs the library read guard. The
+        // per-album sync lock is deliberately not taken here: a long
+        // background folder scan must not stall thumbnail progress.
+        let Some(_library_guard) = try_folder_sync_read_guard()? else {
+            return Ok(FolderSyncDecision::Busy);
+        };
+        if crate::t_config::current_library_id().as_deref()
+            != Ok(job.library_id.as_str())
+            || (job.album_id > 0
+                && (crate::t_utils::album_removal_pending(job.album_id)
+                    || Album::get_album_by_id(job.album_id).is_err()
+                    || !AFile::is_album_visible(job.file_id)?))
+        {
+            return Ok(FolderSyncDecision::Skip);
+        }
+        crate::t_scan_timing::add_lock_us(
+            u64::try_from(lock_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+        let thumb_start = Instant::now();
+        let thumb_result = AThumb::get_or_create_thumb(
+            job.file_id,
+            &job.file_path,
+            job.file_type,
+            orientation,
+            crate::t_utils::FOLDER_SYNC_THUMBNAIL_SIZE,
+            RawDisplayOptions::rendered_bright(),
+            false,
+            None,
+            None,
+            false,
+        );
+        crate::t_scan_timing::add_thumb_us(
+            u64::try_from(thumb_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+        // Re-check visibility while still holding the library read guard so
+        // an album removal waiting on the write guard cannot interleave.
+        if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
+            return Ok(FolderSyncDecision::Skip);
+        }
+        match thumb_result {
+            Ok(Some(_)) => Ok(FolderSyncDecision::Generated(true)),
+            Ok(None) => Ok(FolderSyncDecision::Generated(false)),
             Err(error) => {
-                eprintln!("Failed to sync thumb for {}: {error}", job.file_path);
-                return false;
+                crate::t_log::lap_warn!(
+                    "Failed to generate synced thumb for {}: {error}",
+                    job.file_path
+                );
+                Ok(FolderSyncDecision::Generated(false))
             }
+        }
+    })();
+    match decision {
+        Ok(FolderSyncDecision::Busy) => {
+            crate::t_scan_timing::record_busy();
+            FolderSyncDecision::Busy
+        }
+        Ok(FolderSyncDecision::Generated(true)) => {
+            if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
+                return FolderSyncDecision::Generated(false);
+            }
+            crate::t_scan_timing::record_task_done(wait_start);
+            FolderSyncDecision::Generated(true)
+        }
+        Ok(FolderSyncDecision::Skip) => FolderSyncDecision::Skip,
+        Ok(FolderSyncDecision::Generated(false)) => FolderSyncDecision::Generated(false),
+        Err(error) => {
+            crate::t_log::lap_warn!("Failed to sync thumb for {}: {error}", job.file_path);
+            FolderSyncDecision::Generated(false)
         }
     }
 }

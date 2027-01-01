@@ -7,6 +7,8 @@
 //! private helpers they share with `t_sqlite` stay there and are `pub(crate)`.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension, ToSql};
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,9 @@ impl SearchScope {
         matches!(self, Self::Full | Self::FolderOnly)
     }
 }
+
+/// One timeline bucket row: (year, month, day, file count).
+type TimelineDayCount = (Option<i32>, Option<i32>, Option<i32>, i64);
 
 impl AFile {
     /// Exclude files whose folder path is the excluded folder itself or one of its children.
@@ -310,19 +315,9 @@ impl AFile {
     pub(crate) fn visibility_core_conditions(scope: SearchScope) -> Vec<String> {
         let mut conditions: Vec<String> = Vec::new();
         if scope.includes_file() {
-            conditions.push(format!(
-                "a.id NOT IN (
-                    SELECT a.live_photo_video_id
-                    FROM afiles a
-                    {folder_join}
-                    WHERE a.live_photo_video_id IS NOT NULL
-                      AND vf.album_exists = 1
-                      AND vf.folder_allowed = 1
-                      AND {media}
-                )",
-                folder_join = Self::visibility_folder_join(),
-                media = Self::album_media_predicate("a", "vf"),
-            ));
+            if let Some(condition) = Self::visibility_live_photo_companion_condition() {
+                conditions.push(condition);
+            }
         }
 
         if scope.includes_album_filter() {
@@ -336,6 +331,77 @@ impl AFile {
             conditions.push("vf.search_ok = 1".to_string());
         }
         conditions
+    }
+
+    const LIVE_PHOTO_COMPANION_INLINE_LIMIT: usize = 128;
+
+    fn live_photo_companion_subquery_condition() -> String {
+        format!(
+            "a.id NOT IN (
+                SELECT a.live_photo_video_id
+                FROM afiles a
+                {folder_join}
+                WHERE a.live_photo_video_id IS NOT NULL
+                  AND vf.album_exists = 1
+                  AND vf.folder_allowed = 1
+                  AND {media}
+            )",
+            folder_join = Self::visibility_folder_join(),
+            media = Self::album_media_predicate("a", "vf"),
+        )
+    }
+
+    /// Companion ids excluded by the visibility rule: the visible paired
+    /// `live_photo_video_id` values. The set only depends on catalog state, so
+    /// it is cached per `(db_key, revision)`; small sets are inlined as a
+    /// literal NOT IN list instead of re-running the join per query. Large
+    /// sets fall back to the uncorrelated NOT IN subquery.
+    pub(crate) fn visibility_live_photo_companion_condition() -> Option<String> {
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let ids = match crate::t_sqlite::cached_live_companions_at(&db_key, revision) {
+            Some(ids) => ids,
+            None => {
+                let query = format!(
+                    "SELECT DISTINCT a.live_photo_video_id
+                     FROM afiles a
+                     {folder_join}
+                     WHERE a.live_photo_video_id IS NOT NULL
+                       AND vf.album_exists = 1
+                       AND vf.folder_allowed = 1
+                       AND {media}",
+                    folder_join = Self::visibility_folder_join(),
+                    media = Self::album_media_predicate("a", "vf"),
+                );
+                let Ok(conn) = open_conn() else {
+                    return Some(Self::live_photo_companion_subquery_condition());
+                };
+                let collected = conn
+                    .prepare(&query)
+                    .and_then(|mut stmt| {
+                        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+                        rows.collect::<Result<Vec<_>, _>>()
+                    });
+                let Ok(ids) = collected else {
+                    return Some(Self::live_photo_companion_subquery_condition());
+                };
+                let ids = Arc::new(ids);
+                crate::t_sqlite::store_live_companions_at(&db_key, revision, ids.clone());
+                ids
+            }
+        };
+        if ids.is_empty() {
+            return None;
+        }
+        if ids.len() <= Self::LIVE_PHOTO_COMPANION_INLINE_LIMIT {
+            let list = ids
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            return Some(format!("a.id NOT IN ({list})"));
+        }
+        Some(Self::live_photo_companion_subquery_condition())
     }
 
     /// File-level conditions that recombine the visibility pieces for one
@@ -969,90 +1035,72 @@ impl AFile {
             .map_err(|e| e.to_string())
     }
 
+    #[allow(dead_code)]
     pub fn get_smart_query_time_line(params: &SmartQueryParams) -> Result<Vec<ATimeLine>, String> {
-        if params.sort_type > 2 {
-            return Ok(Vec::new());
-        }
-
-        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
-        let (date_field, year_extract, month_extract, date_extract) = match params.sort_type {
-            0 => (
-                "a.taken_date",
-                "CAST(strftime('%Y', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            1 => (
-                "a.created_at",
-                "CAST(strftime('%Y', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            2 => (
-                "a.modified_at",
-                "CAST(strftime('%Y', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%m', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-                "CAST(strftime('%d', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            _ => unreachable!(),
-        };
-        let order_clause = if params.sort_order == 0 {
-            "ASC"
-        } else {
-            "DESC"
-        };
-        let query = format!(
-            "WITH ranked_files AS (
-                SELECT
-                    ROW_NUMBER() OVER (ORDER BY {} {}) - 1 AS position,
-                    {} AS year,
-                    {} AS month,
-                    {} AS date
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                {}
-                {}
-                {}
-            )
-            SELECT year, month, date, MIN(position) as position
-            FROM ranked_files
-            WHERE year IS NOT NULL
-            GROUP BY year, month, date
-            ORDER BY position ASC",
-            date_field,
-            order_clause,
-            year_extract,
-            month_extract,
-            date_extract,
-            joins,
-            where_clause,
-            if needs_group { " GROUP BY a.id" } else { "" }
-        );
-
-        let conn = open_conn()?;
-        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let timelines = stmt
-            .query_map(final_params.as_slice(), |row| {
-                Ok(ATimeLine {
-                    year: row.get(0)?,
-                    month: row.get(1)?,
-                    date: row.get(2)?,
-                    position: row.get(3)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(timelines)
+        Ok(Self::get_smart_query_time_line_cancellable(params, None)?.unwrap_or_default())
     }
 
+    pub fn get_smart_query_time_line_cancellable(
+        params: &SmartQueryParams,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Vec<ATimeLine>>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        if params.sort_type > 2 {
+            return Ok(Some(Vec::new()));
+        }
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = format!(
+            "smart|{}",
+            serde_json::to_string(params).unwrap_or_default()
+        );
+        if let Some(cached) = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key) {
+            return Ok(Some(cached));
+        }
+        let Some((year_expr, month_expr, date_expr)) = Self::timeline_expressions(params.sort_type) else {
+            return Ok(Some(Vec::new()));
+        };
+        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
+        let Some(rows) = Self::fetch_timeline_counts(
+            &joins,
+            &where_clause,
+            &sql_params,
+            year_expr,
+            month_expr,
+            date_expr,
+            needs_group,
+            params.sort_order != 0,
+            &cancel,
+        )? else {
+            return Ok(None);
+        };
+        let timelines = Self::timeline_from_counts(rows);
+        crate::t_sqlite::store_timeline_at(&db_key, revision, cache_key, timelines.clone());
+        Ok(Some(timelines))
+    }
+
+    #[allow(dead_code)]
     pub fn get_query_file_position(
         params: &QueryParams,
         file_id: i64,
     ) -> Result<Option<i64>, String> {
-        if file_id <= 0 {
+        Ok(Self::get_query_file_position_cancellable(params, file_id, None)?.flatten())
+    }
+
+    /// Cancellable file-position lookup. Outer `None` means the request was
+    /// cancelled; inner `None` means the file is not part of the query.
+    pub fn get_query_file_position_cancellable(
+        params: &QueryParams,
+        file_id: i64,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Option<i64>>, String> {
+        if Self::cancel_requested(&cancel) {
             return Ok(None);
+        }
+        if file_id <= 0 {
+            return Ok(Some(None));
         }
 
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
@@ -1087,86 +1135,176 @@ impl AFile {
         let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         final_params.push(&file_id);
 
-        stmt.query_row(final_params.as_slice(), |row| row.get(0))
+        let position = stmt
+            .query_row(final_params.as_slice(), |row| row.get(0))
             .optional()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        Ok(Some(position))
     }
 
-    pub fn get_query_time_line(params: &QueryParams) -> Result<Vec<ATimeLine>, String> {
-        // Only process for time-based sorts (0=taken_date, 1=created_at, 2=modified_at)
-        if params.sort_type > 2 {
-            return Ok(Vec::new());
-        }
-
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-
-        // Determine date field and extraction logic based on sort_type
-        let (date_field, year_extract, month_extract, date_extract) = match params.sort_type {
-            0 => (
-                "a.taken_date",
+    /// Date-bucket extraction expressions for the supported timeline sorts:
+    /// 0 = taken_date, 1 = created_at, 2 = modified_at.
+    fn timeline_expressions(sort_type: i64) -> Option<(&'static str, &'static str, &'static str)> {
+        match sort_type {
+            0 => Some((
                 "CAST(strftime('%Y', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%m', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%d', a.taken_date, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            1 => (
-                "a.created_at",
+            )),
+            1 => Some((
                 "CAST(strftime('%Y', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%m', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%d', a.created_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            2 => (
-                "a.modified_at",
+            )),
+            2 => Some((
                 "CAST(strftime('%Y', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%m', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
                 "CAST(strftime('%d', a.modified_at, 'unixepoch', 'localtime') AS INTEGER)",
-            ),
-            _ => unreachable!(),
-        };
+            )),
+            _ => None,
+        }
+    }
 
-        let order_clause = if params.sort_order == 0 {
-            "ASC"
-        } else {
-            "DESC"
-        };
-
-        // Build query with ROW_NUMBER to calculate positions
-        let query = format!(
-            "WITH ranked_files AS (
-                SELECT 
-                    ROW_NUMBER() OVER (ORDER BY {date_field} {order_clause}) - 1 AS position,
-                    {year_extract} AS year,
-                    {month_extract} AS month,
-                    {date_extract} AS date
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                {joins}
-                {where_clause}
-            )
-            SELECT year, month, date, MIN(position) as position
-            FROM ranked_files
-            WHERE year IS NOT NULL
-            GROUP BY year, month, date
-            ORDER BY position ASC"
+    /// Aggregate per-day file counts instead of ranking every row. Positions
+    /// are reconstructed in Rust as prefix sums so the query stays a plain
+    /// GROUP BY scan (no window sort over the entire result).
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_timeline_counts(
+        joins: &str,
+        where_clause: &str,
+        sql_params: &[Box<dyn ToSql>],
+        year_expr: &str,
+        month_expr: &str,
+        date_expr: &str,
+        group_by_id: bool,
+        descending: bool,
+        cancel: &Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Vec<TimelineDayCount>>, String> {
+        if Self::cancel_requested(cancel) {
+            return Ok(None);
+        }
+        let direction = if descending { "DESC" } else { "ASC" };
+        let inner = format!(
+            "SELECT a.id AS file_id, {year_expr} AS year, {month_expr} AS month, {date_expr} AS date
+             FROM afiles a
+             LEFT JOIN afolders b ON a.folder_id = b.id
+             {joins}
+             {where_clause}
+             {group_by}"
+            ,
+            group_by = if group_by_id { " GROUP BY a.id" } else { "" },
         );
-
+        let query = if group_by_id {
+            format!(
+                "SELECT year, month, date, COUNT(*) AS count
+                 FROM ({inner}) timeline_rows
+                 GROUP BY year, month, date
+                 ORDER BY year {direction}, month {direction}, date {direction}"
+            )
+        } else {
+            format!(
+                "SELECT {year_expr} AS year, {month_expr} AS month, {date_expr} AS date, COUNT(*) AS count
+                 FROM afiles a
+                 LEFT JOIN afolders b ON a.folder_id = b.id
+                 {joins}
+                 {where_clause}
+                 GROUP BY year, month, date
+                 ORDER BY year {direction}, month {direction}, date {direction}"
+            )
+        };
         let conn = open_conn()?;
         let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-
-        let timelines = stmt
+        let mapped = stmt
             .query_map(final_params.as_slice(), |row| {
-                Ok(ATimeLine {
-                    year: row.get(0)?,
-                    month: row.get(1)?,
-                    date: row.get(2)?,
-                    position: row.get(3)?,
-                })
+                Ok((
+                    row.get::<_, Option<i32>>(0)?,
+                    row.get::<_, Option<i32>>(1)?,
+                    row.get::<_, Option<i32>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
             })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            if Self::cancel_requested(cancel) {
+                return Ok(None);
+            }
+            rows.push(row.map_err(|e| e.to_string())?);
+        }
+        if Self::cancel_requested(cancel) {
+            return Ok(None);
+        }
+        Ok(Some(rows))
+    }
 
-        Ok(timelines)
+    /// Turn ordered per-day counts into (year, month, day, first row position)
+    /// markers. SQLite sorts NULL date buckets first for ASC and last for DESC,
+    /// which matches the old ROW_NUMBER order over the raw date column.
+    fn timeline_from_counts(
+        rows: Vec<TimelineDayCount>,
+    ) -> Vec<ATimeLine> {
+        let mut position = 0i64;
+        let mut timelines = Vec::new();
+        for (year, month, date, count) in rows {
+            if let (Some(year), Some(month), Some(date)) = (year, month, date) {
+                timelines.push(ATimeLine {
+                    year: Some(year),
+                    month: Some(month),
+                    date: Some(date),
+                    position,
+                });
+            }
+            position = position.saturating_add(count);
+        }
+        timelines
+    }
+
+    #[allow(dead_code)]
+    pub fn get_query_time_line(params: &QueryParams) -> Result<Vec<ATimeLine>, String> {
+        Ok(Self::get_query_time_line_cancellable(params, None)?.unwrap_or_default())
+    }
+
+    pub fn get_query_time_line_cancellable(
+        params: &QueryParams,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Vec<ATimeLine>>, String> {
+        // Only process for time-based sorts (0=taken_date, 1=created_at, 2=modified_at)
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        if params.sort_type > 2 {
+            return Ok(Some(Vec::new()));
+        }
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        if let Some(cached) = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key) {
+            return Ok(Some(cached));
+        }
+        let Some((year_expr, month_expr, date_expr)) = Self::timeline_expressions(params.sort_type) else {
+            return Ok(Some(Vec::new()));
+        };
+        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
+        let Some(rows) = Self::fetch_timeline_counts(
+            &joins,
+            &where_clause,
+            &sql_params,
+            year_expr,
+            month_expr,
+            date_expr,
+            false,
+            params.sort_order != 0,
+            &cancel,
+        )? else {
+            return Ok(None);
+        };
+        let timelines = Self::timeline_from_counts(rows);
+        crate::t_sqlite::store_timeline_at(&db_key, revision, cache_key, timelines.clone());
+        Ok(Some(timelines))
     }
 }
 
@@ -1817,6 +1955,9 @@ mod visibility_equivalence_tests {
     fn bulk_query_plans_materialise_visibility_once() {
         let _f = Fixture::new();
         seed();
+        // Idle planner-statistics refresh must not regress the hand-checked
+        // bulk query plans below (it only runs ANALYZE where stats are stale).
+        crate::t_sqlite::run_pragma_optimize().unwrap();
         let params = base_params();
         let conn = open_conn().unwrap();
         let (joins, where_clause, sql_params) =
@@ -1877,6 +2018,12 @@ mod visibility_equivalence_tests {
         assert!(AFile::get_grouped_file_position_cancellable(&params, 1, cancelled.clone())
             .unwrap()
             .is_none());
+        assert!(AFile::get_query_time_line_cancellable(&params, cancelled.clone())
+            .unwrap()
+            .is_none());
+        assert!(AFile::get_query_file_position_cancellable(&params, 1, cancelled.clone())
+            .unwrap()
+            .is_none());
         let live = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let files = AFile::get_query_files_cancellable(&params, 0, 10, live.clone())
             .unwrap()
@@ -1885,6 +2032,82 @@ mod visibility_equivalence_tests {
         assert!(AFile::get_query_count_and_sum_cancellable(&params, live.clone())
             .unwrap()
             .is_some());
-        assert!(AFile::get_query_file_ids_cancellable(&params, live).unwrap().is_some());
+        assert!(AFile::get_query_file_ids_cancellable(&params, live.clone()).unwrap().is_some());
+        assert!(AFile::get_query_time_line_cancellable(&params, live.clone())
+            .unwrap()
+            .is_some());
+        assert!(AFile::get_query_file_position_cancellable(&params, 1, live)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn timeline_markers_aggregate_day_counts_with_prefix_positions() {
+        let _f = Fixture::new();
+        let conn = open_conn().unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO albums (id, name, path, file_types, small_image_filter, excluded_folders)
+               VALUES (1, 'lib', 'lib', 7, 0, '[]');
+               INSERT INTO afolders (id, album_id, path, name, is_excluded_from_search)
+               VALUES (1, 1, 'lib', 'lib', 0);"#,
+        )
+        .unwrap();
+        let t0: i64 = 1_700_000_000;
+        let day: i64 = 86_400;
+        for (taken, name) in [
+            (Some(t0), "a.jpg"),
+            (Some(t0 + 2 * day), "b.jpg"),
+            (Some(t0 + 2 * day), "c.jpg"),
+            (Some(t0 - 3 * day), "d.jpg"),
+            (None, "e.jpg"),
+        ] {
+            conn.execute(
+                "INSERT INTO afiles (folder_id, name, size, file_type, width, height, taken_date,
+                     added_at, cloud_only, metadata_pending)
+                 VALUES (1, ?1, 100, 1, 1200, 900, ?2, 1000, 0, 0)",
+                rusqlite::params![name, taken],
+            )
+            .unwrap();
+        }
+        crate::t_sqlite::bump_catalog_revision();
+
+        let mut asc = base_params();
+        asc.sort_type = 0;
+        asc.sort_order = 0;
+        let asc_markers = AFile::get_query_time_line(&asc).unwrap();
+        // NULL taken_date sorts first in ASC: the day buckets start at position 1.
+        assert_eq!(
+            asc_markers.iter().map(|m| m.position).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "ASC positions must be prefix sums after the NULL bucket"
+        );
+
+        let mut desc = base_params();
+        desc.sort_type = 0;
+        desc.sort_order = 1;
+        let desc_markers = AFile::get_query_time_line(&desc).unwrap();
+        // NULL sorts last in DESC, so buckets start at 0: newest (2 rows),
+        // middle (1 row) at 2, oldest at 3.
+        assert_eq!(
+            desc_markers.iter().map(|m| m.position).collect::<Vec<_>>(),
+            vec![0, 2, 3],
+            "DESC positions must offset by earlier (newer) buckets"
+        );
+    }
+
+    #[test]
+    fn live_photo_companion_set_is_cached_per_revision() {
+        let _f = Fixture::new();
+        seed();
+        crate::t_sqlite::bump_catalog_revision();
+        let condition = AFile::visibility_live_photo_companion_condition()
+            .expect("seeded live-photo pair must produce an exclusion predicate");
+        assert!(condition.starts_with("a.id NOT IN ("), "{condition}");
+        assert!(!condition.contains("SELECT"), "small sets should be inlined: {condition}");
+        // Second call hits the per-revision cache and returns the same SQL.
+        assert_eq!(
+            AFile::visibility_live_photo_companion_condition().as_deref(),
+            Some(condition.as_str())
+        );
     }
 }

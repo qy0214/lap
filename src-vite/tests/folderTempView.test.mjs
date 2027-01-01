@@ -82,6 +82,8 @@ test('returning during loading invalidates pending queries and clears the pendin
     const groupMetaMap = new Map(), fileIdToGroupId = new Map();
     const clearSelectionForFileListUpdate = () => {}, invalidateThumbnailRequests = () => {};
     const preserveLoadedThumbnails = files => files;
+    const makeReactiveListItem = item => item;
+    const notifyFileListChanged = () => {}, notifyGroupedRowsChanged = () => {};
     const setTimeout = () => {}, updateSelectedImage = () => {};
     const isRealFileItem = () => true, getFileListThumb = () => {};
     const sceneBrowse = { backToGrid: () => {}, openPhotos: () => {} };

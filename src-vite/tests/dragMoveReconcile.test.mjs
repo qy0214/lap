@@ -49,6 +49,8 @@ function load(files, ids, overrides = {}) {
     updateSelectedImage: index => events.push(['details', index]),
     syncSelectionToImageViewer: index => events.push(['viewer', index]),
     updateContent: async () => { throw new Error('Unexpected full refresh'); },
+    makeReactiveListItem: item => item,
+    notifyFileListChanged: () => {}, notifyGroupedRowsChanged: () => {},
     ...overrides,
   };
   const factory = new Function(...Object.keys(state), js + `;

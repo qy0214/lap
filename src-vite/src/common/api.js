@@ -285,9 +285,11 @@ export async function getSmartQueryCountAndSum(params) {
   return null;
 }
 
-export async function getSmartQueryTimeLine(params) {
+export async function getSmartQueryTimeLine(params, requestId = undefined) {
   try {
-    return await invoke('get_smart_query_time_line', { params });
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    return await invoke('get_smart_query_time_line', args);
   } catch (error) {
     console.error('Failed to get smart query timeline:', error);
   }
@@ -798,9 +800,11 @@ export async function getLibraryVisibleCounts(id) {
 }
 
 /// get query timeline markers
-export async function getQueryTimeLine(params) {
+export async function getQueryTimeLine(params, requestId = undefined) {
   try {
-    const result = await invoke('get_query_time_line', { params });
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    const result = await invoke('get_query_time_line', args);
     if(result) {
       return result;
     };
@@ -908,12 +912,11 @@ export async function getQueryFileIds(params, requestId = undefined) {
 }
 
 /// get file index(position) under current query result
-export async function getQueryFilePosition(params, fileId) {
+export async function getQueryFilePosition(params, fileId, requestId = undefined) {
   try {
-    const pos = await invoke('get_query_file_position', {
-      params,
-      fileId,
-    });
+    const args = { params, fileId };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    const pos = await invoke('get_query_file_position', args);
     return pos ?? -1;
   } catch (error) {
     console.error('getQueryFilePosition error:', error);

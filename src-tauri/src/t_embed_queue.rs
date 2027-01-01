@@ -53,7 +53,7 @@ fn record_failure(reason: String) {
     if let Ok(mut slot) = FIRST_FAILURE.lock()
         && slot.is_none()
     {
-        eprintln!("[embed-queue] {reason}");
+        crate::t_log::lap_warn!("[embed-queue] {reason}");
         *slot = Some(reason);
     }
 }
@@ -101,7 +101,7 @@ fn enqueue_ready(library_id: &str, file_id: i64) {
             // Dropped jobs are safe: `has_embedding` stays unset, so the
             // next album scan re-enqueues the file through
             // should_process_synced_file.
-            eprintln!("[embed-queue] full, dropping file {file_id}");
+            crate::t_log::lap_warn!("[embed-queue] full, dropping file {file_id}");
             return;
         }
         queue.push_back((library_id.to_string(), file_id));
@@ -222,6 +222,7 @@ pub fn enqueue_deferred(app: &AppHandle, library_id: &str, file_ids: Vec<i64>) {
 }
 
 fn worker(app: AppHandle) {
+    let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
     loop {
         let (library_id, file_id) = {
             let mut queue = match QUEUE.0.lock() {
@@ -249,7 +250,7 @@ fn worker(app: AppHandle) {
         // Background pacing: pause under the WAL hard cap (the job goes back to
         // the front of the queue, nothing is dropped) and back off while the
         // user is actively querying.
-        if crate::t_background_pacer::should_pace_background() {
+        if crate::t_sqlite::background_writes_paused() {
             let resumed = crate::t_background_pacer::wait_while_background_paused(
                 std::time::Duration::from_millis(250),
             );
@@ -258,15 +259,23 @@ fn worker(app: AppHandle) {
                     queue.push_front((library_id, file_id));
                 }
                 PENDING.fetch_add(1, Ordering::Relaxed);
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                // Park on the pacing signal; wakes as soon as the pause clears.
+                crate::t_background_pacer::wait_for_pacing_signal(
+                    std::time::Duration::from_millis(150),
+                );
                 continue;
             }
-            let mut pacer =
-                crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
-            let delay =
-                pacer.delay_before(crate::t_background_pacer::BackgroundWork::Embedding);
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+        }
+        if crate::t_query_timing::foreground_query_active() {
+            // Stateful pacer: spaces background embeddings while the user is
+            // browsing and parks on the pacing signal when idle wakes it.
+            pacer.wait_before(crate::t_background_pacer::BackgroundWork::Embedding);
+            if crate::t_sqlite::background_writes_paused() {
+                if let Ok(mut queue) = QUEUE.0.lock() {
+                    queue.push_front((library_id, file_id));
+                }
+                PENDING.fetch_add(1, Ordering::Relaxed);
+                continue;
             }
         }
         if let Err(error) = crate::t_startup::ensure_ai(&app, None) {

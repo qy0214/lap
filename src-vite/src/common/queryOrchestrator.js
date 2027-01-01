@@ -195,15 +195,34 @@ export class ContentQueryCoordinator {
    *   fetchCount: (params: any, requestId: string) => Promise<any>,
    *   fetchFileIds: (params: any, requestId: string) => Promise<any>,
    *   fetchPosition?: ((params: any, fileId: number, requestId: string) => Promise<any>) | null,
+   *   fetchTimeline?: ((params: any, requestId: string) => Promise<any>) | null,
+   *   fetchSidebarCount?: ((params: any, requestId: string) => Promise<any>) | null,
+   *   fetchFilePosition?: ((params: any, fileId: number, requestId: string) => Promise<any>) | null,
+   *   fetchSearchTextFiles?: ((params: any, requestId: string) => Promise<any>) | null,
    *   cancelQuery?: ((requestId: string) => Promise<any>) | null,
    *   prefix?: string,
    * }} options
    */
-  constructor({ fetchFiles, fetchCount, fetchFileIds, fetchPosition = null, cancelQuery = null, prefix = 'content' }) {
+  constructor({
+    fetchFiles,
+    fetchCount,
+    fetchFileIds,
+    fetchPosition = null,
+    fetchTimeline = null,
+    fetchSidebarCount = null,
+    fetchFilePosition = null,
+    fetchSearchTextFiles = null,
+    cancelQuery = null,
+    prefix = 'content',
+  }) {
     this.fetchFiles = fetchFiles;
     this.fetchCount = fetchCount;
     this.fetchFileIds = fetchFileIds;
     this.fetchPosition = fetchPosition;
+    this.fetchTimeline = fetchTimeline;
+    this.fetchSidebarCount = fetchSidebarCount;
+    this.fetchFilePosition = fetchFilePosition;
+    this.fetchSearchTextFiles = fetchSearchTextFiles;
     this.cancelQuery = cancelQuery;
     this.prefix = prefix;
     this.requestSeq = 0;
@@ -212,6 +231,10 @@ export class ContentQueryCoordinator {
       count: this._createChannel(),
       fileIds: this._createChannel(),
       position: this._createChannel(),
+      timeline: this._createChannel(),
+      sidebarCount: this._createChannel(),
+      filePosition: this._createChannel(),
+      searchTextFiles: this._createChannel(),
     };
   }
 
@@ -241,6 +264,38 @@ export class ContentQueryCoordinator {
     const fingerprint = queryFingerprint(params);
     return this._request('position', fingerprint, String(fileId), (requestId) =>
       fetchPosition(params, fileId, requestId));
+  }
+
+  requestTimeline(params) {
+    const fetchTimeline = this.fetchTimeline;
+    if (!fetchTimeline) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('timeline', fingerprint, '', (requestId) =>
+      fetchTimeline(params, requestId));
+  }
+
+  requestSidebarCount(params) {
+    const fetchSidebarCount = this.fetchSidebarCount;
+    if (!fetchSidebarCount) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('sidebarCount', fingerprint, '', (requestId) =>
+      fetchSidebarCount(params, requestId));
+  }
+
+  requestFilePosition(params, fileId) {
+    const fetchFilePosition = this.fetchFilePosition;
+    if (!fetchFilePosition) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('filePosition', fingerprint, String(fileId), (requestId) =>
+      fetchFilePosition(params, fileId, requestId));
+  }
+
+  requestSearchTextFiles(params) {
+    const fetchSearchTextFiles = this.fetchSearchTextFiles;
+    if (!fetchSearchTextFiles) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('searchTextFiles', fingerprint, '', (requestId) =>
+      fetchSearchTextFiles(params, requestId));
   }
 
   cancelAll() {

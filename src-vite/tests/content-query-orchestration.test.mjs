@@ -12,6 +12,7 @@ import {
   isContentQueryReady,
   queryFingerprint,
 } from '../src/common/queryOrchestrator.js';
+import { createVirtualFileSlots } from '../src/common/virtualSlots.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -391,6 +392,10 @@ test('Content.vue routes foreground queries through ContentQueryCoordinator and 
   assert.ok(source.includes('contentQueryCoordinator.requestCount'));
   assert.ok(source.includes('contentQueryCoordinator.requestFileIds'));
   assert.ok(source.includes('contentQueryCoordinator.requestPosition'));
+  assert.ok(source.includes('contentQueryCoordinator.requestTimeline'));
+  assert.ok(source.includes('contentQueryCoordinator.requestSidebarCount'));
+  assert.ok(source.includes('contentQueryCoordinator.requestFilePosition'));
+  assert.ok(source.includes('contentQueryCoordinator.requestSearchTextFiles'));
   assert.ok(source.includes('contentQueryCoordinator.cancelAll()'));
   assert.ok(source.includes('new CoalescedUpdater'));
   assert.ok(source.includes('contentEventRefreshUpdater.cancel()'));
@@ -400,8 +405,106 @@ test('Content.vue routes foreground queries through ContentQueryCoordinator and 
   const earlyReturn = source.indexOf('queueScanStreamingPull(nextAlbumId, Number(libConfig.index.discovered || 0));');
   const sameView = source.indexOf('const sameViewRefresh = viewKey === lastContentUpdateViewKey;');
   assert.ok(earlyReturn > 0 && sameView > earlyReturn);
-  // The refresh key covers the view identity (not just album/folder) so
-  // switching library/rating/tag views clears rows instead of preserving them.
-  assert.ok(source.includes('(libConfig.library as any).item,'));
-  assert.ok(source.includes('libConfig.tag.id, libConfig.tag.multi, libConfig.tag.matchAny, libConfig.tag.selectedIds,'));
+  // The refresh key covers the view identity (library/rating/tag/album/...).
+  assert.ok(source.includes("(libConfig.library as any).item"));
+  assert.ok(source.includes('libConfig.tag.id'));
+  assert.ok(source.includes('libConfig.tag.multi'));
+  assert.ok(source.includes('libConfig.tag.matchAny'));
+  assert.ok(source.includes('Array.isArray(tagIds) ? tagIds.join'));
+  // Round3: shallow list refs, sparse slots and explicit fingerprint watchers.
+  assert.ok(source.includes('const fileList = shallowRef<any[]>([])'));
+  assert.ok(source.includes('const groupedRows = shallowRef<any[]>([])'));
+  assert.ok(source.includes("from '@/common/virtualSlots'"));
+  assert.ok(source.includes('contentViewIdentityKey'));
+  assert.ok(!source.includes('JSON.stringify({\n    libraryId: libConfig._libraryId'));
+  assert.ok(source.includes('browserFiltersKey.value'));
+  assert.ok(source.includes('currentQueryParamsKey.value'));
+});
+
+
+test('ContentQueryCoordinator covers timeline, sidebar count, file position and search text channels', async () => {
+  const calls = { timeline: [], sidebar: [], filePosition: [], searchText: [] };
+  const blockers = { timeline: [], sidebar: [], filePosition: [], searchText: [] };
+  const cancelled = [];
+  const coordinator = new ContentQueryCoordinator({
+    fetchFiles: () => Promise.resolve([]),
+    fetchCount: () => Promise.resolve([0, 0]),
+    fetchFileIds: () => Promise.resolve([]),
+    fetchTimeline: (params, requestId) => {
+      calls.timeline.push({ params, requestId });
+      const blocker = deferred();
+      blockers.timeline.push(blocker);
+      return blocker.promise;
+    },
+    fetchSidebarCount: (params, requestId) => {
+      calls.sidebar.push({ params, requestId });
+      const blocker = deferred();
+      blockers.sidebar.push(blocker);
+      return blocker.promise;
+    },
+    fetchFilePosition: (params, fileId, requestId) => {
+      calls.filePosition.push({ params, fileId, requestId });
+      const blocker = deferred();
+      blockers.filePosition.push(blocker);
+      return blocker.promise;
+    },
+    fetchSearchTextFiles: (params, requestId) => {
+      calls.searchText.push({ params, requestId });
+      const blocker = deferred();
+      blockers.searchText.push(blocker);
+      return blocker.promise;
+    },
+    cancelQuery: (requestId) => { cancelled.push(requestId); },
+  });
+  const params = { sortType: 0, searchFolder: '/a' };
+  const timelineA = coordinator.requestTimeline(params);
+  const timelineB = coordinator.requestTimeline({ ...params, randomSeed: 5 });
+  assert.equal(timelineA, timelineB);
+  assert.equal(calls.timeline.length, 1);
+  const countA = coordinator.requestSidebarCount({ ...params, searchFileType: 0 });
+  const posA = coordinator.requestFilePosition(params, 42);
+  const posB = coordinator.requestFilePosition({ ...params, randomSeed: 99 }, 42);
+  assert.equal(posA, posB);
+  const textA = coordinator.requestSearchTextFiles({ searchFileName: 'cat' });
+  blockers.timeline[0].resolve([{ year: 2024, month: 1, date: 1, position: 0 }]);
+  blockers.sidebar[0].resolve([10, 100]);
+  blockers.filePosition[0].resolve(3);
+  blockers.searchText[0].resolve([{ id: 1 }]);
+  assert.deepEqual(await timelineA, [{ year: 2024, month: 1, date: 1, position: 0 }]);
+  assert.deepEqual(await countA, [10, 100]);
+  assert.equal(await posA, 3);
+  assert.deepEqual(await textA, [{ id: 1 }]);
+
+  // A new fingerprint cancels the previous request and drops its stale result.
+  const stale = coordinator.requestTimeline({ ...params, sortType: 1 });
+  const fresh = coordinator.requestTimeline({ ...params, sortType: 2 });
+  assert.deepEqual(cancelled, [calls.timeline[1].requestId]);
+  blockers.timeline[2].resolve([{ year: 2023, month: 1, date: 1, position: 0 }]);
+  blockers.timeline[1].resolve([{ year: 2020, month: 1, date: 1, position: 0 }]);
+  assert.equal(await stale, null);
+  assert.deepEqual(await fresh, [{ year: 2023, month: 1, date: 1, position: 0 }]);
+});
+
+test('createVirtualFileSlots stores placeholders sparsely and behaves like an array', () => {
+  const slots = createVirtualFileSlots(100000);
+  assert.equal(Array.isArray(slots), true);
+  assert.equal(slots.length, 100000);
+  assert.equal(slots[0], null);
+  assert.equal(slots.filter(Boolean).length, 0);
+  slots[50000] = { id: 7, name: 'a.jpg' };
+  slots[99999] = { id: 9, name: 'b.jpg' };
+  assert.deepEqual(slots.filter(Boolean).map(item => item.id), [7, 9]);
+  assert.deepEqual(slots.slice(49999, 50002).map(item => item?.id ?? null), [null, 7, null]);
+  assert.equal(slots.findIndex(item => item?.id === 9), 99999);
+  slots.splice(0, 1);
+  assert.equal(slots.length, 99999);
+  assert.equal(slots[49999]?.id, 7);
+  slots.push({ id: 11 });
+  assert.equal(slots.length, 100000);
+  assert.equal(slots[99999]?.id, 11);
+  slots.pop();
+  assert.equal(slots.length, 99999);
+  assert.equal(slots[99999], undefined);
+  assert.equal(slots[99998]?.id, 9);
+  assert.deepEqual([...slots].filter(Boolean).map(item => item.id), [7, 9]);
 });

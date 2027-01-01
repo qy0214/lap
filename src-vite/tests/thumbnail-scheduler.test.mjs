@@ -205,13 +205,13 @@ function gridFixture(grouped = false) {
   let dispose;
   const library = { _libraryId: 'test' };
   const api = new Function('config', 'gridRows', 'visibleItemCount', 'lastVisibleRange', 'isItemRow',
-    'isRealFileItem', 'onBeforeUnmount', 'getThumbUrl', 'thumbnailPlaceholder', 'libConfig', 'fileList',
+    'isRealFileItem', 'onBeforeUnmount', 'getThumbUrl', 'thumbnailPlaceholder', 'libConfig', 'fileList', 'makeReactiveListItem',
     adapter + '; return { getFileListThumb, invalidateThumbnailRequests, refreshThumbnailViewport, invalidateRawThumbnailPolicy, preserveLoadedThumbnails };')(
     { settings: { thumbnailSize: 512 } }, rows, { value: 4 }, range, row => row?.type === 'item',
     file => file && !file.isPlaceholder && typeof file.id === 'number', callback => { dispose = callback; },
     (id, bustCache, size, version) => !id || id <= 0 ? '' : `thumb://localhost/${library._libraryId}/${id}?size=${size}`
       + (version ? `&v=${version}` : '') + (bustCache ? '&t=1' : ''),
-    'placeholder', library, { value: files });
+    'placeholder', library, { value: files }, item => item);
   return { ...api, files, rows, range, library, dispose: () => dispose() };
 }
 

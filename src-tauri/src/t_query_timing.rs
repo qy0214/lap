@@ -93,8 +93,13 @@ impl QueryScope {
             return;
         }
         self.finished = true;
-        ACTIVE_FOREGROUND_QUERIES.fetch_sub(1, Ordering::Relaxed);
+        let previous = ACTIVE_FOREGROUND_QUERIES.fetch_sub(1, Ordering::Relaxed);
         note_foreground_query();
+        if previous <= 1 {
+            // Let paced background workers re-check foreground activity right
+            // away instead of waiting out their pacing timeout.
+            crate::t_background_pacer::notify_pacing_changed();
+        }
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let grouped = self.kind.starts_with("group");
         if grouped || duration_ms >= SLOW_QUERY_MS {
