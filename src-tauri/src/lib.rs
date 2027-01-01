@@ -926,6 +926,7 @@ pub async fn run() {
             t_cmds::get_query_overview,
             t_cmds::get_smart_query_overview,
             t_cmds::get_files_size_sum,
+            t_cmds::get_thumbnail_avg_colors,
             t_cmds::get_query_files,
             t_cmds::get_grouped_query_rows,
             t_cmds::cancel_query,

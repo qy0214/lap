@@ -81,7 +81,8 @@ pub(crate) use query_cache::{
 };
 mod thumb;
 pub(crate) use thumb::{
-    flush_pending_thumb_upserts, pending_thumb_upsert_count, THUMB_UPSERT_FLUSH_INTERVAL_MS,
+    flush_pending_thumb_upserts, get_thumbnail_avg_colors, pending_thumb_upsert_count,
+    THUMB_UPSERT_FLUSH_INTERVAL_MS,
 };
 
 static THUMB_GENERATION_LOCKS: OnceLock<ThumbGenerationLocks> = OnceLock::new();
@@ -2435,6 +2436,11 @@ pub struct AThumb {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 
+    /// Average color of the thumbnail (0xRRGGBB) used by the grid as an
+    /// instant placeholder while the image bytes load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_color: Option<u32>,
+
     // output only
     pub thumb_data_base64: Option<String>, // fetch thumbnail data as base64 string (for webview)
 }
@@ -4475,6 +4481,7 @@ mod raw_display_cache_tests {
             id: Some(1), file_id: 42, error_code: 2, thumb_data: None,
             thumb_key: None, thumb_mtime: Some(123), thumb_size: Some(256),
             updated_at: Some(123), thumb_data_base64: None,
+            avg_color: None,
         };
         assert!(AThumb::resolve_fetched_thumb_if_available(legacy, "small.jpg", false, true)
             .unwrap().is_none());
@@ -4492,6 +4499,7 @@ mod raw_display_cache_tests {
             thumb_size: Some(256),
             updated_at: Some(123),
             thumb_data_base64: Some("AQID".into()),
+            avg_color: None,
         };
         let retained = AThumb::resolve_fetched_thumb_if_available(
             thumb,
@@ -4515,6 +4523,7 @@ mod raw_display_cache_tests {
             thumb_data: Some(vec![1, 2, 3]), thumb_key: Some("cloud-cache-key".into()),
             thumb_mtime: Some(123), thumb_size: Some(256), updated_at: Some(123),
             thumb_data_base64: Some("AQID".into()),
+            avg_color: None,
         };
         let retained = AThumb::resolve_fetched_thumb_if_available(
             thumb, &path, true, true,
@@ -4532,6 +4541,7 @@ mod raw_display_cache_tests {
         let thumb = |error_code| AThumb {
             id: Some(1), file_id: -1, error_code, thumb_data: None, thumb_key: None,
             thumb_mtime: Some(123), thumb_size: Some(256), updated_at: Some(123), thumb_data_base64: None,
+            avg_color: None,
         };
         let resolve = |t| AThumb::resolve_fetched_thumb_if_available(
             t, &path, false, true,
@@ -4550,6 +4560,7 @@ mod raw_display_cache_tests {
             thumb_data: Some(vec![1, 2, 3]), thumb_key: Some("offline-cache-key".into()),
             thumb_mtime: Some(123), thumb_size: Some(256), updated_at: Some(123),
             thumb_data_base64: Some("AQID".into()),
+            avg_color: None,
         };
         // Even an apparently readable source must not be probed or regenerated
         // once its album has been classified as offline.
@@ -4978,8 +4989,8 @@ mod file_refresh_policy_tests {
     fn thumbnail_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE athumbs(id INTEGER PRIMARY KEY,file_id INTEGER,error_code INTEGER,
-            thumb_data BLOB,thumb_key TEXT,thumb_mtime INTEGER,thumb_size INTEGER,updated_at INTEGER);
-            INSERT INTO athumbs VALUES(1,10,0,zeroblob(1048576),'cached-key',123,512,123);").unwrap();
+            thumb_data BLOB,thumb_key TEXT,thumb_mtime INTEGER,thumb_size INTEGER,updated_at INTEGER,avg_color INTEGER);
+            INSERT INTO athumbs VALUES(1,10,0,zeroblob(1048576),'cached-key',123,512,123,NULL);").unwrap();
         conn
     }
     #[test]
@@ -5068,6 +5079,7 @@ mod file_refresh_policy_tests {
                 let cached = AThumb {
                     id: Some(1), file_id: 10, error_code: 0,
                     thumb_data: Some(vec![1, 2, 3]), thumb_data_base64: Some("AQID".into()),
+                    avg_color: None,
                     thumb_key: key.clone(), thumb_mtime: stamp, thumb_size: Some(256), updated_at: Some(1),
                 };
                 let result = AThumb::resolve_fetched_thumb_if_available(cached, path.to_str().unwrap(), false, true)
@@ -5083,6 +5095,7 @@ mod file_refresh_policy_tests {
         for data in [None, Some(Vec::new())] {
             let cached = AThumb { id: Some(1), file_id: 10, error_code: 0, thumb_data: data,
                 thumb_data_base64: None, thumb_key: Some("missing-cache".into()), thumb_mtime: Some(1),
+                avg_color: None,
                 thumb_size: Some(256), updated_at: Some(1) };
             assert!(AThumb::resolve_fetched_thumb_if_available(cached, path.to_str().unwrap(), false, true).unwrap().is_none());
         }
@@ -6291,7 +6304,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 45);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 46);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));
@@ -6905,6 +6918,7 @@ mod thumb_store_integration_tests {
             thumb_size: Some(thumb_size),
             updated_at: Some(1),
             thumb_data_base64: None,
+            avg_color: None,
         }
     }
 

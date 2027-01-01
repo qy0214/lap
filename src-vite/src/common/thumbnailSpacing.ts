@@ -5,6 +5,28 @@ const GRID = [
 ];
 // Values are additional space on top of the existing compact layout. One
 // Tailwind spacing unit is .25rem; the app's root font is 16px * scale.
+/**
+ * Named thumbnail size tiers (PhotoPrism-style registry). The grid requests
+ * one of these so the on-disk thumbnail cache stays dense instead of
+ * fragmenting over arbitrary per-UI sizes; the browser scales the bytes.
+ * Mirrors THUMB_SIZE_TIERS in src-tauri/src/t_protocol.rs — keep in sync.
+ */
+export const THUMB_SIZE_TIERS: readonly number[] = [160, 256, 384, 512, 768, 1024, 1536, 2048];
+
+export function normalizeThumbSize(requested: number): number {
+  const clamped = Math.min(2048, Math.max(64, Math.round(Number(requested) || 0)));
+  let best = THUMB_SIZE_TIERS[0];
+  let bestDistance = Number.MAX_SAFE_INTEGER;
+  for (const tier of THUMB_SIZE_TIERS) {
+    const distance = Math.abs(tier - clamped);
+    if (distance < bestDistance || (distance === bestDistance && tier > best)) {
+      best = tier;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 export function thumbnailSpacing(mode: unknown, scale = 1) {
   const index = mode === 0 || mode === 2 ? mode : 1;
   const preset = GRID[index];

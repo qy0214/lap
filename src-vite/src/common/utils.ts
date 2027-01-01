@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useUIStore } from '@/stores/uiStore';
 import { config } from '@/common/config';
 import { appendRawDisplayParams, rawDisplayKey, type RawDisplayOptions } from './rawDisplay';
+import { normalizeThumbSize } from './thumbnailSpacing';
 
 /// get the current operating system (mac, win, linux, or '')
 export function getOS() {
@@ -637,6 +638,7 @@ export function getThumbUrl(
   bustCache = false,
   thumbnailSize = 0,
   fileVersion = 0,
+  prefetch = false,
 ): string {
   if (!fileId || fileId <= 0) return '';
   if (isWin && !bustCache) {
@@ -647,9 +649,13 @@ export function getThumbUrl(
   const base = `${scheme}/${_thumbLibraryId}/${fileId}`;
   const params = new URLSearchParams();
   appendRawDisplayParams(params);
-  if (thumbnailSize > 0) params.set('size', String(thumbnailSize));
+  // Requests collapse onto the shared size tiers so one generated thumbnail
+  // serves every nearby UI size.
+  const tieredSize = normalizeThumbSize(thumbnailSize);
+  if (tieredSize > 0) params.set('size', String(tieredSize));
   if (fileVersion > 0) params.set('v', String(fileVersion));
   if (bustCache) params.set('t', String(Date.now()));
+  if (prefetch) params.set('prefetch', '1');
   const query = params.toString();
   return query ? `${base}?${query}` : base;
 }

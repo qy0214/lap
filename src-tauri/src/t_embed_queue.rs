@@ -34,8 +34,17 @@ const MAX_QUEUE: usize = 4096;
 const DEFERRED_DELAY: Duration = Duration::from_millis(75);
 const DEFERRED_MAX_BATCH: usize = 512;
 
+/// One queued embedding. `thumb` carries freshly generated thumbnail bytes
+/// from the thumbnail queue so the worker skips the shard-store re-read.
+#[derive(Debug)]
+struct EmbedJob {
+    library_id: String,
+    file_id: i64,
+    thumb: Option<std::sync::Arc<Vec<u8>>>,
+}
+
 /// Shared job queue plus the condition variable workers wait on.
-type JobQueue = (Mutex<VecDeque<(String, i64)>>, Condvar);
+type JobQueue = (Mutex<VecDeque<EmbedJob>>, Condvar);
 
 static QUEUE: LazyLock<JobQueue> =
     LazyLock::new(|| (Mutex::new(VecDeque::new()), Condvar::new()));
@@ -95,7 +104,7 @@ fn start_workers(app: &AppHandle) {
     });
 }
 
-fn enqueue_ready(library_id: &str, file_id: i64) {
+fn enqueue_ready(library_id: &str, file_id: i64, thumb: Option<std::sync::Arc<Vec<u8>>>) {
     if let Ok(mut queue) = QUEUE.0.lock() {
         if queue.len() >= MAX_QUEUE {
             // Dropped jobs are safe: `has_embedding` stays unset, so the
@@ -104,7 +113,7 @@ fn enqueue_ready(library_id: &str, file_id: i64) {
             crate::t_log::lap_warn!("[embed-queue] full, dropping file {file_id}");
             return;
         }
-        queue.push_back((library_id.to_string(), file_id));
+        queue.push_back(EmbedJob { library_id: library_id.to_string(), file_id, thumb });
         QUEUED.fetch_add(1, Ordering::Relaxed);
         PENDING.fetch_add(1, Ordering::Relaxed);
     }
@@ -112,9 +121,21 @@ fn enqueue_ready(library_id: &str, file_id: i64) {
 }
 
 /// Queue one file for background embedding. Safe to call from any thread.
+#[allow(dead_code)]
 pub fn enqueue(app: &AppHandle, library_id: &str, file_id: i64) {
+    enqueue_with_thumb(app, library_id, file_id, None);
+}
+
+/// Queue one file for background embedding, reusing bytes the thumbnail
+/// queue just generated (decode-once across derivative jobs).
+pub fn enqueue_with_thumb(
+    app: &AppHandle,
+    library_id: &str,
+    file_id: i64,
+    thumb: Option<std::sync::Arc<Vec<u8>>>,
+) {
     start_workers(app);
-    enqueue_ready(library_id, file_id);
+    enqueue_ready(library_id, file_id, thumb);
 }
 
 #[derive(Default)]
@@ -191,7 +212,7 @@ fn deferred_flusher() {
             }
         };
         for (library_id, file_id) in batch {
-            enqueue_ready(&library_id, file_id);
+            enqueue_ready(&library_id, file_id, None);
         }
     }
 }
@@ -224,14 +245,14 @@ pub fn enqueue_deferred(app: &AppHandle, library_id: &str, file_ids: Vec<i64>) {
 fn worker(app: AppHandle) {
     let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
     loop {
-        let (library_id, file_id) = {
+        let (library_id, file_id, thumb) = {
             let mut queue = match QUEUE.0.lock() {
                 Ok(queue) => queue,
                 Err(poisoned) => poisoned.into_inner(),
             };
             loop {
                 if let Some(job) = queue.pop_front() {
-                    break job;
+                    break (job.library_id, job.file_id, job.thumb);
                 }
                 // Idle: park until more work arrives (the process lives until exit).
                 queue = match QUEUE.1.wait(queue) {
@@ -256,7 +277,7 @@ fn worker(app: AppHandle) {
             );
             if !resumed || crate::t_sqlite::background_writes_paused() {
                 if let Ok(mut queue) = QUEUE.0.lock() {
-                    queue.push_front((library_id, file_id));
+                    queue.push_front(EmbedJob { library_id: library_id.clone(), file_id, thumb: thumb.clone() });
                 }
                 PENDING.fetch_add(1, Ordering::Relaxed);
                 // Park on the pacing signal; wakes as soon as the pause clears.
@@ -272,7 +293,7 @@ fn worker(app: AppHandle) {
             pacer.wait_before(crate::t_background_pacer::BackgroundWork::Embedding);
             if crate::t_sqlite::background_writes_paused() {
                 if let Ok(mut queue) = QUEUE.0.lock() {
-                    queue.push_front((library_id, file_id));
+                    queue.push_front(EmbedJob { library_id: library_id.clone(), file_id, thumb: thumb.clone() });
                 }
                 PENDING.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -288,7 +309,7 @@ fn worker(app: AppHandle) {
         // (panic = "unwind": the queue would stall forever); the file keeps
         // has_embedding unset and is re-enqueued by the next album scan.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            AFile::generate_embedding(&app, &state, file_id)
+            AFile::generate_embedding_with_thumb(&app, &state, file_id, thumb.clone())
         }));
         match outcome {
             Ok(Ok(_)) => {

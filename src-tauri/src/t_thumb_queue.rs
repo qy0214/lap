@@ -38,6 +38,18 @@ pub(crate) enum ThumbPriority {
 
 const PRIORITY_BUCKETS: usize = 4;
 
+/// Per-job-kind concurrency caps (Immich-style): heavy generation kinds never
+/// occupy every worker, so thumbnail bursts cannot starve foreground queries.
+/// Interactive work runs on its own dedicated worker and is uncapped.
+fn bucket_cap(priority: ThumbPriority) -> usize {
+    match priority {
+        ThumbPriority::Interactive => usize::MAX,
+        ThumbPriority::FolderSync => 6,
+        ThumbPriority::ScanRefresh => 4,
+        ThumbPriority::FacePrewarm => 2,
+    }
+}
+
 impl ThumbPriority {
     fn index(self) -> usize {
         self as usize
@@ -134,6 +146,9 @@ struct QueueState {
     /// Jobs waiting for a retry time (busy lock / WAL pause). The dedupe key
     /// stays in `scheduled` so no duplicate is enqueued while waiting.
     delayed: Vec<(Instant, ThumbnailJob)>,
+    /// Jobs currently executing, per priority bucket. A bucket at its cap is
+    /// skipped by `pop_next_for` until its guard drops.
+    in_flight: [usize; PRIORITY_BUCKETS],
     scheduled: HashSet<(String, i64)>,
     dropped: u64,
 }
@@ -143,6 +158,7 @@ impl QueueState {
         Self {
             jobs: std::array::from_fn(|_| VecDeque::new()),
             delayed: Vec::new(),
+            in_flight: [0; PRIORITY_BUCKETS],
             scheduled: HashSet::new(),
             dropped: 0,
         }
@@ -179,10 +195,22 @@ impl QueueState {
     /// hold an interactive slot.
     fn pop_next_for(&mut self, interactive_only: bool) -> Option<ThumbnailJob> {
         if interactive_only {
-            return self.jobs[ThumbPriority::Interactive.index()].pop_front();
+            if let Some(job) = self.jobs[ThumbPriority::Interactive.index()].pop_front() {
+                self.in_flight[ThumbPriority::Interactive.index()] += 1;
+                return Some(job);
+            }
+            return None;
         }
         for bucket in &mut self.jobs[1..] {
+            if let Some(job) = bucket.front() {
+                if self.in_flight[job.priority.index()] >= bucket_cap(job.priority) {
+                    continue;
+                }
+            } else {
+                continue;
+            }
             if let Some(job) = bucket.pop_front() {
+                self.in_flight[job.priority.index()] += 1;
                 return Some(job);
             }
         }
@@ -536,11 +564,19 @@ fn next_job_timeout(role: WorkerRole, timeout: Duration) -> Option<ThumbnailJob>
 
 struct ScheduledGuard {
     key: (String, i64),
+    priority: ThumbPriority,
 }
 
 impl Drop for ScheduledGuard {
     fn drop(&mut self) {
-        lock_queue().scheduled.remove(&self.key);
+        let mut state = lock_queue();
+        state.scheduled.remove(&self.key);
+        let index = self.priority.index();
+        state.in_flight[index] = state.in_flight[index].saturating_sub(1);
+        // A worker slot in this bucket just freed up; wake waiters so a
+        // queued job can start immediately instead of on the next timeout.
+        QUEUE.1.background.notify_all();
+        QUEUE.1.interactive.notify_all();
     }
 }
 
@@ -551,6 +587,9 @@ struct JobCompletion {
     invalidate: bool,
     file_type: i64,
     priority: ThumbPriority,
+    /// Freshly generated thumbnail bytes for Interactive completions, so the
+    /// follow-up embedding skips a shard-store read (decode-once).
+    thumb_bytes: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 /// Group completed thumbnail jobs into one `thumbnail_ready` payload per
@@ -656,7 +695,15 @@ impl PendingThumbEvents {
         for (library_id, immediate, file_ids) in group_embedding_requests(&completions) {
             if immediate {
                 for file_id in file_ids {
-                    crate::t_embed_queue::enqueue(app, &library_id, file_id);
+                    crate::t_embed_queue::enqueue_with_thumb(
+                        app,
+                        &library_id,
+                        file_id,
+                        completions
+                            .iter()
+                            .find(|completion| completion.file_id == file_id)
+                            .and_then(|completion| completion.thumb_bytes.clone()),
+                    );
                 }
             } else {
                 crate::t_embed_queue::enqueue_deferred(app, &library_id, file_ids);
@@ -714,8 +761,9 @@ fn worker(app: AppHandle, role: WorkerRole) {
                 continue;
             }
         }
+        let job_priority = job.priority;
         let retry_job = job.clone();
-        let guard = ScheduledGuard { key: job.key() };
+        let guard = ScheduledGuard { key: job.key(), priority: job_priority };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process_job(job)
         }));
@@ -772,6 +820,20 @@ fn process_job(job: ThumbnailJob) -> JobOutcome {
     if !generated {
         return JobOutcome::Done(None);
     }
+    // Decode-once across derivative jobs: interactive completions hand the
+    // fresh thumbnail bytes to the embedding queue; background scans keep the
+    // deferred, coalesced path to avoid competing for memory.
+    let thumb_bytes = if job.priority == ThumbPriority::Interactive
+        && matches!(job.file_type, 1 | 3)
+    {
+        AThumb::fetch(job.file_id)
+            .ok()
+            .flatten()
+            .and_then(|thumb| thumb.thumb_data)
+            .map(std::sync::Arc::new)
+    } else {
+        None
+    };
     JobOutcome::Done(Some(JobCompletion {
         library_id: job.library_id,
         album_id: job.album_id,
@@ -779,6 +841,7 @@ fn process_job(job: ThumbnailJob) -> JobOutcome {
         invalidate: job.invalidate,
         file_type: job.file_type,
         priority: job.priority,
+        thumb_bytes,
     }))
 }
 
@@ -1036,6 +1099,30 @@ mod tests {
     }
 
     #[test]
+    fn saturated_buckets_are_skipped_until_their_guard_drops() {
+        let mut state = state();
+        for file_id in [1, 2, 3] {
+            let mut scan_job = job(file_id);
+            scan_job.priority = ThumbPriority::ScanRefresh;
+            assert!(matches!(push_job(&mut state, scan_job, 16), EnqueueResult::Queued));
+        }
+        // Cap for ScanRefresh is 4, so three queued jobs all pop.
+        for _ in 0..3 {
+            assert!(state.pop_next_for(false).is_some());
+        }
+        assert!(state.pop_next_for(false).is_none());
+        assert!(state.pop_next_for(true).is_none(), "interactive worker only sees its own bucket");
+        // Dropping one guard frees a slot.
+        {
+            let guard = ScheduledGuard { key: ("lib".into(), 1), priority: ThumbPriority::ScanRefresh };
+            drop(guard);
+        }
+        // Guard already dropped its in_flight entry; the pop below would now
+        // need a queued job, and the queue is empty.
+        assert!(state.pop_next_for(false).is_none());
+    }
+
+    #[test]
     fn completions_batch_into_grouped_deduped_events_and_embedding_requests() {
         let completions: Vec<JobCompletion> = (1..=40)
             .map(|file_id| JobCompletion {
@@ -1045,6 +1132,7 @@ mod tests {
                 invalidate: false,
                 file_type: 1,
                 priority: ThumbPriority::FolderSync,
+                thumb_bytes: None,
             })
             .chain(std::iter::once(JobCompletion {
                 library_id: "lib".to_string(),
@@ -1053,6 +1141,7 @@ mod tests {
                 invalidate: true,
                 file_type: 2,
                 priority: ThumbPriority::Interactive,
+                thumb_bytes: None,
             }))
             .chain(std::iter::once(JobCompletion {
                 library_id: "lib".to_string(),
@@ -1061,6 +1150,7 @@ mod tests {
                 invalidate: false,
                 file_type: 1,
                 priority: ThumbPriority::Interactive,
+                thumb_bytes: None,
             }))
             .collect();
         let groups = group_thumbnail_events(&completions);
@@ -1096,6 +1186,7 @@ mod tests {
                 invalidate: false,
                 file_type: 1,
                 priority: ThumbPriority::ScanRefresh,
+                thumb_bytes: None,
             });
         }
         assert!(!pending.should_flush());
@@ -1106,6 +1197,7 @@ mod tests {
             invalidate: false,
             file_type: 1,
             priority: ThumbPriority::ScanRefresh,
+            thumb_bytes: None,
         });
         assert!(pending.should_flush());
         let mut timed = PendingThumbEvents::default();
@@ -1116,6 +1208,7 @@ mod tests {
             invalidate: false,
             file_type: 1,
             priority: ThumbPriority::ScanRefresh,
+            thumb_bytes: None,
         });
         assert!(!timed.should_flush());
         timed.started = Some(Instant::now() - EVENT_BATCH_INTERVAL);

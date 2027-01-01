@@ -81,6 +81,25 @@ fn image_response(data: Vec<u8>) -> http::Response<Vec<u8>> {
         .unwrap()
 }
 
+/// Named thumbnail size tiers (PhotoPrism-style registry). Requests are
+/// normalized to the nearest tier so the disk cache stays dense instead of
+/// fragmenting over arbitrary per-UI sizes; the browser scales the bytes.
+pub(crate) const THUMB_SIZE_TIERS: [u32; 8] = [160, 256, 384, 512, 768, 1024, 1536, 2048];
+
+pub(crate) fn normalize_thumb_size(requested: u32) -> u32 {
+    let requested = requested.clamp(64, 2048);
+    let mut best = THUMB_SIZE_TIERS[0];
+    let mut best_distance = u32::MAX;
+    for tier in THUMB_SIZE_TIERS {
+        let distance = tier.abs_diff(requested);
+        if distance < best_distance || (distance == best_distance && tier > best) {
+            best = tier;
+            best_distance = distance;
+        }
+    }
+    best
+}
+
 fn raw_display_options(query: Option<&str>) -> RawDisplayOptions {
     let mut options = RawDisplayOptions::default();
     for pair in query.unwrap_or_default().split('&') {
@@ -176,9 +195,9 @@ pub fn register_protocols(builder: Builder<Wry>) -> Builder<Wry> {
 
             let options = raw_display_options(request.uri().query());
             let query = request.uri().query().unwrap_or_default();
-            let thumbnail_size = query.split('&').find_map(|p| p.strip_prefix("size=").and_then(|v| v.parse::<u32>().ok()))
-                .unwrap_or(512).clamp(64,2048);
+            let thumbnail_size = normalize_thumb_size(query.split('&').find_map(|p| p.strip_prefix("size=").and_then(|v| v.parse::<u32>().ok())).unwrap_or(512));
             let repair = query.split('&').any(|p| p == "repair=true");
+            let prefetch = query.split('&').any(|p| p == "prefetch=1");
             let app = _ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 if !repair {
@@ -201,6 +220,20 @@ pub fn register_protocols(builder: Builder<Wry>) -> Builder<Wry> {
                 };
                 let result = tauri::async_runtime::spawn_blocking(move || {
                     let _permit = permit;
+                    // Scroll-prefetch requests are deliberately slower than
+                    // foreground queries: they honour the background pacer so
+                    // warming the next screen never competes with the user.
+                    if prefetch {
+                        let mut pacer = crate::t_background_pacer::BackgroundPacer::new(
+                            std::time::Duration::ZERO,
+                        );
+                        pacer.wait_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
+                    }
+                    // A panicking decoder must degrade to an HTTP error for
+                    // this request instead of unwinding through the async
+                    // runtime; per-process isolation stays a documented
+                    // follow-up until a real crash pattern demands it.
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::t_cmds::with_current_library(&library_id, || {
                         let file = t_sqlite::AFile::get_file_info(file_id)?.ok_or("File not found")?;
                         let previous = t_sqlite::AThumb::fetch_record(file_id)?.and_then(|(thumb, _)| thumb.id);
@@ -218,9 +251,16 @@ pub fn register_protocols(builder: Builder<Wry>) -> Builder<Wry> {
                         }
                         Ok(None)
                     })
+                    }))
+                    .unwrap_or_else(|_| Err("thumbnail generation panicked".to_string()))
                 }).await;
                 responder.respond(match result {
                     Ok(Ok(Some((data, raw)))) => if raw { raw_image_response(data) } else { image_response(data) },
+                    Ok(Err(error)) => text_response(http::StatusCode::INTERNAL_SERVER_ERROR, &error),
+                    Err(join_error) => text_response(
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("thumbnail task failed: {join_error}"),
+                    ),
                     _ => text_response(http::StatusCode::NOT_FOUND, "thumbnail not found"),
                 });
             });

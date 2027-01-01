@@ -3625,6 +3625,30 @@ struct ChildFolderScan {
     deleted_folder_count: u32,
 }
 
+/// One-time-per-path hint when a source directory accumulates tens of
+/// thousands of entries: flat megadirectories are the single largest scan
+/// bottleneck (EXT4 direntry lookups + mandatory name sorting), and PhotoPrism
+/// measured 0.5 files/s there vs normal throughput after YYYY-MM layering.
+static LARGE_DIRECTORY_WARNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+    std::sync::Mutex::new(None);
+const LARGE_DIRECTORY_FILE_LIMIT: usize = 50_000;
+
+fn warn_large_source_directory(path: &str, entry_count: usize) {
+    if entry_count < LARGE_DIRECTORY_FILE_LIMIT {
+        return;
+    }
+    let mut seen = match LARGE_DIRECTORY_WARNED.lock() {
+        Ok(seen) => seen,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let seen = seen.get_or_insert_with(std::collections::HashSet::new);
+    if seen.insert(path.to_string()) {
+        crate::t_log::lap_warn!(
+            "directory '{path}' holds {entry_count} entries; consider splitting into YYYY-MM subfolders to keep indexing fast"
+        );
+    }
+}
+
 fn scan_new_child_folders(
     album_id: i64,
     folder_path: &str,
@@ -3639,9 +3663,11 @@ fn scan_new_child_folders(
     let entries = fs::read_dir(folder_path).map_err(|e| e.to_string())?;
     let mut has_subfolders = false;
     let mut seen_paths = HashSet::new();
+    let mut entry_count = 0usize;
 
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
+        entry_count += 1;
         if is_fs_entry_hidden(&entry) {
             continue;
         }
@@ -3657,6 +3683,8 @@ fn scan_new_child_folders(
         let child_path = entry.path().to_string_lossy().to_string();
         seen_paths.insert(child_path.clone());
     }
+
+    warn_large_source_directory(folder_path, entry_count);
 
     let mut new_folders = Vec::new();
     for child_path in &seen_paths {

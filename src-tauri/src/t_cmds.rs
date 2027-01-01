@@ -2091,6 +2091,15 @@ pub async fn get_smart_query_overview(
 }
 
 #[tauri::command]
+pub async fn get_thumbnail_avg_colors(
+    file_ids: Vec<i64>,
+) -> Result<std::collections::HashMap<i64, Option<i64>>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::t_sqlite::get_thumbnail_avg_colors(&file_ids))
+    .await
+    .map_err(|e| format!("Thumbnail color lookup task failed: {e}"))
+}
+
+#[tauri::command]
 pub async fn get_files_size_sum(file_ids: Vec<i64>) -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(move || {
         AFile::get_files_size_sum(&file_ids)

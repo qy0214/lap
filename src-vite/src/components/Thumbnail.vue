@@ -31,9 +31,10 @@
       data-thumbnail-container
       :class="[
         thumbnailCornerClass,
-        'relative flex items-center justify-center overflow-hidden bg-base-100/70',
+        'relative flex items-center justify-center overflow-hidden',
+        placeholderBackground ? '' : 'bg-base-100/70',
       ]"
-      :style="layoutStyle"
+      :style="{ ...layoutStyle, ...(placeholderBackground && !isThumbnailLoaded ? { backgroundColor: placeholderBackground } : {}) }"
       @pointerenter="handlePointerEnter"
       @pointerleave="handlePointerLeave"
     >
@@ -411,6 +412,13 @@ const thumbnailCornerClass = computed(() => (
 ));
 const thumbnailSrc = ref(props.file.thumbnail || '');
 const isThumbnailLoaded = ref(false);
+// Average-color placeholder (0xRRGGBB integer from the thumbnail pipeline):
+// paints the container instantly, so a row never flashes white while its
+// thumb:// bytes load.
+const placeholderBackground = computed(() => {
+  const color = Number(props.file?.avgColor);
+  return Number.isFinite(color) && color > 0 ? `#${color.toString(16).padStart(6, '0')}` : '';
+});
 let thumbnailRetryCount = 0;
 
 watch(

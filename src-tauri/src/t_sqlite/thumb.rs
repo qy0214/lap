@@ -528,6 +528,7 @@ impl AThumb {
             thumb_mtime,
             thumb_size: Some(thumbnail_size as i64),
             updated_at: Some(Self::now_ts()),
+            avg_color: None,
             thumb_data_base64: None,
         }))
     }
@@ -636,7 +637,7 @@ impl AThumb {
     pub(super) fn fetch_record_on(conn: &Connection, file_id: i64) -> Result<Option<(Self, bool)>, String> {
         conn.query_row(
             "SELECT id,file_id,error_code,thumb_key,thumb_mtime,thumb_size,updated_at,
-            COALESCE(length(thumb_data),0)>0 FROM athumbs WHERE file_id=?1",
+            COALESCE(length(thumb_data),0)>0, avg_color FROM athumbs WHERE file_id=?1",
             [file_id],
             |row| {
                 Ok((
@@ -648,6 +649,7 @@ impl AThumb {
                         thumb_mtime: row.get(4)?,
                         thumb_size: row.get(5)?,
                         updated_at: row.get(6)?,
+                        avg_color: row.get(8)?,
                         thumb_data: None,
                         thumb_data_base64: None,
                     },
@@ -797,7 +799,7 @@ impl AThumb {
         let conn = open_conn()?;
         let result = conn
             .query_row(
-                "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at
+                "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color
                 FROM athumbs WHERE file_id = ?1",
                 params![file_id],
                 |row| {
@@ -810,6 +812,7 @@ impl AThumb {
                         thumb_mtime: row.get(5)?,
                         thumb_size: row.get(6)?,
                         updated_at: row.get(7)?,
+                        avg_color: row.get(8)?,
                         thumb_data_base64: None,
                     })
                 },
@@ -848,7 +851,7 @@ impl AThumb {
             .collect::<Vec<_>>()
             .join(",");
         let query = format!(
-            "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at
+            "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color
             FROM athumbs WHERE file_id IN ({placeholders})"
         );
         let conn = open_conn()?;
@@ -864,6 +867,7 @@ impl AThumb {
                     thumb_mtime: row.get(5)?,
                     thumb_size: row.get(6)?,
                     updated_at: row.get(7)?,
+                    avg_color: row.get(8)?,
                     thumb_data_base64: None,
                 })
             })
@@ -1032,7 +1036,7 @@ impl AThumb {
             return Self::fetch_for_library(file_id, library_id);
         }
         let source_version = Self::failure_version(file_id, file_path, thumbnail_size, orientation, prefer_embedded_raw_thumbnail);
-        let athumb = match Self::new_for_library(
+        let mut athumb = match Self::new_for_library(
             file_id,
             file_path,
             file_type,
@@ -1054,6 +1058,7 @@ impl AThumb {
                 thumb_mtime: Self::get_source_mtime(file_path),
                 thumb_size: Some(thumbnail_size as i64),
                 updated_at: Some(Self::now_ts()),
+                avg_color: None,
                 thumb_data_base64: None,
             },
         };
@@ -1072,6 +1077,13 @@ impl AThumb {
         if athumb.error_code == 0 {
             if let Ok(mut failures) = REFRESH_FAILURES.get_or_init(|| Mutex::new(HashMap::new())).lock() {
                 failures.remove(&refresh_failure_key("thumbnail", file_id));
+            }
+            // Derive the average-color placeholder while the encoded bytes are
+            // in hand: the grid paints it instantly, before the image loads.
+            if athumb.avg_color.is_none() {
+                if let Some(data) = athumb.thumb_data.as_deref() {
+                    athumb.avg_color = compute_avg_color(data);
+                }
             }
             // Pixels now go straight to the sharded store via insert()
             // (thumbstore::put); a failed shard write is reported instead of
@@ -1428,8 +1440,8 @@ mod tests {
 pub(crate) const THUMB_UPSERT_BATCH_SIZE: usize = 64;
 pub(crate) const THUMB_UPSERT_FLUSH_INTERVAL_MS: u64 = 200;
 
-const THUMB_UPSERT_SQL: &str = "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at) \
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+const THUMB_UPSERT_SQL: &str = "INSERT OR REPLACE INTO athumbs (file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color) \
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
 #[derive(Debug)]
 pub(crate) struct PendingThumbUpsert {
@@ -1461,6 +1473,7 @@ pub(crate) fn insert_thumb_with_conn(conn: &Connection, thumb: &AThumb) -> rusql
             thumb.thumb_mtime,
             thumb.thumb_size,
             thumb.updated_at,
+            thumb.avg_color,
         ],
     )
 }
@@ -1502,6 +1515,7 @@ fn write_thumb_batch(conn: &Connection, thumbs: &[AThumb]) -> Result<(usize, usi
                 thumb.thumb_mtime,
                 thumb.thumb_size,
                 thumb.updated_at,
+                thumb.avg_color,
             ]) {
                 Ok(_) => written += 1,
                 // The file row vanished while the thumbnail was in flight: a
@@ -1533,6 +1547,89 @@ fn flush_library_thumb_upserts(
     let conn = Connection::open(&path).map_err(|e| e.to_string())?;
     configure_write_connection(&conn)?;
     write_thumb_batch(&conn, thumbs)
+}
+
+/// Decode the thumbnail bytes down to a tiny grid and average the pixels
+/// into one 0xRRGGBB color. Only fully-opaque pixels count, so transparent
+/// corners do not darken the placeholder.
+pub(super) fn compute_avg_color(data: &[u8]) -> Option<u32> {
+    let image = image::load_from_memory(data).ok()?;
+    let tiny = image
+        .thumbnail(8, 8)
+        .to_rgba8();
+    let mut red = 0u64;
+    let mut green = 0u64;
+    let mut blue = 0u64;
+    let mut count = 0u64;
+    for pixel in tiny.pixels() {
+        if pixel.0[3] < 128 {
+            continue;
+        }
+        red += pixel.0[0] as u64;
+        green += pixel.0[1] as u64;
+        blue += pixel.0[2] as u64;
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let channel = |sum: u64| u32::from((sum / count).min(255) as u8);
+    Some((channel(red) << 16) | (channel(green) << 8) | channel(blue))
+}
+
+/// Batched average-color lookup for visible grid rows. Rows that have bytes
+/// but no stored color yet are backfilled (bounded per call) and queued for
+/// the next upsert, so legacy thumbnails gain placeholders without a scan.
+pub(crate) fn get_thumbnail_avg_colors(file_ids: &[i64]) -> std::collections::HashMap<i64, Option<i64>> {
+    let mut out: std::collections::HashMap<i64, Option<i64>> = std::collections::HashMap::new();
+    if file_ids.is_empty() {
+        return out;
+    }
+    let placeholders = std::iter::repeat_n("?", file_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let query = format!(
+        "SELECT file_id, avg_color FROM athumbs WHERE file_id IN ({placeholders})"
+    );
+    let rows: Vec<(i64, Option<i64>)> = (|| {
+        let conn = open_conn().ok()?;
+        let mut stmt = conn.prepare(&query).ok()?;
+        stmt.query_map(params_from_iter(file_ids.iter()), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+    })()
+    .unwrap_or_default();
+    for (file_id, color) in rows {
+        out.insert(file_id, color);
+    }
+
+    let library_id = AThumb::get_current_library_id();
+    let mut backfilled = 0usize;
+    for &file_id in file_ids {
+        if out.contains_key(&file_id) || backfilled >= 64 {
+            continue;
+        }
+        let Ok(Some(thumb)) = AThumb::fetch(file_id) else {
+            out.insert(file_id, None);
+            continue;
+        };
+        let color = match (thumb.avg_color, thumb.thumb_data.as_deref()) {
+            (Some(color), _) => Some(i64::from(color)),
+            (None, Some(data)) if thumb.error_code == 0 => compute_avg_color(data).map(i64::from),
+            _ => None,
+        };
+        if thumb.avg_color.is_none() && color.is_some() {
+            let mut updated = thumb.clone();
+            updated.avg_color = color.map(|value| u32::try_from(value).unwrap_or(0));
+            queue_thumb_upsert(&library_id, updated);
+            backfilled += 1;
+        }
+        out.insert(file_id, color);
+    }
+    out
 }
 
 /// Rows committed per transaction: large write bursts are split into bounded

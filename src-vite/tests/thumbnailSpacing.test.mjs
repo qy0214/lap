@@ -7,7 +7,7 @@ const compile = (path, exports) => new Function(ts.transpile(
   readFileSync(new URL(path, import.meta.url), 'utf8').replace(/export /g, ''),
   { target: ts.ScriptTarget.ES2022 },
 ) + `; return { ${exports} };`)();
-const { thumbnailSpacing, cardItemMetrics } = compile('../src/common/thumbnailSpacing.ts', 'thumbnailSpacing, cardItemMetrics');
+const { thumbnailSpacing, cardItemMetrics, normalizeThumbSize, THUMB_SIZE_TIERS } = compile('../src/common/thumbnailSpacing.ts', 'thumbnailSpacing, cardItemMetrics, normalizeThumbSize, THUMB_SIZE_TIERS');
 const layout = compile('../src/common/layout.ts', 'calculateJustifiedLayout, calculateMasonryLayout, calculateLinearRowLayout, calculateLinearColumnLayout');
 const photos = Array.from({ length: 12 }, (_, id) => ({ id, width: 400, height: 300 }));
 
@@ -63,4 +63,20 @@ test('filmstrip spacing changes only the scrolling axis, preserving thumbnail si
     assert.equal(row[1].x - row[0].x - row[0].width, gap);
     assert.equal(column[1].y - column[0].y - column[0].height, gap);
   }
+});
+
+
+test('normalizeThumbSize collapses arbitrary UI sizes onto shared tiers', () => {
+  assert.equal(normalizeThumbSize(512), 512);
+  assert.equal(normalizeThumbSize(500), 512);
+  assert.equal(normalizeThumbSize(200), 160);
+  assert.equal(normalizeThumbSize(300), 256);
+  assert.equal(normalizeThumbSize(100), 160);
+  assert.equal(normalizeThumbSize(4000), 2048);
+  assert.equal(normalizeThumbSize(0), 160);
+  // Tie goes to the larger tier for quality.
+  assert.equal(normalizeThumbSize(208), 256);
+  assert.equal(normalizeThumbSize(320), 384);
+  assert.equal(THUMB_SIZE_TIERS[0], 160);
+  assert.equal(THUMB_SIZE_TIERS[THUMB_SIZE_TIERS.length - 1], 2048);
 });

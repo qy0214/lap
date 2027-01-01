@@ -133,6 +133,7 @@ import VirtualScroll from '@/components/VirtualScroll.vue';
 import { GROUP, GROUP_HEADER_HEIGHT } from '@/common/constants';
 import { pickViewportAnchorFileId } from '@/common/viewportAnchor';
 import { calculateJustifiedLayout, calculateLinearRowLayout, calculateLinearColumnLayout, calculateMasonryLayout, type Geometry } from '@/common/layout';
+import { buildTimelineBuckets, findBucketForPosition, type TimelineBucket } from '@/common/timelineBuckets';
 import { thumbnailSpacing, cardItemMetrics } from '@/common/thumbnailSpacing';
 import { buildFolderBreadcrumbs, formatFolderBreadcrumb, isWithinRootPath } from '@/common/utils';
 import Breadcrumb from '@/components/Breadcrumb.vue';
@@ -382,7 +383,9 @@ const groupedLayoutGeometryResult = computed(() => {
   }
   // Plain grid boxes depend only on row structure, not hydrated file contents:
   // memoize per structural key so hydration bursts skip the O(rows) rebuild.
-  // Masonry/justified styles depend on file aspect ratios and always compute.
+  // Masonry/justified styles depend on file aspect ratios: the first pass
+  // computes synchronously, the worker computes the same result off the main
+  // thread, and later passes serve it from cache (Immich's WASM-layout idea).
   if (!isGeometryGridStyle(config.settings.grid.style)) {
     const key = layoutStructureKey.value;
     if (geometryMemo && geometryMemo.key === key) return geometryMemo.value;
@@ -390,10 +393,60 @@ const groupedLayoutGeometryResult = computed(() => {
     geometryMemo = { key, value };
     return value;
   }
-  return computeGroupedLayoutGeometry();
+  const geometryKey = layoutStructureKey.value;
+  const cached = workerGeometryCache.get(geometryKey);
+  if (cached) {
+    void geometryWorkerVersion.value;
+    return cached;
+  }
+  const value = computeGroupedLayoutGeometry();
+  dispatchGeometryWorker(geometryKey);
+  return value;
 });
 
 let geometryMemo: { key: string; value: { boxes: Geometry[]; contentSize: number } } | null = null;
+let layoutWorker: Worker | null = null;
+let workerDispatchedKey = '';
+const workerGeometryCache = new Map<string, { boxes: Geometry[]; contentSize: number }>();
+const geometryWorkerVersion = ref(0);
+
+function dispatchGeometryWorker(key: string) {
+  if (workerDispatchedKey === key) return;
+  workerDispatchedKey = key;
+  if (typeof Worker === 'undefined') return;
+  if (!layoutWorker) {
+    layoutWorker = new Worker(new URL('../common/layout.worker.ts', import.meta.url), { type: 'module' });
+    layoutWorker.onmessage = (event: MessageEvent<{ requestId: string; boxes?: Geometry[]; contentSize?: number; error?: string }>) => {
+      const { requestId, boxes, contentSize, error } = event.data ?? {};
+      if (error || !Array.isArray(boxes)) return;
+      workerGeometryCache.set(requestId, { boxes, contentSize: Number(contentSize) || 0 });
+      // Keep the cache bounded: drop the oldest entries beyond 8 layouts.
+      while (workerGeometryCache.size > 8) {
+        const oldest = workerGeometryCache.keys().next().value;
+        if (oldest === undefined) break;
+        workerGeometryCache.delete(oldest);
+      }
+      if (requestId === layoutStructureKey.value) geometryWorkerVersion.value++;
+    };
+  }
+  const items = getLayoutItems().map((item) => {
+    if (isGroupRow(item)) return { g: 1 as const };
+    const file = getFileItem(item);
+    return {
+      width: Number(file?.width) || 100,
+      height: Number(file?.height) || 100,
+      rotate: Number(file?.rotate) || 0,
+    };
+  });
+  layoutWorker.postMessage({
+    requestId: key,
+    style: config.settings.grid.style,
+    containerWidth: containerWidth.value,
+    size: props.gridSize,
+    spacing: spacing.value.pixels,
+    items,
+  });
+}
 
 function computeGroupedLayoutGeometry() {
   if (!hasGroupRows.value || renderItems.value.length === 0 || containerWidth.value <= 0) {
@@ -522,6 +575,25 @@ const virtualScrollContentHeight = computed(() =>
   usesGeometryLayout.value ? layoutContentHeight.value : undefined
 );
 const isLayoutTransitioning = ref(false);
+
+// Per-day buckets over the aggregated timeline markers: a scrollbar jump can
+// land directly on the bucket start (binary search) without loading assets.
+const timelineBuckets = computed<TimelineBucket[]>(() => buildTimelineBuckets(props.timelineData));
+
+function scrollToTimeBucket(bucket: Pick<TimelineBucket, 'year' | 'month' | 'date'>): boolean {
+  const markers = props.timelineData || [];
+  const marker = markers.find((m: any) =>
+    Number(m?.year) === Number(bucket.year)
+    && Number(m?.month) === Number(bucket.month)
+    && Number(m?.date) === Number(bucket.date));
+  if (!marker) return false;
+  const position = Number(marker.position);
+  if (!Number.isFinite(position) || position < 0) return false;
+  if (findBucketForPosition(timelineBuckets.value, position) < 0) return false;
+  const rowIndex = fileIndexToRowIndex.value.get(position) ?? position;
+  scrollToRowIndex(rowIndex);
+  return true;
+}
 const startGridSize = ref(0);
 let layoutTransitionTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutAnchorVersion = 0;
@@ -1217,6 +1289,7 @@ defineExpose({
   isItemVisibleAtScrollTop,
   centerItem,
   refreshLayout: updateLayout,
+  scrollToTimeBucket,
   getNextItemIndex
 });
 
