@@ -636,8 +636,28 @@ const REFINE_MIN_CHILD: usize = 4;
 /// Recursion cap for repeated bisections.
 const REFINE_MAX_DEPTH: usize = 5;
 
+/// 4-way unrolled dot product for normalized face/CLIP embeddings; the
+/// independent accumulators let LLVM vectorize the hot clustering inner loop.
 fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    left.iter().zip(right.iter()).map(|(a, b)| a * b).sum()
+    let n = left.len().min(right.len());
+    let (a, b) = (&left[..n], &right[..n]);
+    let mut acc0 = 0.0f32;
+    let mut acc1 = 0.0f32;
+    let mut acc2 = 0.0f32;
+    let mut acc3 = 0.0f32;
+    let (a_chunks, a_rest) = a.as_chunks::<4>();
+    let (b_chunks, b_rest) = b.as_chunks::<4>();
+    for (x, y) in a_chunks.iter().zip(b_chunks.iter()) {
+        acc0 += x[0] * y[0];
+        acc1 += x[1] * y[1];
+        acc2 += x[2] * y[2];
+        acc3 += x[3] * y[3];
+    }
+    let mut sum = (acc0 + acc1) + (acc2 + acc3);
+    for (&x, &y) in a_rest.iter().zip(b_rest.iter()) {
+        sum += x * y;
+    }
+    sum
 }
 
 /// Deterministic spherical 2-means inside one cluster (quality-weighted
@@ -2391,6 +2411,17 @@ pub use pipeline::cluster_faces;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrolled_cosine_similarity_matches_naive_dot() {
+        for len in [0, 1, 3, 4, 7, 512, 1152] {
+            let a: Vec<f32> = (0..len).map(|i| (i as f32 * 0.013).sin()).collect();
+            let b: Vec<f32> = (0..len).map(|i| (i as f32 * 0.031).cos()).collect();
+            let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+            let actual = cosine_similarity(&a, &b);
+            assert!((actual - expected).abs() < 1e-3, "len={len}: {actual} vs {expected}");
+        }
+    }
 
     #[test]
     fn runtime_accelerator_failure_falls_back_to_the_exact_cpu_path() {

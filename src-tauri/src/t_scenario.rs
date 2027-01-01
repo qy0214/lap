@@ -395,8 +395,30 @@ impl LabelSpace {
     }
 }
 
+/// 4-way unrolled dot product. CLIP/SigLIP embeddings are 512–1152 dims and
+/// this is the inner loop of both 190-label scoring and k-means; four
+/// independent accumulators remove the sequential dependency chain so LLVM
+/// emits SIMD FMA instead of a scalar multiply-add loop.
 fn dot(left: &[f32], right: &[f32]) -> f32 {
-    left.iter().zip(right.iter()).map(|(a, b)| a * b).sum()
+    let n = left.len().min(right.len());
+    let (a, b) = (&left[..n], &right[..n]);
+    let mut acc0 = 0.0f32;
+    let mut acc1 = 0.0f32;
+    let mut acc2 = 0.0f32;
+    let mut acc3 = 0.0f32;
+    let (a_chunks, a_rest) = a.as_chunks::<4>();
+    let (b_chunks, b_rest) = b.as_chunks::<4>();
+    for (x, y) in a_chunks.iter().zip(b_chunks.iter()) {
+        acc0 += x[0] * y[0];
+        acc1 += x[1] * y[1];
+        acc2 += x[2] * y[2];
+        acc3 += x[3] * y[3];
+    }
+    let mut sum = (acc0 + acc1) + (acc2 + acc3);
+    for (&x, &y) in a_rest.iter().zip(b_rest.iter()) {
+        sum += x * y;
+    }
+    sum
 }
 
 fn l2_normalize(vec: &mut [f32]) {
@@ -2072,6 +2094,17 @@ mod tests {
     use super::*;
     use rusqlite::params;
     use std::collections::HashSet;
+
+    #[test]
+    fn unrolled_dot_matches_naive_dot() {
+        for len in [0, 1, 3, 4, 7, 512, 1152] {
+            let a: Vec<f32> = (0..len).map(|i| (i as f32 * 0.017).cos()).collect();
+            let b: Vec<f32> = (0..len).map(|i| (i as f32 * 0.029).sin()).collect();
+            let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+            let actual = dot(&a, &b);
+            assert!((actual - expected).abs() < 1e-3, "len={len}: {actual} vs {expected}");
+        }
+    }
 
     /// (id, name, reviewed_at, label_key) as read back from `scenes`.
     type SceneRow = (i64, Option<String>, Option<i64>, Option<String>);

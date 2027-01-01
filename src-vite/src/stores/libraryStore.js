@@ -228,15 +228,18 @@ export const useLibraryStore = defineStore('libraryStore', {
           skipFiles: {},
         });
 
-        // Get current library ID
-        const appConfig = await getAppConfig();
+        // Both startup reads are independent; issue them in parallel so the
+        // first screen does not wait for two serial IPC round trips.
+        const [appConfig, backendState] = await Promise.all([
+          getAppConfig(),
+          getCurrentLibraryState(),
+        ]);
         if (appConfig) {
           this._libraryId = String(appConfig.current_library_id ?? '');
           setThumbLibraryId(appConfig.current_library_id);
         }
 
         // Load library state from backend
-        const backendState = await getCurrentLibraryState();
         if (backendState) {
           Object.keys(backendState).forEach(key => {
             if (key !== 'index' && this[key] !== undefined) {

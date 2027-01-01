@@ -1551,13 +1551,21 @@ impl ThumbBackfill {
             rows
         };
         if !rows.is_empty() {
-            let mut delete = tx
-                .prepare("DELETE FROM thumb_backfill_queue WHERE library_id = ?1 AND file_id = ?2")
-                .map_err(|e| e.to_string())?;
-            for row in &rows {
-                delete
-                    .execute(params![library_id, row.file_id])
-                    .map_err(|e| e.to_string())?;
+            // Bulk delete in chunks instead of 1024 individual statements:
+            // draining an 80k-job backlog otherwise spends most of its time in
+            // per-statement prepare/execute overhead.
+            const DELETE_CHUNK: usize = 400;
+            for chunk in rows.chunks(DELETE_CHUNK) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!(
+                    "DELETE FROM thumb_backfill_queue WHERE library_id = ?1 AND file_id IN ({placeholders})"
+                );
+                let mut values: Vec<Box<dyn ToSql>> = vec![Box::new(library_id.to_string())];
+                for row in chunk {
+                    values.push(Box::new(row.file_id));
+                }
+                let refs: Vec<&dyn ToSql> = values.iter().map(|value| value.as_ref()).collect();
+                tx.execute(&sql, refs.as_slice()).map_err(|e| e.to_string())?;
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
