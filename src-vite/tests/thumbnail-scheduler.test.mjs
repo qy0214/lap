@@ -320,6 +320,10 @@ test('thumbnail-only repair clears frontend caches without fetching file info or
     getFileListThumb: (...args) => loaded.push(args),
     getFileInfo: () => { throw new Error('Thumbnail repair must not fetch file info'); },
     nextTick: () => { throw new Error('Thumbnail repair must not reload the original'); },
+    fileListIndexDirty: true,
+    rebuildFileListIndexes: () => {},
+    fileListIndexById: new Map([[1, 0]]),
+    companionPrimaryByVideoId: new Map(),
   };
   const handler = new Function(...Object.keys(deps), callback)(...Object.values(deps));
   await handler({ payload: { library_id: 'library', file_ids: [1], invalidate: true, metadata_changed: false } });

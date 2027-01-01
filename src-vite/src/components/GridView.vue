@@ -330,30 +330,72 @@ function getLayoutItems(): any[] {
   return toRaw(items);
 }
 
-const fileIndexToRowIndex = computed(() => {
-  const map = new Map<number, number>();
-  if (!hasGroupRows.value) return map;
+// Structural memo: row layout depends only on row kinds/positions, not on
+// hydrated file contents, so index maps and plain-grid boxes are rebuilt only
+// when the structure (or layout inputs) actually change instead of on every
+// placeholder-hydration trigger.
+let structureMemoKey = '';
+let structureMemoMaps: { fileToRow: Map<number, number>; rowToFile: Map<number, number> } | null = null;
+const layoutStructureKey = computed(() => {
+  const items = renderItems.value;
+  let groupRows = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (isGroupRow(items[i])) groupRows++;
+  }
+  return [
+    props.layoutVersion, items.length, groupRows, containerWidth.value,
+    config.settings.grid.style, props.gridSize, spacing.value.pixels,
+    groupHeaderHeight.value, itemWidth.value, itemHeight.value,
+  ].join('|');
+});
+
+function rebuildStructureMaps() {
+  const fileToRow = new Map<number, number>();
+  const rowToFile = new Map<number, number>();
   getLayoutItems().forEach((item, rowIndex) => {
     if (!isGroupRow(item)) {
       const fileIndex = getFileIndex(item, rowIndex);
-      if (fileIndex >= 0) map.set(fileIndex, rowIndex);
+      if (fileIndex >= 0) {
+        fileToRow.set(fileIndex, rowIndex);
+        rowToFile.set(rowIndex, fileIndex);
+      }
     }
   });
-  return map;
+  structureMemoKey = layoutStructureKey.value;
+  structureMemoMaps = { fileToRow, rowToFile };
+}
+
+const fileIndexToRowIndex = computed(() => {
+  if (!hasGroupRows.value) return new Map<number, number>();
+  if (!structureMemoMaps || structureMemoKey !== layoutStructureKey.value) rebuildStructureMaps();
+  return structureMemoMaps!.fileToRow;
 });
 const rowIndexToFileIndex = computed(() => {
-  const map = new Map<number, number>();
-  if (!hasGroupRows.value) return map;
-  getLayoutItems().forEach((item, rowIndex) => {
-    if (!isGroupRow(item)) {
-      const fileIndex = getFileIndex(item, rowIndex);
-      if (fileIndex >= 0) map.set(rowIndex, fileIndex);
-    }
-  });
-  return map;
+  if (!hasGroupRows.value) return new Map<number, number>();
+  if (!structureMemoMaps || structureMemoKey !== layoutStructureKey.value) rebuildStructureMaps();
+  return structureMemoMaps!.rowToFile;
 });
 
 const groupedLayoutGeometryResult = computed(() => {
+  if (!hasGroupRows.value || renderItems.value.length === 0 || containerWidth.value <= 0) {
+    return { boxes: [] as Geometry[], contentSize: 0 };
+  }
+  // Plain grid boxes depend only on row structure, not hydrated file contents:
+  // memoize per structural key so hydration bursts skip the O(rows) rebuild.
+  // Masonry/justified styles depend on file aspect ratios and always compute.
+  if (!isGeometryGridStyle(config.settings.grid.style)) {
+    const key = layoutStructureKey.value;
+    if (geometryMemo && geometryMemo.key === key) return geometryMemo.value;
+    const value = computeGroupedLayoutGeometry();
+    geometryMemo = { key, value };
+    return value;
+  }
+  return computeGroupedLayoutGeometry();
+});
+
+let geometryMemo: { key: string; value: { boxes: Geometry[]; contentSize: number } } | null = null;
+
+function computeGroupedLayoutGeometry() {
   if (!hasGroupRows.value || renderItems.value.length === 0 || containerWidth.value <= 0) {
     return { boxes: [], contentSize: 0 };
   }
@@ -428,7 +470,7 @@ const groupedLayoutGeometryResult = computed(() => {
   flushGroup();
 
   return { boxes, contentSize: y };
-});
+}
 
 const layoutGeometryResult = computed<{ boxes: any[], contentSize: number }>(previous => {
   if (props.layoutSuspended) return previous ?? { boxes: [], contentSize: 0 };

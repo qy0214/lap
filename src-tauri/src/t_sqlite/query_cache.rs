@@ -4,6 +4,14 @@
 //! the revision (logical invalidation without clearing memory) and results
 //! computed under an older revision are ignored on read and evicted by
 //! capacity.
+//!
+//! Design note (fine-grained revision audit): every `bump_catalog_revision`
+//! call site writes data that at least one of these caches depends on
+//! (folder/album state drives visibility, counts and grouping; file/tag/person
+//! writes drive filters), so splitting the revision per cache domain would not
+//! keep any cache warm across a real write. A single revision plus bounded
+//! LRU entries is therefore the correct granularity here; per-write热点 needs
+//! no further domain split.
 
 use std::sync::{Arc, Mutex};
 
@@ -96,6 +104,9 @@ pub(crate) static TIMELINE_QUERY_CACHE: Mutex<RevisionCache<Vec<ATimeLine>>> =
     Mutex::new(RevisionCache::new(TIMELINE_QUERY_CACHE_LIMIT));
 pub(crate) static LIVE_COMPANION_CACHE: Mutex<RevisionCache<Arc<Vec<i64>>>> =
     Mutex::new(RevisionCache::new(4));
+/// Ordered id lists per query (Select All + file-position lookups share it).
+pub(crate) static FILE_IDS_CACHE: Mutex<RevisionCache<Arc<Vec<i64>>>> =
+    Mutex::new(RevisionCache::new(8));
 
 /// Group rows cache, keyed by `(db_key, revision, normalized params)`.
 pub(crate) fn cached_group_query_at(db_key: &str, revision: u64, key: &str) -> Option<Vec<QueryGroup>> {
@@ -211,6 +222,23 @@ pub(crate) fn store_live_companions_at(
     }
 }
 
+/// Ordered query id list cache, keyed by `(db_key, revision, params)`.
+pub(crate) fn cached_file_ids_at(db_key: &str, revision: u64, key: &str) -> Option<Arc<Vec<i64>>> {
+    FILE_IDS_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(db_key, revision, key).cloned())
+}
+
+pub(crate) fn store_file_ids_at(db_key: &str, revision: u64, key: String, ids: Arc<Vec<i64>>) {
+    if let Ok(mut cache) = FILE_IDS_CACHE.lock() {
+        if super::catalog_revision() != revision {
+            return;
+        }
+        cache.insert(db_key.to_string(), revision, key, ids);
+    }
+}
+
 /// Clear all catalog query caches (library switch / pool reset).
 pub(crate) fn clear_query_caches() {
     if let Ok(mut cache) = GROUP_QUERY_CACHE.lock() {
@@ -226,6 +254,9 @@ pub(crate) fn clear_query_caches() {
         cache.clear();
     }
     if let Ok(mut cache) = LIVE_COMPANION_CACHE.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = FILE_IDS_CACHE.lock() {
         cache.clear();
     }
 }

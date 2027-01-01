@@ -396,6 +396,8 @@ test('Content.vue routes foreground queries through ContentQueryCoordinator and 
   assert.ok(source.includes('contentQueryCoordinator.requestSidebarCount'));
   assert.ok(source.includes('contentQueryCoordinator.requestFilePosition'));
   assert.ok(source.includes('contentQueryCoordinator.requestSearchTextFiles'));
+  assert.ok(source.includes('contentQueryCoordinator.requestOverview'));
+  assert.ok(source.includes('contentQueryCoordinator.requestSearchTextFileIds'));
   assert.ok(source.includes('contentQueryCoordinator.cancelAll()'));
   assert.ok(source.includes('new CoalescedUpdater'));
   assert.ok(source.includes('contentEventRefreshUpdater.cancel()'));
@@ -474,6 +476,28 @@ test('ContentQueryCoordinator covers timeline, sidebar count, file position and 
   assert.deepEqual(await countA, [10, 100]);
   assert.equal(await posA, 3);
   assert.deepEqual(await textA, [{ id: 1 }]);
+
+  // Overview and text-id channels share the same single-flight/cancel rules.
+  let overviewCalls = 0;
+  const overviewRequests = [];
+  const overviewCoordinator = new ContentQueryCoordinator({
+    fetchFiles: () => Promise.resolve([]),
+    fetchCount: () => Promise.resolve([0, 0]),
+    fetchFileIds: () => Promise.resolve([]),
+    fetchOverview: (p, requestId) => {
+      overviewCalls++;
+      overviewRequests.push(requestId);
+      return Promise.resolve([1, 10, []]);
+    },
+    fetchSearchTextFileIds: (p, requestId) => Promise.resolve([requestId]),
+  });
+  const ovA = overviewCoordinator.requestOverview({ sortType: 0 });
+  const ovB = overviewCoordinator.requestOverview({ sortType: 0, randomSeed: 3 });
+  assert.equal(ovA, ovB);
+  assert.equal(overviewCalls, 1);
+  assert.deepEqual(await ovA, [1, 10, []]);
+  const textIds = await overviewCoordinator.requestSearchTextFileIds({ searchFileName: 'cat' });
+  assert.equal(textIds[0].startsWith('content-searchTextFileIds-'), true);
 
   // A new fingerprint cancels the previous request and drops its stale result.
   const stale = coordinator.requestTimeline({ ...params, sortType: 1 });

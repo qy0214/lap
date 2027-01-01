@@ -4660,6 +4660,30 @@ impl AFile {
         Ok((joins_clause, where_clause, sql_params, needs_group))
     }
 
+    /// Total (size + live-photo companion size) for an explicit id set.
+    /// Chunked `IN` queries keep the SQL bounded for Select-All sized sets.
+    pub fn get_files_size_sum(file_ids: &[i64]) -> Result<i64, String> {
+        let mut total = 0i64;
+        for chunk in file_ids.chunks(900) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT COALESCE(SUM(a.size + COALESCE((SELECT lpv.size FROM afiles lpv WHERE lpv.id = a.live_photo_video_id), 0)), 0)
+                 FROM afiles a WHERE a.id IN ({placeholders})"
+            );
+            let conn = open_conn()?;
+            let value: i64 = conn
+                .query_row(&sql, rusqlite::params_from_iter(chunk.iter()), |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            total = total.saturating_add(value);
+        }
+        Ok(total)
+    }
+
     pub fn get_smart_query_count_and_sum(params: &SmartQueryParams) -> Result<(i64, i64), String> {
         let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
         let sql = if needs_group {

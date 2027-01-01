@@ -91,8 +91,8 @@ impl AFile {
                 b.path,
                 c.id AS album_id,
                 c.name AS album_name,
-                (SELECT 1 FROM athumbs t WHERE t.file_id = a.id LIMIT 1) AS has_thumbnail,
-                (SELECT 1 FROM acollections_files cf WHERE cf.file_id = a.id LIMIT 1) AS has_collections,
+                EXISTS(SELECT 1 FROM athumbs t WHERE t.file_id = a.id) AS has_thumbnail,
+                EXISTS(SELECT 1 FROM acollections_files cf WHERE cf.file_id = a.id) AS has_collections,
                 CASE WHEN a.embeds IS NOT NULL THEN 1 ELSE 0 END AS has_embedding,
                 a.last_scan_time,
                 a.content_identifier,
@@ -842,11 +842,21 @@ impl AFile {
     /// the flag so a superseded request stops early and returns `Ok(None)`.
     pub fn get_query_file_ids_cancellable(
         params: &QueryParams,
-        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Option<Vec<i64>>, String> {
         if Self::cancel_requested(&cancel) {
             return Ok(None);
         }
+        match Self::query_file_ids_index(params, &cancel)? {
+            Some(ids) => Ok(Some(ids.as_ref().clone())),
+            None => Ok(None),
+        }
+    }
+
+    fn get_query_file_ids_uncached(
+        params: &QueryParams,
+        _cancel: &Option<Arc<AtomicBool>>,
+    ) -> Result<Vec<i64>, String> {
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
         let mut query = format!(
             "SELECT a.id
@@ -869,15 +879,9 @@ impl AFile {
 
         let mut ids = Vec::new();
         for id in rows {
-            if Self::cancel_requested(&cancel) {
-                return Ok(None);
-            }
             ids.push(id.map_err(|e| e.to_string())?);
         }
-        if Self::cancel_requested(&cancel) {
-            return Ok(None);
-        }
-        Ok(Some(ids))
+        Ok(ids)
     }
 
     pub(crate) fn query_smart_groups(params: &SmartQueryParams) -> Result<Vec<QueryGroup>, String> {
@@ -1005,6 +1009,11 @@ impl AFile {
         if file_id <= 0 {
             return Ok(None);
         }
+        // Reuse the cached ordered id list; falls back to the windowed query
+        // only when the id is absent (should not happen for valid params).
+        if let Some(ids) = Self::smart_query_file_ids_index(params, &None)? {
+            return Ok(ids.iter().position(|&id| id == file_id).map(|index| index as i64));
+        }
         let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
         let query = format!(
             "WITH ranked_files AS (
@@ -1103,46 +1112,12 @@ impl AFile {
             return Ok(Some(None));
         }
 
-        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
-        let mut query = format!(
-            "WITH ranked_files AS (
-                SELECT
-                    a.id,
-                    ROW_NUMBER() OVER (ORDER BY {}) - 1 AS position
-                FROM afiles a
-                LEFT JOIN afolders b ON a.folder_id = b.id
-                LEFT JOIN albums c ON b.album_id = c.id
-                {}
-                {}
-                {}
-            )
-            SELECT position FROM ranked_files WHERE id = ?",
-            Self::build_order_clause(params),
-            joins,
-            where_clause,
-            if params.person_id > 0 {
-                " GROUP BY a.id"
-            } else {
-                ""
-            }
-        );
-
-        // Keep SQL clean when where/group are empty to avoid odd spacing.
-        query = query.replace("\n                \n", "\n");
-
-        let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let mut final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
-        final_params.push(&file_id);
-
-        let position = stmt
-            .query_row(final_params.as_slice(), |row| row.get(0))
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if Self::cancel_requested(&cancel) {
+        // Ordered id index replaces the per-call window sort: the first lookup
+        // builds (and caches) the sorted id list, later lookups are O(1).
+        let Some(ids) = Self::query_file_ids_index(params, &cancel)? else {
             return Ok(None);
-        }
-        Ok(Some(position))
+        };
+        Ok(Some(ids.iter().position(|&id| id == file_id).map(|index| index as i64)))
     }
 
     /// Date-bucket extraction expressions for the supported timeline sorts:
@@ -1261,6 +1236,234 @@ impl AFile {
             position = position.saturating_add(count);
         }
         timelines
+    }
+
+    /// One scan for count + size + timeline buckets. The per-day counts and
+    /// sizes aggregate over exactly the same rows/joins as the count query, so
+    /// the totals are identical while the timeline comes from the same pass.
+    pub fn get_query_overview_cancellable(
+        params: &QueryParams,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Option<(i64, i64, Vec<ATimeLine>)>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        // Timeline markers only exist for date-based sorts; reuse the cached
+        // count query and an empty marker list otherwise.
+        if params.sort_type > 2 {
+            let count = Self::get_query_count_and_sum_cancellable(params, cancel)?;
+            return Ok(count.map(|(count, size)| (count, size, Vec::new())));
+        }
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        let cached_timelines =
+            crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key);
+        let cached_count = crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key);
+        if let (Some(timelines), Some(count)) = (cached_timelines, cached_count) {
+            return Ok(Some((count.0, count.1, timelines)));
+        }
+        let Some((year_expr, month_expr, date_expr)) = Self::timeline_expressions(params.sort_type) else {
+            return Ok(Some((0, 0, Vec::new())));
+        };
+        let direction = if params.sort_order != 0 { "DESC" } else { "ASC" };
+        let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
+        let sql = if params.person_id > 0 {
+            format!(
+                "SELECT year, month, date, COUNT(*) AS count, COALESCE(SUM(size), 0) AS size FROM (
+                    SELECT a.id, {item_size} AS size, {year_expr} AS year, {month_expr} AS month, {date_expr} AS date
+                    FROM afiles a
+                    LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
+                    LEFT JOIN afolders b ON a.folder_id = b.id
+                    LEFT JOIN albums c ON b.album_id = c.id
+                    {joins}{where_clause}
+                    GROUP BY a.id
+                 )
+                 GROUP BY year, month, date
+                 ORDER BY year {direction}, month {direction}, date {direction}",
+                item_size = "a.size + COALESCE(lpv_size.size, 0)",
+            )
+        } else {
+            format!(
+                "SELECT {year_expr} AS year, {month_expr} AS month, {date_expr} AS date,
+                        COUNT(*) AS count, COALESCE(SUM(a.size + COALESCE(lpv_size.size, 0)), 0) AS size
+                 FROM afiles a
+                 LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
+                 LEFT JOIN afolders b ON a.folder_id = b.id
+                 LEFT JOIN albums c ON b.album_id = c.id
+                 {joins}{where_clause}
+                 GROUP BY year, month, date
+                 ORDER BY year {direction}, month {direction}, date {direction}"
+            )
+        };
+        let conn = open_conn()?;
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map(final_params.as_slice(), |row| {
+                Ok((
+                    row.get::<_, Option<i32>>(0)?,
+                    row.get::<_, Option<i32>>(1)?,
+                    row.get::<_, Option<i32>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            if Self::cancel_requested(&cancel) {
+                return Ok(None);
+            }
+            rows.push(row.map_err(|e| e.to_string())?);
+        }
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        let mut total_count = 0i64;
+        let mut total_size = 0i64;
+        let mut timelines = Vec::new();
+        let mut position = 0i64;
+        for (year, month, date, count, size) in rows {
+            total_count = total_count.saturating_add(count);
+            total_size = total_size.saturating_add(size);
+            if let (Some(year), Some(month), Some(date)) = (year, month, date) {
+                timelines.push(ATimeLine { year: Some(year), month: Some(month), date: Some(date), position });
+            }
+            position = position.saturating_add(count);
+        }
+        crate::t_sqlite::store_timeline_at(&db_key, revision, cache_key.clone(), timelines.clone());
+        crate::t_sqlite::store_query_count_at(&db_key, revision, cache_key, (total_count, total_size));
+        Ok(Some((total_count, total_size, timelines)))
+    }
+
+    /// Smart-album variant of [`Self::get_query_overview_cancellable`]: one
+    /// scan produces count, size and the timeline markers.
+    pub fn get_smart_query_overview_cancellable(
+        params: &SmartQueryParams,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Option<(i64, i64, Vec<ATimeLine>)>, String> {
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        if params.sort_type > 2 {
+            let (count, size) = Self::get_smart_query_count_and_sum(params)?;
+            return Ok(Some((count, size, Vec::new())));
+        }
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = format!("smart|{}", serde_json::to_string(params).unwrap_or_default());
+        let cached_timelines = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key);
+        let cached_count = crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key);
+        if let (Some(timelines), Some(count)) = (cached_timelines, cached_count) {
+            return Ok(Some((count.0, count.1, timelines)));
+        }
+        let Some((year_expr, month_expr, date_expr)) = Self::timeline_expressions(params.sort_type) else {
+            return Ok(Some((0, 0, Vec::new())));
+        };
+        let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
+        let direction = if params.sort_order != 0 { "DESC" } else { "ASC" };
+        let inner = format!(
+            "SELECT a.id, a.size + COALESCE(lpv_size.size, 0) AS size,
+                    {year_expr} AS year, {month_expr} AS month, {date_expr} AS date
+             FROM afiles a
+             LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
+             LEFT JOIN afolders b ON a.folder_id = b.id
+             LEFT JOIN albums c ON b.album_id = c.id
+             {joins}{where_clause}
+             {group_by}",
+            group_by = if needs_group { " GROUP BY a.id" } else { "" },
+        );
+        let sql = format!(
+            "SELECT year, month, date, COUNT(*) AS count, COALESCE(SUM(size), 0) AS size
+             FROM ({inner})
+             GROUP BY year, month, date
+             ORDER BY year {direction}, month {direction}, date {direction}"
+        );
+        let conn = open_conn()?;
+        let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map(final_params.as_slice(), |row| {
+                Ok((
+                    row.get::<_, Option<i32>>(0)?,
+                    row.get::<_, Option<i32>>(1)?,
+                    row.get::<_, Option<i32>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            if Self::cancel_requested(&cancel) {
+                return Ok(None);
+            }
+            rows.push(row.map_err(|e| e.to_string())?);
+        }
+        if Self::cancel_requested(&cancel) {
+            return Ok(None);
+        }
+        let mut total_count = 0i64;
+        let mut total_size = 0i64;
+        let mut timelines = Vec::new();
+        let mut position = 0i64;
+        for (year, month, date, count, size) in rows {
+            total_count = total_count.saturating_add(count);
+            total_size = total_size.saturating_add(size);
+            if let (Some(year), Some(month), Some(date)) = (year, month, date) {
+                timelines.push(ATimeLine { year: Some(year), month: Some(month), date: Some(date), position });
+            }
+            position = position.saturating_add(count);
+        }
+        crate::t_sqlite::store_timeline_at(&db_key, revision, cache_key.clone(), timelines.clone());
+        crate::t_sqlite::store_query_count_at(&db_key, revision, cache_key, (total_count, total_size));
+        Ok(Some((total_count, total_size, timelines)))
+    }
+
+    /// Shared ordered-id cache: Select All and file-position lookups reuse the
+    /// same revision-keyed id list instead of re-sorting the whole query.
+    fn cached_ordered_ids(
+        db_key: &str,
+        revision: u64,
+        cache_key: String,
+        compute: impl FnOnce() -> Result<Vec<i64>, String>,
+        cancel: &Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Arc<Vec<i64>>>, String> {
+        if let Some(ids) = crate::t_sqlite::cached_file_ids_at(db_key, revision, &cache_key) {
+            return Ok(Some(ids));
+        }
+        let ids = compute()?;
+        if Self::cancel_requested(cancel) {
+            return Ok(None);
+        }
+        let ids = Arc::new(ids);
+        crate::t_sqlite::store_file_ids_at(db_key, revision, cache_key, ids.clone());
+        Ok(Some(ids))
+    }
+
+    fn query_file_ids_index(
+        params: &QueryParams,
+        cancel: &Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Arc<Vec<i64>>>, String> {
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        Self::cached_ordered_ids(&db_key, revision, cache_key, || {
+            Self::get_query_file_ids_uncached(params, cancel)
+        }, cancel)
+    }
+
+    fn smart_query_file_ids_index(
+        params: &SmartQueryParams,
+        cancel: &Option<Arc<AtomicBool>>,
+    ) -> Result<Option<Arc<Vec<i64>>>, String> {
+        let db_key = crate::t_sqlite::catalog_db_key();
+        let revision = crate::t_sqlite::catalog_revision();
+        let cache_key = format!("smart|{}", serde_json::to_string(params).unwrap_or_default());
+        Self::cached_ordered_ids(&db_key, revision, cache_key, || {
+            Self::get_smart_query_file_ids(params)
+        }, cancel)
     }
 
     #[allow(dead_code)]
@@ -2092,6 +2295,44 @@ mod visibility_equivalence_tests {
             desc_markers.iter().map(|m| m.position).collect::<Vec<_>>(),
             vec![0, 2, 3],
             "DESC positions must offset by earlier (newer) buckets"
+        );
+    }
+
+    #[test]
+    fn overview_totals_and_cached_positions_match_queries() {
+        let _f = Fixture::new();
+        seed();
+        crate::t_sqlite::bump_catalog_revision();
+        let params = base_params();
+        let overview = AFile::get_query_overview_cancellable(&params, None)
+            .unwrap()
+            .expect("overview returns rows for a date-sorted query");
+        let count = AFile::get_query_count_and_sum_cancellable(&params, None)
+            .unwrap()
+            .expect("count query returns totals");
+        assert_eq!((overview.0, overview.1), count, "overview totals must equal the count query");
+        let timelines = AFile::get_query_time_line_cancellable(&params, None)
+            .unwrap()
+            .expect("timeline markers for a date-sorted query");
+        let overview_positions: Vec<i64> = overview.2.iter().map(|marker| marker.position).collect();
+        let timeline_positions: Vec<i64> = timelines.iter().map(|marker| marker.position).collect();
+        assert_eq!(overview_positions, timeline_positions, "same markers, same positions");
+
+        // Position lookups reuse the cached ordered id list: the first id of
+        // the query must map to position 0.
+        let ids = AFile::get_query_file_ids_cancellable(&params, None)
+            .unwrap()
+            .expect("ids for a non-empty query");
+        assert!(!ids.is_empty());
+        let position = AFile::get_query_file_position_cancellable(&params, ids[0], None)
+            .unwrap()
+            .expect("uncancelled position lookup");
+        assert_eq!(position, Some(0));
+        assert_eq!(
+            AFile::get_query_file_position_cancellable(&params, ids[ids.len() - 1], None)
+                .unwrap()
+                .unwrap(),
+            Some((ids.len() - 1) as i64)
         );
     }
 

@@ -199,6 +199,8 @@ export class ContentQueryCoordinator {
    *   fetchSidebarCount?: ((params: any, requestId: string) => Promise<any>) | null,
    *   fetchFilePosition?: ((params: any, fileId: number, requestId: string) => Promise<any>) | null,
    *   fetchSearchTextFiles?: ((params: any, requestId: string) => Promise<any>) | null,
+   *   fetchSearchTextFileIds?: ((params: any, requestId: string) => Promise<any>) | null,
+   *   fetchOverview?: ((params: any, requestId: string) => Promise<any>) | null,
    *   cancelQuery?: ((requestId: string) => Promise<any>) | null,
    *   prefix?: string,
    * }} options
@@ -212,6 +214,8 @@ export class ContentQueryCoordinator {
     fetchSidebarCount = null,
     fetchFilePosition = null,
     fetchSearchTextFiles = null,
+    fetchSearchTextFileIds = null,
+    fetchOverview = null,
     cancelQuery = null,
     prefix = 'content',
   }) {
@@ -223,6 +227,8 @@ export class ContentQueryCoordinator {
     this.fetchSidebarCount = fetchSidebarCount;
     this.fetchFilePosition = fetchFilePosition;
     this.fetchSearchTextFiles = fetchSearchTextFiles;
+    this.fetchSearchTextFileIds = fetchSearchTextFileIds;
+    this.fetchOverview = fetchOverview;
     this.cancelQuery = cancelQuery;
     this.prefix = prefix;
     this.requestSeq = 0;
@@ -235,6 +241,8 @@ export class ContentQueryCoordinator {
       sidebarCount: this._createChannel(),
       filePosition: this._createChannel(),
       searchTextFiles: this._createChannel(),
+      searchTextFileIds: this._createChannel(),
+      overview: this._createChannel(),
     };
   }
 
@@ -296,6 +304,22 @@ export class ContentQueryCoordinator {
     const fingerprint = queryFingerprint(params);
     return this._request('searchTextFiles', fingerprint, '', (requestId) =>
       fetchSearchTextFiles(params, requestId));
+  }
+
+  requestSearchTextFileIds(params) {
+    const fetchSearchTextFileIds = this.fetchSearchTextFileIds;
+    if (!fetchSearchTextFileIds) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('searchTextFileIds', fingerprint, '', (requestId) =>
+      fetchSearchTextFileIds(params, requestId));
+  }
+
+  requestOverview(params) {
+    const fetchOverview = this.fetchOverview;
+    if (!fetchOverview) return Promise.resolve(null);
+    const fingerprint = queryFingerprint(params);
+    return this._request('overview', fingerprint, '', (requestId) =>
+      fetchOverview(params, requestId));
   }
 
   cancelAll() {

@@ -839,10 +839,10 @@ import { useSceneBrowse } from '@/composables/useSceneBrowse';
 import { useSceneMenuActions } from '@/composables/useSceneMenuActions';
 import ScenarioGrid from '@/components/ScenarioGrid.vue';
 import SceneMenu from '@/components/SceneMenu.vue';
-import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, cancelQuery as apiCancelQuery, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
-         getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
+import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryOverview as apiGetQueryOverview, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, cancelQuery as apiCancelQuery, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
+         getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryOverview as apiGetSmartQueryOverview, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
          moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileInfo,
-         setFileRotate, setFileFavorite, setFileRating, setFileCullingFlag, batchUpdateFileMetadata, getTagsForFile, searchSimilarImages, generateEmbedding,
+         setFileRotate, setFileFavorite, setFileRating, setFileCullingFlag, batchUpdateFileMetadata, getTagsForFile, searchSimilarImages, generateEmbedding, getFilesSizeSum,
          getAllTags, getTagName, indexAlbum, listenIndexProgress, listenIndexFinished, setAlbumCover, setDesktopWallpaper,
          updateFileInfo, refreshFileInfo, changeVideoThumbnail, getSupportedFormatExtensions, importFiles, importUrl, importFileBytes, getDragPayload, importClipboard, addFileToDb, checkFileExists, checkFileAccessibility, isCloudOnlyFile, selectFolder, getFacesForFile, listenFaceIndexProgress,
          openFilesWithApp, getAppConfig, setLastSelectedItemIndex,
@@ -903,6 +903,8 @@ const getSmartQueryFileIds = (params: any, ...args: any[]) => (apiGetSmartQueryF
 const getSmartQueryFilePosition = (params: any, ...args: any[]) => (apiGetSmartQueryFilePosition as any)(browserQuery(params), ...args);
 const getQueryCountAndSum = (params: any, ...args: any[]) => (apiGetQueryCountAndSum as any)(browserQuery(params), ...args);
 const getQueryTimeLine = (params: any, ...args: any[]) => (apiGetQueryTimeLine as any)(browserQuery(params), ...args);
+const getQueryOverview = (params: any, ...args: any[]) => (apiGetQueryOverview as any)(browserQuery(params), ...args);
+const getSmartQueryOverview = (params: any, ...args: any[]) => (apiGetSmartQueryOverview as any)(browserQuery(params), ...args);
 const getQueryFiles = (params: any, ...args: any[]) => (apiGetQueryFiles as any)(browserQuery(params), ...args);
 const getGroupedQueryRows = (params: any, ...args: any[]) => (apiGetGroupedQueryRows as any)(browserQuery(params), ...args);
 const getGroupedFilePosition = (params: any, ...args: any[]) => (apiGetGroupedFilePosition as any)(browserQuery(params), ...args);
@@ -1254,6 +1256,29 @@ const makeReactiveListItem = (item: any) =>
   item && typeof item === 'object' && !item.isPlaceholder && !isReactive(item) ? reactive(item) : item;
 const notifyFileListChanged = () => triggerRef(fileList);
 const notifyGroupedRowsChanged = () => triggerRef(groupedRows);
+
+// O(1) lookups for thumbnail_ready events: id -> index and live-photo video
+// id -> primary id. Rebuilt lazily whenever the list shape may have changed
+// (the sync watcher below catches both `.value` replacements and triggerRef).
+let fileListIndexDirty = true;
+const fileListIndexById = markRaw(new Map<number, number>());
+const companionPrimaryByVideoId = markRaw(new Map<number, number>());
+watch(fileList, () => { fileListIndexDirty = true; }, { flush: 'sync' });
+function rebuildFileListIndexes() {
+  fileListIndexById.clear();
+  companionPrimaryByVideoId.clear();
+  const list = fileList.value;
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    const id = Number(file?.id || 0);
+    if (Number.isFinite(id) && id > 0) fileListIndexById.set(id, i);
+    const videoId = Number(file?.live_photo_video_id || 0);
+    if (file?.media_subtype === 'raw_jpeg_pair' && Number.isFinite(videoId) && videoId > 0) {
+      companionPrimaryByVideoId.set(videoId, id);
+    }
+  }
+  fileListIndexDirty = false;
+}
 const totalFileCount = ref(0);    // total files' count
 const totalRowCount = ref(0);     // total render rows' count (group headers + files)
 const totalFileSize = ref(0);     // total files' size
@@ -4821,7 +4846,7 @@ const dedupFileIds = computed(() =>
 const dedupScanKey = computed(() => {
   if (dedupSourceVersion.value <= 0) return '';
   if (currentQuerySource.value === 'smart' && dedupFileIds.value === null) return '';
-  return `lib:${libConfig._libraryId}|query:${JSON.stringify(dedupQueryParams.value)}|collection:${dedupCollectionId.value ?? ''}|files:${JSON.stringify(dedupFileIds.value)}|raw-pairs:${Boolean(config.settings.groupRawJpegPairs)}`;
+  return `lib:${libConfig._libraryId}|query:${JSON.stringify(dedupQueryParams.value)}|collection:${dedupCollectionId.value ?? ''}|files:${Array.isArray(dedupFileIds.value) ? dedupFileIds.value.join(',') : ''}|raw-pairs:${Boolean(config.settings.groupRawJpegPairs)}`;
 });
 const similarPhotoGroupingThreshold = computed(() => {
   const index = config.settings.similarPhotos?.groupingThresholdIndex ?? 1;
@@ -7407,12 +7432,13 @@ onMounted( async() => {
       file_ids.map((id: any) => Number(id)).filter((id: number) => Number.isFinite(id) && id > 0)
     );
     if (readyIds.size === 0) return;
+    if (fileListIndexDirty) rebuildFileListIndexes();
     // A companion edit changes the grouped RAW display even though its own
     // modified_at timestamp and logical selection ID remain unchanged.
-    for (const file of fileList.value) {
-      if (file?.media_subtype === 'raw_jpeg_pair' && readyIds.has(Number(file.live_photo_video_id))) {
-        readyIds.add(Number(file.id));
-      }
+    // O(1) lookup per ready id instead of an O(list) scan per event batch.
+    for (const videoId of [...readyIds]) {
+      const primaryId = companionPrimaryByVideoId.get(videoId);
+      if (primaryId !== undefined) readyIds.add(primaryId);
     }
 
     // A normal scan emits this event when the thumbnail first becomes ready.
@@ -7421,9 +7447,14 @@ onMounted( async() => {
     // invalidation events represent an existing thumbnail being replaced.
     if (!invalidate) {
       if (fileList.value.length === 0) return;
-      const missingFiles = fileList.value.filter(
-        (file: any) => file && !file.isPlaceholder && (!file.thumbnail || file.rawThumbnailStale) && readyIds.has(Number(file.id || 0))
-      );
+      const missingFiles: any[] = [];
+      for (const id of readyIds) {
+        const index = fileListIndexById.get(id);
+        const file = index !== undefined ? fileList.value[index] : undefined;
+        if (file && !file.isPlaceholder && (!file.thumbnail || file.rawThumbnailStale)) {
+          missingFiles.push(file);
+        }
+      }
       // A ready event may overtake an in-flight cache miss. Read independently
       // so deduplication cannot reuse that miss after generation has completed.
       if (missingFiles.length > 0) getFileListThumb(missingFiles, { bustCache: true });
@@ -7438,9 +7469,12 @@ onMounted( async() => {
     }
     if (fileList.value.length === 0) return;
 
-    const loadedFiles = fileList.value.filter(
-      (file: any) => file && !file.isPlaceholder && readyIds.has(Number(file.id || 0))
-    );
+    const loadedFiles: any[] = [];
+    for (const id of readyIds) {
+      const index = fileListIndexById.get(id);
+      const file = index !== undefined ? fileList.value[index] : undefined;
+      if (file && !file.isPlaceholder) loadedFiles.push(file);
+    }
     if (loadedFiles.length === 0) return;
 
     if (metadata_changed) {
@@ -8252,6 +8286,11 @@ const contentQueryCoordinator = new ContentQueryCoordinator({
   fetchFilePosition: (params: any, fileId: number, requestId: string) =>
     getQueryFilePosition(params, fileId, requestId),
   fetchSearchTextFiles: (params: any, requestId: string) => getQueryFiles(params, 0, 0, requestId),
+  fetchSearchTextFileIds: (params: any, requestId: string) => getQueryFileIds(params, requestId),
+  fetchOverview: (params: any, requestId: string) => {
+    if (currentQuerySource.value === 'smart') return getSmartQueryOverview(params, requestId);
+    return getQueryOverview(params, requestId);
+  },
   cancelQuery: (requestId: string) => apiCancelQuery(requestId),
 });
 
@@ -8279,23 +8318,24 @@ async function getSearchSidebarCountAndSum() {
   const visualDisabled = imageSearchLanguageUnsupported.value;
   const subjectsOnly = config.main.sidebarIndex === SIDEBAR.LIBRARY
     && libConfig.library.item === LIB_ITEM.SUBJECTS;
-  const textQuery = subjectsOnly
+  // Counting only needs the text match ids, not full rows: the id query is an
+  // order of magnitude lighter over the JSON IPC than hydrating every match.
+  const textIdsTask = subjectsOnly
     ? Promise.resolve([])
     : (typeof contentQueryCoordinator !== 'undefined' && contentQueryCoordinator
-        ? contentQueryCoordinator.requestSearchTextFiles(textParams)
-        : getQueryFiles(textParams, 0, 0));
-  const [textResult, visualResult] = await Promise.all([
-    textQuery,
+        ? contentQueryCoordinator.requestSearchTextFileIds(textParams)
+        : getQueryFileIds(textParams));
+  const [textIds, visualResult] = await Promise.all([
+    textIdsTask,
     visualDisabled ? Promise.resolve([]) : searchSimilarImages(imageParams),
   ]);
   // A failed query must not overwrite the previous authoritative history count.
-  if (!Array.isArray(textResult) || !Array.isArray(visualResult)) return null;
-  const files = new Map<number, any>();
-  for (const file of textResult) files.set(Number(file.id), file);
-  for (const file of visualResult) {
-    if (passesAlbumFilters(file)) files.set(Number(file.id), file);
-  }
-  return [files.size, [...files.values()].reduce((sum, file) => sum + getMediaItemSize(file), 0)];
+  if (!Array.isArray(textIds) || !Array.isArray(visualResult)) return null;
+  const textIdSet = new Set(textIds.map(Number).filter((id: number) => Number.isFinite(id) && id > 0));
+  const visualExtras = visualResult.filter((file: any) => passesAlbumFilters(file) && !textIdSet.has(Number(file.id)));
+  const textSum = textIdSet.size > 0 ? Number(await getFilesSizeSum([...textIdSet]) || 0) : 0;
+  const visualSum = visualExtras.reduce((sum, file) => sum + getMediaItemSize(file), 0);
+  return [textIdSet.size + visualExtras.length, textSum + visualSum];
 }
 
 async function refreshRequestedSidebarCount() {
@@ -8380,6 +8420,13 @@ const getCurrentQueryTimeLine = () => {
   if (Number(currentQueryParams.value.sortType ?? 0) > 2) return Promise.resolve([]);
   return contentQueryCoordinator.requestTimeline(currentQueryParams.value)
     .then((data: any) => (Array.isArray(data) ? data : []));
+};
+
+const getCurrentQueryOverview = () => {
+  if (currentQuerySource.value === 'smart' && currentSmartQueryParams.value) {
+    return contentQueryCoordinator.requestOverview(currentSmartQueryParams.value);
+  }
+  return contentQueryCoordinator.requestOverview(currentQueryParams.value);
 };
 
 function loadGalleryTimeline(requestId: number) {
@@ -9118,11 +9165,12 @@ async function getFileList(
   try {
     if (await initializeGroupedFileList(requestId)) return;
 
-    // Start the timeline query alongside count/sum so the two read-only
-    // queries do not wait on each other.
-    loadGalleryTimeline(requestId);
-    const result = await getCurrentQueryCountAndSum();
-    
+    // One backend scan returns count, size and the timeline markers together
+    // (identical totals, no second visibility scan).
+    const overview = await getCurrentQueryOverview();
+    const result = overview ? [overview[0], overview[1]] : null;
+    const overviewTimelines = overview ? overview[2] : null;
+
     // Check if the request is still valid. 
     if (requestId !== currentContentRequestId) {
       return;
@@ -9133,6 +9181,7 @@ async function getFileList(
       totalFileCount.value = result[0];
       countedFolderRequestId.value = requestId;
       totalFileSize.value = result[1];
+      if (Array.isArray(overviewTimelines)) timelineData.value = overviewTimelines;
       contentCountIsAuthoritative.value = true;
       
       // Initialize fileList with placeholders
@@ -9352,14 +9401,17 @@ async function getSmartFileList(smartAlbum: any, requestId: number) {
   try {
     if (await initializeGroupedFileList(requestId)) return;
 
-    loadGalleryTimeline(requestId);
-    const result = await getCurrentQueryCountAndSum();
+    // One backend scan returns count, size and the timeline markers together.
+    const overview = await getCurrentQueryOverview();
+    const result = overview ? [overview[0], overview[1]] : null;
+    const overviewTimelines = overview ? overview[2] : null;
     if (requestId !== currentContentRequestId) return;
 
     if (result) {
       clearSelectionForFileListUpdate();
       totalFileCount.value = result[0];
       totalFileSize.value = result[1];
+      if (Array.isArray(overviewTimelines)) timelineData.value = overviewTimelines;
       contentCountIsAuthoritative.value = true;
 
       fileList.value = createVirtualFileSlots(totalFileCount.value);

@@ -47,7 +47,7 @@ pub(crate) static FILE_REFRESH_LIBRARY_LOCK: RwLock<()> = RwLock::new(());
 // Request-id cancellation flags for superseded foreground queries.
 static QUERY_CANCELLATIONS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_query(request_id: String) -> Result<(), String> {
     let guard = match QUERY_CANCELLATIONS.lock() {
         Ok(guard) => guard,
@@ -656,8 +656,15 @@ pub fn get_current_library_state() -> Result<LibraryState, String> {
 // album
 
 /// get all albums
-#[tauri::command(async)]
-pub fn get_all_albums(refresh_accessibility: bool) -> Result<Vec<Album>, String> {
+#[tauri::command]
+pub async fn get_all_albums(refresh_accessibility: bool) -> Result<Vec<Album>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_all_albums_task(refresh_accessibility))
+        .await
+        .map_err(|e| format!("get_all_albums task failed: {e}"))?
+}
+
+fn get_all_albums_task(refresh_accessibility: bool) -> Result<Vec<Album>, String> {
+
     // Best-effort: repair stale covers so the album list never renders a
     // broken thumbnail.
     let albums = Album::get_all_albums()
@@ -678,30 +685,40 @@ pub fn get_all_albums(refresh_accessibility: bool) -> Result<Vec<Album>, String>
             t_utils::apply_album_accessibility(album);
         }
     }
-    Ok(albums)
-}
+    Ok(albums)}
+
 
 /// Get the indexed folder records used by the album sidebar search.
-#[tauri::command(async)]
-pub fn get_all_album_folders(include_excluded: Option<bool>) -> Result<Vec<AFolder>, String> {
+#[tauri::command]
+pub async fn get_all_album_folders(include_excluded: Option<bool>) -> Result<Vec<AFolder>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_all_album_folders_task(include_excluded))
+        .await
+        .map_err(|e| format!("get_all_album_folders task failed: {e}"))?
+}
+
+fn get_all_album_folders_task(include_excluded: Option<bool>) -> Result<Vec<AFolder>, String> {
+
     if include_excluded == Some(true) {
         return AFolder::get_all_with_scan_state();
     }
     let albums = Album::get_all_albums()?;
     Ok(AFolder::get_all_with_scan_state()?.into_iter().filter(|folder| albums.iter()
         .find(|album| album.id == Some(folder.album_id))
-        .is_some_and(|album| !album.excludes_path(std::path::Path::new(&folder.path)))).collect())
-}
+        .is_some_and(|album| !album.excludes_path(std::path::Path::new(&folder.path)))).collect())}
+
 
 /// batch-generate thumbnails for a directory into an output folder
-#[tauri::command(async)]
-pub fn generate_directory_thumbnails(
-    dir_path: &str,
-    output_dir: &str,
-    thumbnail_size: u32,
-) -> Result<t_image::BatchThumbnailStats, String> {
-    t_image::generate_directory_thumbnails(dir_path, output_dir, thumbnail_size)
+#[tauri::command]
+pub async fn generate_directory_thumbnails(dir_path: String, output_dir: String, thumbnail_size: u32) -> Result<t_image::BatchThumbnailStats, String> {
+    tauri::async_runtime::spawn_blocking(move || generate_directory_thumbnails_task(&dir_path, &output_dir, thumbnail_size))
+        .await
+        .map_err(|e| format!("generate_directory_thumbnails task failed: {e}"))?
 }
+
+fn generate_directory_thumbnails_task(dir_path: &str, output_dir: &str, thumbnail_size: u32) -> Result<t_image::BatchThumbnailStats, String> {
+
+    t_image::generate_directory_thumbnails(dir_path, output_dir, thumbnail_size)}
+
 
 /// Compare the catalog with a recursively enumerated target directory.
 #[tauri::command]
@@ -767,10 +784,17 @@ pub async fn check_album_accessibility(album_id: i64) -> Result<bool, String> {
 }
 
 /// recount files for an album and return updated album
-#[tauri::command(async)]
-pub fn recount_album(album_id: i64) -> Result<Album, String> {
-    Album::recount_album(album_id).map_err(|e| format!("Error while recounting album: {e}"))
+#[tauri::command]
+pub async fn recount_album(album_id: i64) -> Result<Album, String> {
+    tauri::async_runtime::spawn_blocking(move || recount_album_task(album_id))
+        .await
+        .map_err(|e| format!("recount_album task failed: {e}"))?
 }
+
+fn recount_album_task(album_id: i64) -> Result<Album, String> {
+
+    Album::recount_album(album_id).map_err(|e| format!("Error while recounting album: {e}"))}
+
 
 #[tauri::command]
 pub async fn get_album_visible_counts(album_id: Option<i64>) -> Result<HashMap<i64, i64>, String> {
@@ -789,9 +813,15 @@ pub async fn get_album_scan_counts(album_id: i64) -> Result<t_sqlite::FolderScan
 }
 
 /// add an album
-#[tauri::command(async)]
-pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, description: String,
-    file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>, scan_immediately: Option<bool>) -> Result<Album, String> {
+#[tauri::command]
+pub async fn add_album(app_handle: tauri::AppHandle, folder_path: String, name: String, description: String, file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>, scan_immediately: Option<bool>) -> Result<Album, String> {
+    tauri::async_runtime::spawn_blocking(move || add_album_task(app_handle, &folder_path, name, description, file_types, small_image_filter, excluded_folders, scan_immediately))
+        .await
+        .map_err(|e| format!("add_album task failed: {e}"))?
+}
+
+fn add_album_task(app_handle: tauri::AppHandle, folder_path: &str, name: String, description: String, file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>, scan_immediately: Option<bool>) -> Result<Album, String> {
+
     t_utils::authorize_directory_scope(&app_handle, folder_path).map_err(|e| {
         format!(
             "Error while authorizing album folder '{folder_path}': {e}"
@@ -811,8 +841,8 @@ pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, 
         let _ = Album::delete_from_db(id);
         return Err(error);
     }
-    Album::get_album_by_id(id)
-}
+    Album::get_album_by_id(id)}
+
 
 /// edit an album
 #[tauri::command]
@@ -894,11 +924,18 @@ pub fn reorder_albums(items: Vec<AlbumDisplayOrder>) -> Result<usize, String> {
 }
 
 /// set album cover
-#[tauri::command(async)]
-pub fn set_album_cover(id: i64, file_id: i64) -> Result<usize, String> {
-    Album::update_column(id, "cover_file_id", &file_id)
-        .map_err(|e| format!("Error while setting album cover: {e}"))
+#[tauri::command]
+pub async fn set_album_cover(id: i64, file_id: i64) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || set_album_cover_task(id, file_id))
+        .await
+        .map_err(|e| format!("set_album_cover task failed: {e}"))?
 }
+
+fn set_album_cover_task(id: i64, file_id: i64) -> Result<usize, String> {
+
+    Album::update_column(id, "cover_file_id", &file_id)
+        .map_err(|e| format!("Error while setting album cover: {e}"))}
+
 
 /// index album
 #[tauri::command(async)]
@@ -996,12 +1033,15 @@ fn find_renamed_sibling_folder(
 }
 
 // click to select a sub-folder under an album
-#[tauri::command(async)]
-pub fn select_folder(
-    app_handle: tauri::AppHandle,
-    album_id: i64,
-    folder_path: &str,
-) -> Result<AFolder, String> {
+#[tauri::command]
+pub async fn select_folder(app_handle: tauri::AppHandle, album_id: i64, folder_path: String) -> Result<AFolder, String> {
+    tauri::async_runtime::spawn_blocking(move || select_folder_task(app_handle, album_id, &folder_path))
+        .await
+        .map_err(|e| format!("select_folder task failed: {e}"))?
+}
+
+fn select_folder_task(app_handle: tauri::AppHandle, album_id: i64, folder_path: &str) -> Result<AFolder, String> {
+
     if !t_utils::directory_accessible(folder_path) {
         if let Some(renamed_path) = find_renamed_sibling_folder(album_id, folder_path)? {
             t_utils::authorize_directory_scope(&app_handle, &renamed_path).map_err(|e| {
@@ -1028,8 +1068,8 @@ pub fn select_folder(
         .map_err(|e| format!("Error while authorizing folder '{folder_path}': {e}"))?;
 
     AFolder::add_to_db(album_id, folder_path)
-        .map_err(|e| format!("Error while adding folder to DB: {e}"))
-}
+        .map_err(|e| format!("Error while adding folder to DB: {e}"))}
+
 
 /// fetch folder and build a FileNode
 #[tauri::command]
@@ -1063,18 +1103,32 @@ pub async fn count_folder(path: String, file_types: Option<i64>, excluded_folder
 }
 
 /// create a new folder
-#[tauri::command(async)]
-pub fn create_folder(path: &str, folder_name: &str) -> Option<String> {
+#[tauri::command]
+pub async fn create_folder(path: String, folder_name: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || create_folder_task(&path, &folder_name))
+        .await
+        .unwrap_or_else(|_| Default::default())
+}
+
+fn create_folder_task(path: &str, folder_name: &str) -> Option<String> {
+
     if crate::t_batch_rename::validate_name(folder_name).is_err() {
         return None;
     }
     let folder_path = t_utils::get_file_path(path, folder_name);
-    t_utils::create_new_folder(&folder_path)
-}
+    t_utils::create_new_folder(&folder_path)}
+
 
 /// rename a folder
-#[tauri::command(async)]
-pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Result<Option<String>, String> {
+#[tauri::command]
+pub async fn rename_folder(folder_path: String, new_folder_name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || rename_folder_task(&folder_path, &new_folder_name))
+        .await
+        .map_err(|e| format!("rename_folder task failed: {e}"))?
+}
+
+fn rename_folder_task(folder_path: &str, new_folder_name: &str) -> Result<Option<String>, String> {
+
     crate::t_batch_rename::validate_name(new_folder_name)?;
     let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
     let new_folder_path = t_utils::rename_folder(folder_path, new_folder_name);
@@ -1089,17 +1143,19 @@ pub fn rename_folder(folder_path: &str, new_folder_name: &str) -> Result<Option<
             Some(new_path)
         }
         None => None,
-    })
-}
+    })}
+
 
 /// move a folder
-#[tauri::command(async)]
-pub fn move_folder(
-    folder_path: &str,
-    new_album_id: i64,
-    new_folder_path: &str,
-    conflict_policy: &str,
-) -> Result<String, String> {
+#[tauri::command]
+pub async fn move_folder(folder_path: String, new_album_id: i64, new_folder_path: String, conflict_policy: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || move_folder_task(&folder_path, new_album_id, &new_folder_path, &conflict_policy))
+        .await
+        .map_err(|e| format!("move_folder task failed: {e}"))?
+}
+
+fn move_folder_task(folder_path: &str, new_album_id: i64, new_folder_path: &str, conflict_policy: &str) -> Result<String, String> {
+
     let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
     let old_album_id = AFolder::fetch(folder_path)?.map(|folder| folder.album_id);
     let moved_thumb_keys = if old_album_id.is_some_and(|album_id| album_id != new_album_id) {
@@ -1144,16 +1200,19 @@ pub fn move_folder(
         }
     }
     crate::metadata::xmp::sidecars_changed(&[PathBuf::from(folder_path), PathBuf::from(&new_path)]);
-    transfer.finalize()
-}
+    transfer.finalize()}
+
 
 /// move a folder outside the library and remove its database records
-#[tauri::command(async)]
-pub fn move_folder_outside_library(
-    folder_path: &str,
-    new_folder_path: &str,
-    conflict_policy: &str,
-) -> Result<String, String> {
+#[tauri::command]
+pub async fn move_folder_outside_library(folder_path: String, new_folder_path: String, conflict_policy: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || move_folder_outside_library_task(&folder_path, &new_folder_path, &conflict_policy))
+        .await
+        .map_err(|e| format!("move_folder_outside_library task failed: {e}"))?
+}
+
+fn move_folder_outside_library_task(folder_path: &str, new_folder_path: &str, conflict_policy: &str) -> Result<String, String> {
+
     crate::metadata::xmp::writeback::flush_path(Path::new(folder_path), false)?;
     let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
     let transfer = t_utils::move_folder_with_policy(
@@ -1174,17 +1233,19 @@ pub fn move_folder_outside_library(
 
     let moved_path = transfer.path.clone();
     crate::metadata::xmp::sidecars_changed(&[PathBuf::from(folder_path), PathBuf::from(&moved_path)]);
-    transfer.finalize()
-}
+    transfer.finalize()}
+
 
 /// copy a folder
-#[tauri::command(async)]
-pub fn copy_folder(
-    folder_path: &str,
-    new_folder_path: &str,
-    new_album_id: i64,
-    conflict_policy: &str,
-) -> Result<String, String> {
+#[tauri::command]
+pub async fn copy_folder(folder_path: String, new_folder_path: String, new_album_id: i64, conflict_policy: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || copy_folder_task(&folder_path, &new_folder_path, new_album_id, &conflict_policy))
+        .await
+        .map_err(|e| format!("copy_folder task failed: {e}"))?
+}
+
+fn copy_folder_task(folder_path: &str, new_folder_path: &str, new_album_id: i64, conflict_policy: &str) -> Result<String, String> {
+
     crate::metadata::xmp::writeback::flush_path(Path::new(folder_path), false)?;
     let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
     let transfer = t_utils::copy_folder_with_policy(
@@ -1210,8 +1271,8 @@ pub fn copy_folder(
         }
     }
     crate::metadata::xmp::sidecars_changed(&[PathBuf::from(&new_path)]);
-    transfer.finalize()
-}
+    transfer.finalize()}
+
 
 // Resolve the recorded folder's owning album before any filesystem mutation.
 // Never allow deleting an album root (or a directory containing another root).
@@ -1343,13 +1404,20 @@ fn verify_folder_delete_identity(path: &str, expected_identity: &str) -> Result<
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn prepare_folder_delete(folder_path: &str, library_id: &str) -> Result<String, String> {
+#[tauri::command]
+pub async fn prepare_folder_delete(folder_path: String, library_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || prepare_folder_delete_task(&folder_path, &library_id))
+        .await
+        .map_err(|e| format!("prepare_folder_delete task failed: {e}"))?
+}
+
+fn prepare_folder_delete_task(folder_path: &str, library_id: &str) -> Result<String, String> {
+
     with_current_library(library_id, || {
         validate_folder_delete(folder_path, library_id)?;
         folder_delete_identity(folder_path)
-    })
-}
+    })}
+
 
 #[cfg(test)]
 mod folder_trash_failure_tests {
@@ -1405,8 +1473,15 @@ mod folder_trash_failure_tests {
     }
 }
 
-#[tauri::command(async)]
-pub fn delete_folder(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<FolderTrashResult, String> {
+#[tauri::command]
+pub async fn delete_folder(folder_path: String, library_id: String, expected_identity: String) -> Result<FolderTrashResult, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_folder_task(&folder_path, &library_id, &expected_identity))
+        .await
+        .map_err(|e| format!("delete_folder task failed: {e}"))?
+}
+
+fn delete_folder_task(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<FolderTrashResult, String> {
+
     t_utils::guard_command("delete_folder", || with_current_library(library_id, || {
         let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
         validate_folder_delete(folder_path, library_id)?;
@@ -1441,12 +1516,19 @@ pub fn delete_folder(folder_path: &str, library_id: &str, expected_identity: &st
             .map_err(|e| format!("Error while deleting folder from DB: {e}"))?;
         crate::metadata::xmp::sidecars_changed(&[PathBuf::from(folder_path)]);
         Ok(FolderTrashResult { deleted_count, can_delete_permanently: false, may_have_partially_completed: false, error: None })
-    }))
-}
+    }))}
+
 
 /// permanently delete a folder (skip trash)
-#[tauri::command(async)]
-pub fn delete_folder_permanently(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<usize, String> {
+#[tauri::command]
+pub async fn delete_folder_permanently(folder_path: String, library_id: String, expected_identity: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_folder_permanently_task(&folder_path, &library_id, &expected_identity))
+        .await
+        .map_err(|e| format!("delete_folder_permanently task failed: {e}"))?
+}
+
+fn delete_folder_permanently_task(folder_path: &str, library_id: &str, expected_identity: &str) -> Result<usize, String> {
+
     t_utils::guard_command("delete_folder_permanently", || with_current_library(library_id, || {
         let _xmp_activity = crate::metadata::files::SidecarLease::mutation()?;
         validate_folder_delete(folder_path, library_id)?;
@@ -1457,8 +1539,8 @@ pub fn delete_folder_permanently(folder_path: &str, library_id: &str, expected_i
             .map_err(|e| format!("Error while deleting folder from DB: {e}"))?;
         crate::metadata::xmp::sidecars_changed(&[PathBuf::from(folder_path)]);
         Ok(deleted_count)
-    }))
-}
+    }))}
+
 
 /// reveal a file or folder in the file explorer (or finder)
 #[tauri::command]
@@ -1615,10 +1697,17 @@ pub async fn set_desktop_wallpaper(
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn get_external_app_display_name(app_path: &str) -> Result<String, String> {
-    t_utils::get_external_app_display_name(app_path)
+#[tauri::command]
+pub async fn get_external_app_display_name(app_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || get_external_app_display_name_task(&app_path))
+        .await
+        .map_err(|e| format!("get_external_app_display_name task failed: {e}"))?
 }
+
+fn get_external_app_display_name_task(app_path: &str) -> Result<String, String> {
+
+    t_utils::get_external_app_display_name(app_path)}
+
 
 /// open a file with a specific external application
 #[tauri::command(async)]
@@ -1960,6 +2049,58 @@ pub async fn get_library_visible_counts(id: Option<String>) -> Result<t_sqlite::
 }
 
 #[tauri::command]
+pub async fn get_query_overview(
+    params: QueryParams,
+    request_id: Option<String>,
+) -> Result<Option<(i64, i64, Vec<ATimeLine>)>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let scope = crate::t_query_timing::begin(
+            "query_overview",
+            crate::t_query_timing::query_params_summary(&params),
+        );
+        let result = AFile::get_query_overview_cancellable(&params, cancel)
+            .map_err(|e| format!("Error while getting query overview: {e}"))?;
+        scope.finish(result.as_ref().map_or(0, |(_, _, timelines)| timelines.len()));
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("Query overview task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_smart_query_overview(
+    params: SmartQueryParams,
+    request_id: Option<String>,
+) -> Result<Option<(i64, i64, Vec<ATimeLine>)>, String> {
+    let (cancel, registration) = QueryCancelRegistration::register(request_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let scope = crate::t_query_timing::begin(
+            "smart_query_overview",
+            format!("groupBy={} sortType={}", params.group_by, params.sort_type),
+        );
+        let result = AFile::get_smart_query_overview_cancellable(&params, cancel)
+            .map_err(|e| format!("Error while getting smart query overview: {e}"))?;
+        scope.finish(result.as_ref().map_or(0, |(_, _, timelines)| timelines.len()));
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("Smart query overview task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_files_size_sum(file_ids: Vec<i64>) -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        AFile::get_files_size_sum(&file_ids)
+            .map_err(|e| format!("Error while summing file sizes: {e}"))
+    })
+    .await
+    .map_err(|e| format!("File size sum task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn get_query_file_position(
     params: QueryParams,
     file_id: i64,
@@ -1988,11 +2129,18 @@ pub fn list_collections() -> Result<Vec<ACollection>, String> {
     ACollection::list().map_err(|e| format!("Error while listing collections: {e}"))
 }
 
-#[tauri::command(async)]
-pub fn get_collection_counts() -> Result<HashMap<i64, i64>, String> {
-    ACollection::get_counts()
-        .map_err(|e| format!("Error while getting collection counts: {e}"))
+#[tauri::command]
+pub async fn get_collection_counts() -> Result<HashMap<i64, i64>, String> {
+    tauri::async_runtime::spawn_blocking(get_collection_counts_task)
+        .await
+        .map_err(|e| format!("get_collection_counts task failed: {e}"))?
 }
+
+fn get_collection_counts_task() -> Result<HashMap<i64, i64>, String> {
+
+    ACollection::get_counts()
+        .map_err(|e| format!("Error while getting collection counts: {e}"))}
+
 
 #[tauri::command(async)]
 pub fn create_collection(name: &str) -> Result<ACollection, String> {
@@ -2023,11 +2171,15 @@ pub struct CollectionAddResult {
     pub skipped_file_ids: Vec<i64>,
 }
 
-#[tauri::command(async)]
-pub fn add_files_to_collection(
-    collection_id: i64,
-    file_ids: Vec<i64>,
-) -> Result<CollectionAddResult, String> {
+#[tauri::command]
+pub async fn add_files_to_collection(collection_id: i64, file_ids: Vec<i64>) -> Result<CollectionAddResult, String> {
+    tauri::async_runtime::spawn_blocking(move || add_files_to_collection_task(collection_id, file_ids))
+        .await
+        .map_err(|e| format!("add_files_to_collection task failed: {e}"))?
+}
+
+fn add_files_to_collection_task(collection_id: i64, file_ids: Vec<i64>) -> Result<CollectionAddResult, String> {
+
     ACollection::add_files(collection_id, file_ids)
         .map(|(added_file_ids, skipped_file_ids)| CollectionAddResult {
             added: added_file_ids.len(),
@@ -2035,17 +2187,21 @@ pub fn add_files_to_collection(
             added_file_ids,
             skipped_file_ids,
         })
-        .map_err(|e| format!("Error while adding files to collection: {e}"))
+        .map_err(|e| format!("Error while adding files to collection: {e}"))}
+
+
+#[tauri::command]
+pub async fn remove_files_from_collection(collection_id: i64, file_ids: Vec<i64>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || remove_files_from_collection_task(collection_id, file_ids))
+        .await
+        .map_err(|e| format!("remove_files_from_collection task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn remove_files_from_collection(
-    collection_id: i64,
-    file_ids: Vec<i64>,
-) -> Result<usize, String> {
+fn remove_files_from_collection_task(collection_id: i64, file_ids: Vec<i64>) -> Result<usize, String> {
+
     ACollection::remove_files(collection_id, file_ids)
-        .map_err(|e| format!("Error while removing files from collection: {e}"))
-}
+        .map_err(|e| format!("Error while removing files from collection: {e}"))}
+
 
 #[tauri::command(async)]
 pub fn get_collection_selection_counts(
@@ -2055,72 +2211,108 @@ pub fn get_collection_selection_counts(
         .map_err(|e| format!("Error while getting collection selection counts: {e}"))
 }
 
-#[tauri::command(async)]
-pub fn clear_collection(collection_id: i64) -> Result<usize, String> {
-    ACollection::clear(collection_id).map_err(|e| format!("Error while clearing collection: {e}"))
+#[tauri::command]
+pub async fn clear_collection(collection_id: i64) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || clear_collection_task(collection_id))
+        .await
+        .map_err(|e| format!("clear_collection task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_file_ids(collection_id: i64) -> Result<Vec<i64>, String> {
+fn clear_collection_task(collection_id: i64) -> Result<usize, String> {
+
+    ACollection::clear(collection_id).map_err(|e| format!("Error while clearing collection: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_file_ids(collection_id: i64) -> Result<Vec<i64>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_file_ids_task(collection_id))
+        .await
+        .map_err(|e| format!("get_collection_file_ids task failed: {e}"))?
+}
+
+fn get_collection_file_ids_task(collection_id: i64) -> Result<Vec<i64>, String> {
+
     ACollection::file_ids(collection_id)
-        .map_err(|e| format!("Error while getting collection file ids: {e}"))
+        .map_err(|e| format!("Error while getting collection file ids: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_file_collections(file_id: i64) -> Result<Vec<AFileCollection>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_file_collections_task(file_id))
+        .await
+        .map_err(|e| format!("get_file_collections task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_file_collections(file_id: i64) -> Result<Vec<AFileCollection>, String> {
+fn get_file_collections_task(file_id: i64) -> Result<Vec<AFileCollection>, String> {
+
     ACollection::for_file(file_id)
-        .map_err(|e| format!("Error while getting file collections: {e}"))
+        .map_err(|e| format!("Error while getting file collections: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_count_and_sum(collection_id: i64, params: QueryParams) -> Result<(i64, i64), String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_count_and_sum_task(collection_id, params))
+        .await
+        .map_err(|e| format!("get_collection_count_and_sum task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_count_and_sum(
-    collection_id: i64,
-    params: QueryParams,
-) -> Result<(i64, i64), String> {
+fn get_collection_count_and_sum_task(collection_id: i64, params: QueryParams) -> Result<(i64, i64), String> {
+
     AFile::get_collection_count_and_sum(collection_id, &params)
-        .map_err(|e| format!("Error while getting collection count: {e}"))
+        .map_err(|e| format!("Error while getting collection count: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_files(collection_id: i64, params: QueryParams, offset: i64, limit: i64) -> Result<Vec<AFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_files_task(collection_id, params, offset, limit))
+        .await
+        .map_err(|e| format!("get_collection_files task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_files(
-    collection_id: i64,
-    params: QueryParams,
-    offset: i64,
-    limit: i64,
-) -> Result<Vec<AFile>, String> {
+fn get_collection_files_task(collection_id: i64, params: QueryParams, offset: i64, limit: i64) -> Result<Vec<AFile>, String> {
+
     AFile::get_collection_files(collection_id, &params, offset, limit)
-        .map_err(|e| format!("Error while getting collection files: {e}"))
+        .map_err(|e| format!("Error while getting collection files: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_grouped_query_rows(collection_id: i64, params: QueryParams, offset: i64, limit: i64) -> Result<GroupedQueryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_grouped_query_rows_task(collection_id, params, offset, limit))
+        .await
+        .map_err(|e| format!("get_collection_grouped_query_rows task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_grouped_query_rows(
-    collection_id: i64,
-    params: QueryParams,
-    offset: i64,
-    limit: i64,
-) -> Result<GroupedQueryResult, String> {
+fn get_collection_grouped_query_rows_task(collection_id: i64, params: QueryParams, offset: i64, limit: i64) -> Result<GroupedQueryResult, String> {
+
     AFile::get_collection_grouped_query_rows(collection_id, &params, offset, limit)
-        .map_err(|e| format!("Error while getting grouped collection rows: {e}"))
+        .map_err(|e| format!("Error while getting grouped collection rows: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_group_file_ids(collection_id: i64, params: QueryParams, group_id: String) -> Result<Vec<i64>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_group_file_ids_task(collection_id, params, group_id))
+        .await
+        .map_err(|e| format!("get_collection_group_file_ids task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_group_file_ids(
-    collection_id: i64,
-    params: QueryParams,
-    group_id: String,
-) -> Result<Vec<i64>, String> {
+fn get_collection_group_file_ids_task(collection_id: i64, params: QueryParams, group_id: String) -> Result<Vec<i64>, String> {
+
     AFile::get_collection_group_file_ids(collection_id, &params, &group_id)
-        .map_err(|e| format!("Error while getting collection group file ids: {e}"))
+        .map_err(|e| format!("Error while getting collection group file ids: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_collection_query_file_ids(collection_id: i64, params: QueryParams) -> Result<Vec<i64>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_collection_query_file_ids_task(collection_id, params))
+        .await
+        .map_err(|e| format!("get_collection_query_file_ids task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_collection_query_file_ids(
-    collection_id: i64,
-    params: QueryParams,
-) -> Result<Vec<i64>, String> {
+fn get_collection_query_file_ids_task(collection_id: i64, params: QueryParams) -> Result<Vec<i64>, String> {
+
     AFile::get_collection_query_file_ids(collection_id, &params)
-        .map_err(|e| format!("Error while getting collection query file ids: {e}"))
-}
+        .map_err(|e| format!("Error while getting collection query file ids: {e}"))}
+
 
 #[tauri::command]
 pub async fn get_smart_query_count_and_sum(params: SmartQueryParams) -> Result<(i64, i64), String> {
@@ -2239,15 +2431,15 @@ pub async fn get_smart_query_file_position(
 }
 
 /// get all files from the folder
-#[tauri::command(async)]
-pub fn get_folder_files(
-    file_type: i64,
-    sort_type: i64,
-    sort_order: i64,
-    folder_id: i64,
-    folder_path: &str,
-    from_db_only: Option<bool>,
-) -> (Vec<AFile>, u32, u32) {
+#[tauri::command]
+pub async fn get_folder_files(file_type: i64, sort_type: i64, sort_order: i64, folder_id: i64, folder_path: String, from_db_only: Option<bool>) -> (Vec<AFile>, u32, u32) {
+    tauri::async_runtime::spawn_blocking(move || get_folder_files_task(file_type, sort_type, sort_order, folder_id, &folder_path, from_db_only))
+        .await
+        .unwrap_or_else(|_| Default::default())
+}
+
+fn get_folder_files_task(file_type: i64, sort_type: i64, sort_order: i64, folder_id: i64, folder_path: &str, from_db_only: Option<bool>) -> (Vec<AFile>, u32, u32) {
+
     t_utils::get_folder_files(
         file_type,
         sort_type,
@@ -2255,8 +2447,8 @@ pub fn get_folder_files(
         folder_id,
         folder_path,
         from_db_only.unwrap_or(false),
-    )
-}
+    )}
+
 
 /// sync a single folder's mtime and DB records with the filesystem
 #[tauri::command]
@@ -2341,16 +2533,30 @@ pub async fn refresh_album_folders(
     Ok(sync)
 }
 
-#[tauri::command(async)]
-pub fn is_directory_accessible(path: &str) -> bool {
-    t_utils::directory_accessible(path)
+#[tauri::command]
+pub async fn is_directory_accessible(path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || is_directory_accessible_task(&path))
+        .await
+        .unwrap_or_else(|_| Default::default())
 }
 
+fn is_directory_accessible_task(path: &str) -> bool {
+
+    t_utils::directory_accessible(path)}
+
+
 /// get the thumbnail count of the folder
-#[tauri::command(async)]
-pub fn get_folder_thumb_count(file_type: i64, folder_id: i64) -> i64 {
-    AThumb::get_folder_thumb_count(file_type, folder_id).unwrap_or_default()
+#[tauri::command]
+pub async fn get_folder_thumb_count(file_type: i64, folder_id: i64) -> i64 {
+    tauri::async_runtime::spawn_blocking(move || get_folder_thumb_count_task(file_type, folder_id))
+        .await
+        .unwrap_or_else(|_| Default::default())
 }
+
+fn get_folder_thumb_count_task(file_type: i64, folder_id: i64) -> i64 {
+
+    AThumb::get_folder_thumb_count(file_type, folder_id).unwrap_or_default()}
+
 
 /// edit an image
 #[tauri::command]
@@ -2431,10 +2637,17 @@ pub async fn batch_rename_files(
 }
 
 /// rename a file
-#[tauri::command(async)]
-pub fn rename_file(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
-    t_utils::guard_command("rename_file", || rename_file_impl(file_id, file_path, new_name))
+#[tauri::command]
+pub async fn rename_file(file_id: i64, file_path: String, new_name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || rename_file_task(file_id, &file_path, &new_name))
+        .await
+        .map_err(|e| format!("rename_file task failed: {e}"))?
 }
+
+fn rename_file_task(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
+
+    t_utils::guard_command("rename_file", || rename_file_impl(file_id, file_path, new_name))}
+
 
 fn rename_file_impl(file_id: i64, file_path: &str, new_name: &str) -> Result<Option<String>, String> {
     // Audit item N4: destructive targets go through the same guard.
@@ -2522,16 +2735,15 @@ pub struct MoveFileResult {
 }
 
 /// move a file to dest folder
-#[tauri::command(async)]
-pub fn move_file(
-    file_id: i64,
-    file_path: &str,
-    new_folder_id: i64,
-    new_folder_path: &str,
-    conflict_policy: &str,
-    batch_id: Option<u64>,
-    group_raw_pairs: bool,
-) -> Result<MoveFileResult, String> {
+#[tauri::command]
+pub async fn move_file(file_id: i64, file_path: String, new_folder_id: i64, new_folder_path: String, conflict_policy: String, batch_id: Option<u64>, group_raw_pairs: bool) -> Result<MoveFileResult, String> {
+    tauri::async_runtime::spawn_blocking(move || move_file_task(file_id, &file_path, new_folder_id, &new_folder_path, &conflict_policy, batch_id, group_raw_pairs))
+        .await
+        .map_err(|e| format!("move_file task failed: {e}"))?
+}
+
+fn move_file_task(file_id: i64, file_path: &str, new_folder_id: i64, new_folder_path: &str, conflict_policy: &str, batch_id: Option<u64>, group_raw_pairs: bool) -> Result<MoveFileResult, String> {
+
     t_utils::guard_command("move_file", || {
         t_utils::validate_destructive_target(file_path)?;
         t_utils::validate_destructive_target(new_folder_path)?;
@@ -2539,8 +2751,8 @@ pub fn move_file(
             move_file_with_cache(file_id, file_path, new_folder_id, new_folder_path, conflict_policy, group_raw_pairs, batch_id.is_some(), xmp_cache)
         })?;
         Ok(MoveFileResult { path, pairing_warning })
-    })
-}
+    })}
+
 
 type MovedComponent = (Option<i64>, PathBuf, t_utils::TransferResult);
 
@@ -2762,15 +2974,15 @@ pub fn end_file_transfer_batch(batch_id: u64) -> Result<(), String> {
 }
 
 /// move a file outside the library and remove its database record
-#[tauri::command(async)]
-pub fn move_file_outside_library(
-    file_id: i64,
-    file_path: &str,
-    new_folder_path: &str,
-    conflict_policy: &str,
-    batch_id: Option<u64>,
-    group_raw_pairs: bool,
-) -> Result<String, String> {
+#[tauri::command]
+pub async fn move_file_outside_library(file_id: i64, file_path: String, new_folder_path: String, conflict_policy: String, batch_id: Option<u64>, group_raw_pairs: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || move_file_outside_library_task(file_id, &file_path, &new_folder_path, &conflict_policy, batch_id, group_raw_pairs))
+        .await
+        .map_err(|e| format!("move_file_outside_library task failed: {e}"))?
+}
+
+fn move_file_outside_library_task(file_id: i64, file_path: &str, new_folder_path: &str, conflict_policy: &str, batch_id: Option<u64>, group_raw_pairs: bool) -> Result<String, String> {
+
     t_utils::guard_command("move_file_outside_library", || {
         t_utils::validate_destructive_target(file_path)?;
         t_utils::validate_destructive_target(new_folder_path)?;
@@ -2786,8 +2998,8 @@ pub fn move_file_outside_library(
                 xmp_cache,
             )
         })
-    })
-}
+    })}
+
 
 fn move_file_outside_library_with_cache(
     file_id: i64,
@@ -2858,15 +3070,15 @@ pub struct CopyFileResult {
 }
 
 /// Copy a file and its companions, then index every copied media file.
-#[tauri::command(async)]
-pub fn copy_file(
-    file_path: &str,
-    new_folder_path: &str,
-    conflict_policy: &str,
-    batch_id: Option<u64>,
-    group_raw_pairs: bool,
-    destination_folder_id: Option<i64>,
-) -> Result<CopyFileResult, String> {
+#[tauri::command]
+pub async fn copy_file(file_path: String, new_folder_path: String, conflict_policy: String, batch_id: Option<u64>, group_raw_pairs: bool, destination_folder_id: Option<i64>) -> Result<CopyFileResult, String> {
+    tauri::async_runtime::spawn_blocking(move || copy_file_task(&file_path, &new_folder_path, &conflict_policy, batch_id, group_raw_pairs, destination_folder_id))
+        .await
+        .map_err(|e| format!("copy_file task failed: {e}"))?
+}
+
+fn copy_file_task(file_path: &str, new_folder_path: &str, conflict_policy: &str, batch_id: Option<u64>, group_raw_pairs: bool, destination_folder_id: Option<i64>) -> Result<CopyFileResult, String> {
+
     crate::metadata::xmp::writeback::flush_path(Path::new(file_path), group_raw_pairs)?;
     let (path, companion_paths) = crate::metadata::files::with_transfer_cache(batch_id, |xmp_cache| {
         copy_file_with_cache(
@@ -2879,7 +3091,7 @@ pub fn copy_file(
         let mut errors = Vec::new();
         let mut live_photo_names = HashSet::new();
         for copied_path in std::iter::once(path.as_str()).chain(companion_paths.iter().map(String::as_str)) {
-            match add_file_to_db(folder_id, copied_path) {
+            match add_file_to_db_task(folder_id, copied_path) {
                 Ok(Some(file)) => {
                     if file.metadata_pending && file.id.is_some_and(|id| {
                         crate::t_sqlite::has_recent_xmp_import_failure(id, copied_path)
@@ -2908,8 +3120,8 @@ pub fn copy_file(
         }
         (!errors.is_empty()).then(|| errors.join("; "))
     });
-    Ok(CopyFileResult { path, index_error, metadata_failed, pairing_warning })
-}
+    Ok(CopyFileResult { path, index_error, metadata_failed, pairing_warning })}
+
 
 fn copy_file_with_cache(
     file_path: &str,
@@ -3011,11 +3223,11 @@ mod copy_transfer_tests {
         let destination_id = destination_folder.id.unwrap();
         let source_path = source.to_str().unwrap();
         let destination_path = destination.to_str().unwrap();
-        add_file_to_db(source_id, source_path).unwrap().unwrap();
-        let before = add_file_to_db(destination_id, destination_path).unwrap().unwrap();
+        add_file_to_db_task(source_id, source_path).unwrap().unwrap();
+        let before = add_file_to_db_task(destination_id, destination_path).unwrap().unwrap();
         assert_eq!((before.rating, before.culling_flag), (Some(2), Some(2)));
 
-        let result = copy_file(
+        let result = copy_file_task(
             source_path,
             destination.parent().unwrap().to_str().unwrap(),
             "replace",
@@ -3049,11 +3261,11 @@ mod copy_transfer_tests {
             &old_xmp,
             r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF>"#,
         ).unwrap();
-        add_file_to_db(source.id.unwrap(), original.to_str().unwrap()).unwrap().unwrap();
+        add_file_to_db_task(source.id.unwrap(), original.to_str().unwrap()).unwrap().unwrap();
         let dest_id = destination.id.unwrap();
-        assert_eq!(add_file_to_db(dest_id, target.to_str().unwrap()).unwrap().unwrap().rating, Some(5));
+        assert_eq!(add_file_to_db_task(dest_id, target.to_str().unwrap()).unwrap().unwrap().rating, Some(5));
 
-        let result = copy_file(original.to_str().unwrap(), &destination.path, "replace", None, false, Some(dest_id)).unwrap();
+        let result = copy_file_task(original.to_str().unwrap(), &destination.path, "replace", None, false, Some(dest_id)).unwrap();
         assert!(result.index_error.is_none());
         assert_eq!(result.metadata_failed, 0);
         assert!(!old_xmp.exists());
@@ -3076,9 +3288,9 @@ mod copy_transfer_tests {
         std::fs::write(&original_xmp, incoming_metadata).unwrap();
         std::fs::write(occupied.with_extension("jpg.xmp"), b"existing metadata").unwrap();
         let occupied_bytes = std::fs::read(&occupied).unwrap();
-        let file = add_file_to_db(source.id.unwrap(), incoming.to_str().unwrap()).unwrap().unwrap();
+        let file = add_file_to_db_task(source.id.unwrap(), incoming.to_str().unwrap()).unwrap().unwrap();
 
-        let moved = move_file_outside_library(
+        let moved = move_file_outside_library_task(
             file.id.unwrap(), incoming.to_str().unwrap(), outside.to_str().unwrap(),
             "keep_both", None, false,
         ).unwrap();
@@ -3102,7 +3314,7 @@ mod copy_transfer_tests {
         image::RgbImage::new(16, 16).save(&photo).unwrap();
         std::fs::write(photo.with_extension("jpg.xmp"), b"<broken").unwrap();
 
-        let result = copy_file(
+        let result = copy_file_task(
             photo.to_str().unwrap(), &destination.path, "keep_both", None, false, destination.id,
         ).unwrap();
         assert!(result.index_error.is_none());
@@ -3158,8 +3370,8 @@ mod copy_transfer_tests {
             r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF>"#,
         ).unwrap();
         let files = [
-            add_file_to_db(source_folder, still.to_str().unwrap()).unwrap().unwrap(),
-            add_file_to_db(source_folder, movie.to_str().unwrap()).unwrap().unwrap(),
+            add_file_to_db_task(source_folder, still.to_str().unwrap()).unwrap().unwrap(),
+            add_file_to_db_task(source_folder, movie.to_str().unwrap()).unwrap().unwrap(),
         ];
         reconcile_imported_media_pairs(source_folder, &files, false).unwrap();
         let primary = AFile::get_file_info(files[0].id.unwrap()).unwrap().unwrap();
@@ -3169,7 +3381,7 @@ mod copy_transfer_tests {
         let mut previous_pair = None;
         for batched in [false, true] {
             let batch_id = batched.then(|| begin_file_transfer_batch().unwrap());
-            let result = copy_file(still.to_str().unwrap(), &destination.path, "keep_both", batch_id, false, Some(destination_folder)).unwrap();
+            let result = copy_file_task(still.to_str().unwrap(), &destination.path, "keep_both", batch_id, false, Some(destination_folder)).unwrap();
             assert!(result.index_error.is_none(), "{:?}", result.index_error);
             assert!(result.pairing_warning.is_none(), "{:?}", result.pairing_warning);
             let copied = AFile::fetch(destination_folder, &result.path).unwrap().unwrap();
@@ -3212,12 +3424,12 @@ mod copy_transfer_tests {
         ).unwrap();
         let source_id = source.id.unwrap();
         let destination_id = destination.id.unwrap();
-        add_file_to_db(source_id, jpeg_path.to_str().unwrap()).unwrap().unwrap();
-        add_file_to_db(source_id, raw_path.to_str().unwrap()).unwrap().unwrap();
+        add_file_to_db_task(source_id, jpeg_path.to_str().unwrap()).unwrap().unwrap();
+        add_file_to_db_task(source_id, raw_path.to_str().unwrap()).unwrap().unwrap();
         AFile::pair_raw_jpeg_in_folder(source_id).unwrap();
 
         let batch_id = begin_file_transfer_batch().unwrap();
-        let result = copy_file(
+        let result = copy_file_task(
             raw_path.to_str().unwrap(),
             &destination.path,
             "keep_both",
@@ -3240,10 +3452,10 @@ mod copy_transfer_tests {
         let (_, unpaired) = catalog.album("unpaired", true);
         let replacement_path = catalog.0.join("unpaired/photo.dng");
         std::fs::copy(&raw_path, &replacement_path).unwrap();
-        let replacement = add_file_to_db(unpaired.id.unwrap(), replacement_path.to_str().unwrap())
+        let replacement = add_file_to_db_task(unpaired.id.unwrap(), replacement_path.to_str().unwrap())
             .unwrap()
             .unwrap();
-        move_file(
+        move_file_task(
             replacement.id.unwrap(),
             replacement_path.to_str().unwrap(),
             destination_id,
@@ -3275,13 +3487,13 @@ mod copy_transfer_tests {
 
         let source_id = source.id.unwrap();
         let destination_id = destination.id.unwrap();
-        let old_jpeg = add_file_to_db(destination_id, dest_jpeg.to_str().unwrap()).unwrap().unwrap();
-        let dest_raw_file = add_file_to_db(destination_id, dest_raw.to_str().unwrap()).unwrap().unwrap();
+        let old_jpeg = add_file_to_db_task(destination_id, dest_jpeg.to_str().unwrap()).unwrap().unwrap();
+        let dest_raw_file = add_file_to_db_task(destination_id, dest_raw.to_str().unwrap()).unwrap().unwrap();
         AFile::pair_raw_jpeg_in_folder(destination_id).unwrap();
         assert_eq!(AFile::get_file_info(dest_raw_file.id.unwrap()).unwrap().unwrap().live_photo_video_id, old_jpeg.id);
 
-        let incoming = add_file_to_db(source_id, incoming_jpeg.to_str().unwrap()).unwrap().unwrap();
-        let result = move_file(
+        let incoming = add_file_to_db_task(source_id, incoming_jpeg.to_str().unwrap()).unwrap().unwrap();
+        let result = move_file_task(
             incoming.id.unwrap(),
             incoming_jpeg.to_str().unwrap(),
             destination_id,
@@ -4398,22 +4610,32 @@ pub async fn import_clipboard(
 }
 
 /// delete a file
-#[tauri::command(async)]
-pub fn delete_file(file_id: i64, file_path: &str, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
-    t_utils::guard_command("delete_file", || delete_file_group(file_id, file_path, false, group_raw_pairs))
+#[tauri::command]
+pub async fn delete_file(file_id: i64, file_path: String, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_file_task(file_id, &file_path, group_raw_pairs))
+        .await
+        .map_err(|e| format!("delete_file task failed: {e}"))?
 }
 
+fn delete_file_task(file_id: i64, file_path: &str, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
+
+    t_utils::guard_command("delete_file", || delete_file_group(file_id, file_path, false, group_raw_pairs))}
+
+
 /// delete a file permanently
-#[tauri::command(async)]
-pub fn delete_file_permanently(
-    file_id: i64,
-    file_path: &str,
-    group_raw_pairs: bool,
-) -> Result<BatchDeleteResult, String> {
+#[tauri::command]
+pub async fn delete_file_permanently(file_id: i64, file_path: String, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_file_permanently_task(file_id, &file_path, group_raw_pairs))
+        .await
+        .map_err(|e| format!("delete_file_permanently task failed: {e}"))?
+}
+
+pub(crate) fn delete_file_permanently_task(file_id: i64, file_path: &str, group_raw_pairs: bool) -> Result<BatchDeleteResult, String> {
+
     t_utils::guard_command("delete_file_permanently", || {
         delete_file_group(file_id, file_path, true, group_raw_pairs)
-    })
-}
+    })}
+
 
 fn delete_file_group(
     file_id: i64,
@@ -4539,11 +4761,18 @@ pub(crate) fn delete_file_group_with(
 }
 
 /// delete a file from db
-#[tauri::command(async)]
-pub fn delete_db_file(file_id: i64) -> Result<usize, String> {
-    // delete the file from db
-    AFile::delete(file_id).map_err(|e| format!("Error while deleting file from DB: {e}"))
+#[tauri::command]
+pub async fn delete_db_file(file_id: i64) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_db_file_task(file_id))
+        .await
+        .map_err(|e| format!("delete_db_file task failed: {e}"))?
 }
+
+fn delete_db_file_task(file_id: i64) -> Result<usize, String> {
+
+    // delete the file from db
+    AFile::delete(file_id).map_err(|e| format!("Error while deleting file from DB: {e}"))}
+
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5544,12 +5773,15 @@ fn apply_capture_metadata_changes(
     Ok(results)
 }
 
-#[tauri::command(async)]
-pub fn edit_file_metadata(
-    library_id: String,
-    file_ids: Vec<i64>,
-    changes: std::collections::HashMap<String, String>,
-) -> Result<(), String> {
+#[tauri::command]
+pub async fn edit_file_metadata(library_id: String, file_ids: Vec<i64>, changes: std::collections::HashMap<String, String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || edit_file_metadata_task(library_id, file_ids, changes))
+        .await
+        .map_err(|e| format!("edit_file_metadata task failed: {e}"))?
+}
+
+fn edit_file_metadata_task(library_id: String, file_ids: Vec<i64>, changes: std::collections::HashMap<String, String>) -> Result<(), String> {
+
     for field in changes.keys() {
         if !matches!(
             field.as_str(),
@@ -5591,8 +5823,8 @@ pub fn edit_file_metadata(
             }
         }
         tx.commit().map_err(|e| e.to_string())
-    })
-}
+    })}
+
 
 /// Remove unreferenced thumbnail cache files. When `library_id` is provided,
 /// cleans that library's cache; otherwise falls back to the current library.
@@ -5792,10 +6024,17 @@ pub async fn get_file_thumbs(
 }
 
 /// get a file's info
-#[tauri::command(async)]
-pub fn get_file_info(file_id: i64) -> Result<Option<AFile>, String> {
-    AFile::get_file_info(file_id).map_err(|e| format!("Error while getting file info: {e}"))
+#[tauri::command]
+pub async fn get_file_info(file_id: i64) -> Result<Option<AFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_file_info_task(file_id))
+        .await
+        .map_err(|e| format!("get_file_info task failed: {e}"))?
 }
+
+fn get_file_info_task(file_id: i64) -> Result<Option<AFile>, String> {
+
+    AFile::get_file_info(file_id).map_err(|e| format!("Error while getting file info: {e}"))}
+
 
 /// Detail inspection never writes catalog organization metadata or downloads cloud files.
 #[tauri::command]
@@ -5850,8 +6089,15 @@ pub fn cancel_file_metadata_requests(request_ids: Vec<String>) -> Result<(), Str
 /// return its path so the frontend can play it through the normal video
 /// pipeline (`prepare_video`). Cached by file size + mtime so an edited file
 /// invalidates its extracted copy.
-#[tauri::command(async)]
-pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
+#[tauri::command]
+pub async fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || prepare_motion_photo_video_task(file_id))
+        .await
+        .map_err(|e| format!("prepare_motion_photo_video task failed: {e}"))?
+}
+
+fn prepare_motion_photo_video_task(file_id: i64) -> Result<String, String> {
+
     let file = AFile::get_file_info(file_id)
         .map_err(|e| format!("Error while looking up file: {e}"))?
         .ok_or_else(|| "File not found in catalog".to_string())?;
@@ -5912,8 +6158,8 @@ pub fn prepare_motion_photo_video(file_id: i64) -> Result<String, String> {
     }
     extract_embedded_mp4(file_path, offset_u64, &cache_path)?;
     evict_stale_motion_videos(&cache_dir, file_id, &cache_path);
-    Ok(cache_path.to_string_lossy().into_owned())
-}
+    Ok(cache_path.to_string_lossy().into_owned())}
+
 
 /// Drop cache entries superseded by `keep` (an updated offset or an earlier
 /// version of the same file) so the cache does not grow unbounded.
@@ -5975,12 +6221,19 @@ fn extract_embedded_mp4(source: &str, offset: u64, dest: &Path) -> Result<(), St
 }
 
 /// update a file's info
-#[tauri::command(async)]
-pub fn update_file_info(file_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
+#[tauri::command]
+pub async fn update_file_info(file_id: i64, file_path: String) -> Result<Option<AFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || update_file_info_task(file_id, &file_path))
+        .await
+        .map_err(|e| format!("update_file_info task failed: {e}"))?
+}
+
+fn update_file_info_task(file_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
+
     let now = chrono::Utc::now().timestamp_millis();
     AFile::update_file_info(file_id, file_path, now)
-        .map_err(|e| format!("Error while updating file info: {e}"))
-}
+        .map_err(|e| format!("Error while updating file info: {e}"))}
+
 
 #[derive(Default, serde::Serialize)]
 pub struct FileRefreshResult {
@@ -6063,20 +6316,34 @@ pub async fn refresh_selected_file_info(
 }
 
 /// add or refresh a file in db and return the indexed file info
-#[tauri::command(async)]
-pub fn add_file_to_db(folder_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
+#[tauri::command]
+pub async fn add_file_to_db(folder_id: i64, file_path: String) -> Result<Option<AFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || add_file_to_db_task(folder_id, &file_path))
+        .await
+        .map_err(|e| format!("add_file_to_db task failed: {e}"))?
+}
+
+fn add_file_to_db_task(folder_id: i64, file_path: &str) -> Result<Option<AFile>, String> {
+
     let file_type = t_utils::get_file_type(file_path)
         .ok_or_else(|| format!("Unsupported file type: {file_path}"))?;
     let now = chrono::Utc::now().timestamp_millis();
     let (file, _) = AFile::add_to_db(folder_id, file_path, file_type, now)?;
-    Ok(Some(AFile::fetch(folder_id, file_path)?.unwrap_or(file)))
-}
+    Ok(Some(AFile::fetch(folder_id, file_path)?.unwrap_or(file)))}
+
 
 /// check if file exists
-#[tauri::command(async)]
-pub fn check_file_exists(file_path: &str) -> bool {
-    Path::new(file_path).exists()
+#[tauri::command]
+pub async fn check_file_exists(file_path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || check_file_exists_task(&file_path))
+        .await
+        .unwrap_or_else(|_| Default::default())
 }
+
+fn check_file_exists_task(file_path: &str) -> bool {
+
+    Path::new(file_path).exists()}
+
 
 /// Live cloud-only check (the catalog's flag can be stale); reads attributes only.
 #[tauri::command]
@@ -6111,11 +6378,18 @@ pub fn get_file_has_tags(file_id: i64) -> Result<bool, String> {
 // favorite
 
 /// get all favorite folders
-#[tauri::command(async)]
-pub fn get_favorite_folders() -> Result<Vec<AFolder>, String> {
-    AFolder::get_favorite_folders()
-        .map_err(|e| format!("Error while getting favorite folders: {e}"))
+#[tauri::command]
+pub async fn get_favorite_folders() -> Result<Vec<AFolder>, String> {
+    tauri::async_runtime::spawn_blocking(get_favorite_folders_task)
+        .await
+        .map_err(|e| format!("get_favorite_folders task failed: {e}"))?
 }
+
+fn get_favorite_folders_task() -> Result<Vec<AFolder>, String> {
+
+    AFolder::get_favorite_folders()
+        .map_err(|e| format!("Error while getting favorite folders: {e}"))}
+
 
 /// get a folder's favorite status (true or false)
 #[tauri::command(async)]
@@ -6368,10 +6642,17 @@ pub fn delete_tag(tag_id: i64) -> Result<usize, String> {
 }
 
 /// delete multiple tags
-#[tauri::command(async)]
-pub fn delete_tags(tag_ids: Vec<i64>) -> Result<usize, String> {
-    ATag::delete_batch(&tag_ids).map_err(|e| format!("Error while deleting tags: {e}"))
+#[tauri::command]
+pub async fn delete_tags(tag_ids: Vec<i64>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || delete_tags_task(tag_ids))
+        .await
+        .map_err(|e| format!("delete_tags task failed: {e}"))?
 }
+
+fn delete_tags_task(tag_ids: Vec<i64>) -> Result<usize, String> {
+
+    ATag::delete_batch(&tag_ids).map_err(|e| format!("Error while deleting tags: {e}"))}
+
 
 /// get all tags for a specific file
 #[tauri::command(async)]
@@ -6394,60 +6675,103 @@ pub fn remove_tag_from_file(file_id: i64, tag_id: i64) -> Result<usize, String> 
         .map_err(|e| format!("Error while removing tag from file: {e}"))
 }
 
-#[tauri::command(async)]
-pub fn get_tag_selection_counts(file_ids: Vec<i64>) -> Result<Vec<ATagSelectionCount>, String> {
-    ATag::get_selection_counts(&file_ids)
-        .map_err(|e| format!("Error while getting tag selection counts: {e}"))
+#[tauri::command]
+pub async fn get_tag_selection_counts(file_ids: Vec<i64>) -> Result<Vec<ATagSelectionCount>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_tag_selection_counts_task(file_ids))
+        .await
+        .map_err(|e| format!("get_tag_selection_counts task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn apply_tags_to_files(
-    file_ids: Vec<i64>,
-    add_tag_ids: Vec<i64>,
-    remove_tag_ids: Vec<i64>,
-) -> Result<Vec<ATagFileState>, String> {
-    ATag::apply_to_files(&file_ids, &add_tag_ids, &remove_tag_ids)
-        .map_err(|e| format!("Error while applying tags to files: {e}"))
+fn get_tag_selection_counts_task(file_ids: Vec<i64>) -> Result<Vec<ATagSelectionCount>, String> {
+
+    ATag::get_selection_counts(&file_ids)
+        .map_err(|e| format!("Error while getting tag selection counts: {e}"))}
+
+
+#[tauri::command]
+pub async fn apply_tags_to_files(file_ids: Vec<i64>, add_tag_ids: Vec<i64>, remove_tag_ids: Vec<i64>) -> Result<Vec<ATagFileState>, String> {
+    tauri::async_runtime::spawn_blocking(move || apply_tags_to_files_task(file_ids, add_tag_ids, remove_tag_ids))
+        .await
+        .map_err(|e| format!("apply_tags_to_files task failed: {e}"))?
 }
+
+fn apply_tags_to_files_task(file_ids: Vec<i64>, add_tag_ids: Vec<i64>, remove_tag_ids: Vec<i64>) -> Result<Vec<ATagFileState>, String> {
+
+    ATag::apply_to_files(&file_ids, &add_tag_ids, &remove_tag_ids)
+        .map_err(|e| format!("Error while applying tags to files: {e}"))}
+
 
 // calendar
 
 /// get camera's taken dates
-#[tauri::command(async)]
-pub fn get_taken_dates(sort: i64) -> Result<Vec<(String, i64)>, String> {
-    AFile::get_taken_dates(sort)
-        .map_err(|e| format!("Error while getting taken dates: {e}"))
+#[tauri::command]
+pub async fn get_taken_dates(sort: i64) -> Result<Vec<(String, i64)>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_taken_dates_task(sort))
+        .await
+        .map_err(|e| format!("get_taken_dates task failed: {e}"))?
 }
+
+fn get_taken_dates_task(sort: i64) -> Result<Vec<(String, i64)>, String> {
+
+    AFile::get_taken_dates(sort)
+        .map_err(|e| format!("Error while getting taken dates: {e}"))}
+
 
 // camera
 
 /// get a file's camera make and model info
-#[tauri::command(async)]
-pub fn get_camera_info(sort: i64) -> Result<Vec<ACamera>, String> {
-    ACamera::get_from_db(sort).map_err(|e| format!("Error while getting camera info: {e}"))
+#[tauri::command]
+pub async fn get_camera_info(sort: i64) -> Result<Vec<ACamera>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_camera_info_task(sort))
+        .await
+        .map_err(|e| format!("get_camera_info task failed: {e}"))?
 }
 
+fn get_camera_info_task(sort: i64) -> Result<Vec<ACamera>, String> {
+
+    ACamera::get_from_db(sort).map_err(|e| format!("Error while getting camera info: {e}"))}
+
+
 /// get a file's lens make and model info
-#[tauri::command(async)]
-pub fn get_lens_info(sort: i64) -> Result<Vec<ALens>, String> {
-    ALens::get_from_db(sort).map_err(|e| format!("Error while getting lens info: {e}"))
+#[tauri::command]
+pub async fn get_lens_info(sort: i64) -> Result<Vec<ALens>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_lens_info_task(sort))
+        .await
+        .map_err(|e| format!("get_lens_info task failed: {e}"))?
 }
+
+fn get_lens_info_task(sort: i64) -> Result<Vec<ALens>, String> {
+
+    ALens::get_from_db(sort).map_err(|e| format!("Error while getting lens info: {e}"))}
+
 
 // location
 
 /// get a file's location info
-#[tauri::command(async)]
-pub fn get_location_info(sort: i64) -> Result<Vec<ALocation>, String> {
-    ALocation::get_from_db(sort).map_err(|e| format!("Error while getting location info: {e}"))
+#[tauri::command]
+pub async fn get_location_info(sort: i64) -> Result<Vec<ALocation>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_location_info_task(sort))
+        .await
+        .map_err(|e| format!("get_location_info task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn get_gps_map_points(
-    params: t_sqlite::QueryParams,
-) -> Result<Vec<t_sqlite::AGpsMapPoint>, String> {
-    t_sqlite::AGpsMapPoint::get_map_points_from_db(&params)
-        .map_err(|e| format!("Error while getting GPS map points: {e}"))
+fn get_location_info_task(sort: i64) -> Result<Vec<ALocation>, String> {
+
+    ALocation::get_from_db(sort).map_err(|e| format!("Error while getting location info: {e}"))}
+
+
+#[tauri::command]
+pub async fn get_gps_map_points(params: t_sqlite::QueryParams) -> Result<Vec<t_sqlite::AGpsMapPoint>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_gps_map_points_task(params))
+        .await
+        .map_err(|e| format!("get_gps_map_points task failed: {e}"))?
 }
+
+fn get_gps_map_points_task(params: t_sqlite::QueryParams) -> Result<Vec<t_sqlite::AGpsMapPoint>, String> {
+
+    t_sqlite::AGpsMapPoint::get_map_points_from_db(&params)
+        .map_err(|e| format!("Error while getting GPS map points: {e}"))}
+
 
 // settings
 
@@ -6776,20 +7100,41 @@ pub fn similar_get_eligible_count(
     t_similar::eligible_count(params, collection_id, file_ids, group_raw_pairs)
 }
 
-#[tauri::command(async)]
-pub fn similar_list_groups(scope_key: String, limit: i64, offset: i64) -> Result<serde_json::Value, String> {
-    t_similar::list_groups(&scope_key, limit, offset)
+#[tauri::command]
+pub async fn similar_list_groups(scope_key: String, limit: i64, offset: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || similar_list_groups_task(scope_key, limit, offset))
+        .await
+        .map_err(|e| format!("similar_list_groups task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn similar_get_overview(scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
-    t_similar::get_overview(&scope_key, group_raw_pairs)
+fn similar_list_groups_task(scope_key: String, limit: i64, offset: i64) -> Result<serde_json::Value, String> {
+
+    t_similar::list_groups(&scope_key, limit, offset)}
+
+
+#[tauri::command]
+pub async fn similar_get_overview(scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || similar_get_overview_task(scope_key, group_raw_pairs))
+        .await
+        .map_err(|e| format!("similar_get_overview task failed: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn similar_get_group(group_id: i64, scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
-    t_similar::get_group(group_id, &scope_key, group_raw_pairs)
+fn similar_get_overview_task(scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
+
+    t_similar::get_overview(&scope_key, group_raw_pairs)}
+
+
+#[tauri::command]
+pub async fn similar_get_group(group_id: i64, scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || similar_get_group_task(group_id, scope_key, group_raw_pairs))
+        .await
+        .map_err(|e| format!("similar_get_group task failed: {e}"))?
 }
+
+fn similar_get_group_task(group_id: i64, scope_key: String, group_raw_pairs: bool) -> Result<serde_json::Value, String> {
+
+    t_similar::get_group(group_id, &scope_key, group_raw_pairs)}
+
 
 #[tauri::command(async)]
 pub fn similar_set_keep(group_id: i64, file_id: i64, scope_key: String) -> Result<(), String> {
@@ -6989,11 +7334,18 @@ pub fn get_persons(sort: i64) -> Result<Vec<Person>, String> {
 }
 
 /// Get a page of persons with face counts.
-#[tauri::command(async)]
-pub fn get_persons_page(request: PersonPageRequest) -> Result<PersonPage, String> {
-    Person::get_page(&request)
-        .map_err(|e| format!("Error while getting persons page: {e}"))
+#[tauri::command]
+pub async fn get_persons_page(request: PersonPageRequest) -> Result<PersonPage, String> {
+    tauri::async_runtime::spawn_blocking(move || get_persons_page_task(request))
+        .await
+        .map_err(|e| format!("get_persons_page task failed: {e}"))?
 }
+
+fn get_persons_page_task(request: PersonPageRequest) -> Result<PersonPage, String> {
+
+    Person::get_page(&request)
+        .map_err(|e| format!("Error while getting persons page: {e}"))}
+
 
 /// rename a person
 #[tauri::command(async)]
@@ -7119,14 +7471,18 @@ pub fn evaluate_face_dataset(
 }
 
 /// Page of faces not assigned to any person (the pending-faces UI).
-#[tauri::command(async)]
-pub fn get_unassigned_faces_page(
-    offset: i64,
-    limit: i64,
-) -> Result<Vec<t_sqlite::UnassignedFaceInfo>, String> {
-    t_sqlite::Face::get_unassigned_faces_page(offset, limit)
-        .map_err(|e| format!("Error while getting unassigned faces: {e}"))
+#[tauri::command]
+pub async fn get_unassigned_faces_page(offset: i64, limit: i64) -> Result<Vec<t_sqlite::UnassignedFaceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_unassigned_faces_page_task(offset, limit))
+        .await
+        .map_err(|e| format!("get_unassigned_faces_page task failed: {e}"))?
 }
+
+fn get_unassigned_faces_page_task(offset: i64, limit: i64) -> Result<Vec<t_sqlite::UnassignedFaceInfo>, String> {
+
+    t_sqlite::Face::get_unassigned_faces_page(offset, limit)
+        .map_err(|e| format!("Error while getting unassigned faces: {e}"))}
+
 
 /// Number of faces not assigned to any person.
 #[tauri::command(async)]
@@ -7176,18 +7532,32 @@ pub fn has_person_merge_undo() -> Result<bool, String> {
 }
 
 /// get faces for a file
-#[tauri::command(async)]
-pub fn get_faces_for_file(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {
-    t_sqlite::Face::get_for_file(file_id)
-        .map_err(|e| format!("Error while getting faces for file: {e}"))
+#[tauri::command]
+pub async fn get_faces_for_file(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_faces_for_file_task(file_id))
+        .await
+        .map_err(|e| format!("get_faces_for_file task failed: {e}"))?
 }
 
+fn get_faces_for_file_task(file_id: i64) -> Result<Vec<t_sqlite::Face>, String> {
+
+    t_sqlite::Face::get_for_file(file_id)
+        .map_err(|e| format!("Error while getting faces for file: {e}"))}
+
+
 /// Get a single person's face thumbnail (Base64 encoded).
-#[tauri::command(async)]
-pub fn get_person_thumbnail(person_id: i64) -> Result<Option<String>, String> {
-    t_sqlite::Person::get_thumbnail(person_id)
-        .map_err(|e| format!("Error while getting person thumbnail: {e}"))
+#[tauri::command]
+pub async fn get_person_thumbnail(person_id: i64) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_person_thumbnail_task(person_id))
+        .await
+        .map_err(|e| format!("get_person_thumbnail task failed: {e}"))?
 }
+
+fn get_person_thumbnail_task(person_id: i64) -> Result<Option<String>, String> {
+
+    t_sqlite::Person::get_thumbnail(person_id)
+        .map_err(|e| format!("Error while getting person thumbnail: {e}"))}
+
 
 // ----------------------------------------------------------------------------
 // Deduplication Commands
@@ -7260,13 +7630,17 @@ pub fn dedup_set_keep(group_id: i64, file_id: i64, group_raw_pairs: Option<bool>
     crate::t_dedup::set_keep(group_id, file_id, group_raw_pairs.unwrap_or(false))
 }
 
-#[tauri::command(async)]
-pub fn dedup_get_group_items(
-    group_id: i64,
-    group_raw_pairs: bool,
-) -> Result<Vec<crate::t_dedup::DedupGroupItem>, String> {
-    crate::t_dedup::group_items(group_id, group_raw_pairs)
+#[tauri::command]
+pub async fn dedup_get_group_items(group_id: i64, group_raw_pairs: bool) -> Result<Vec<crate::t_dedup::DedupGroupItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || dedup_get_group_items_task(group_id, group_raw_pairs))
+        .await
+        .map_err(|e| format!("dedup_get_group_items task failed: {e}"))?
 }
+
+fn dedup_get_group_items_task(group_id: i64, group_raw_pairs: bool) -> Result<Vec<crate::t_dedup::DedupGroupItem>, String> {
+
+    crate::t_dedup::group_items(group_id, group_raw_pairs)}
+
 
 #[tauri::command]
 pub async fn dedup_delete(
@@ -7287,10 +7661,17 @@ pub async fn dedup_delete(
 // Backup / Restore Commands
 // ----------------------------------------------------------------------------
 
-#[tauri::command(async)]
-pub fn get_db_storage_info() -> Result<Vec<t_storage::DbStorageInfo>, String> {
-    t_storage::get_db_storage_info()
+#[tauri::command]
+pub async fn get_db_storage_info() -> Result<Vec<t_storage::DbStorageInfo>, String> {
+    tauri::async_runtime::spawn_blocking(get_db_storage_info_task)
+        .await
+        .map_err(|e| format!("get_db_storage_info task failed: {e}"))?
 }
+
+fn get_db_storage_info_task() -> Result<Vec<t_storage::DbStorageInfo>, String> {
+
+    t_storage::get_db_storage_info()}
+
 
 #[tauri::command]
 pub async fn backup_databases(
@@ -7305,10 +7686,17 @@ pub async fn backup_databases(
     .map_err(|e| format!("Failed to join backup task: {e}"))?
 }
 
-#[tauri::command(async)]
-pub fn parse_backup_file(path: String) -> Result<t_storage::BackupMetaData, String> {
-    t_storage::parse_backup_file(&path)
+#[tauri::command]
+pub async fn parse_backup_file(path: String) -> Result<t_storage::BackupMetaData, String> {
+    tauri::async_runtime::spawn_blocking(move || parse_backup_file_task(path))
+        .await
+        .map_err(|e| format!("parse_backup_file task failed: {e}"))?
 }
+
+fn parse_backup_file_task(path: String) -> Result<t_storage::BackupMetaData, String> {
+
+    t_storage::parse_backup_file(&path)}
+
 
 #[tauri::command]
 pub async fn restore_databases(

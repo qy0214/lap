@@ -6956,7 +6956,7 @@ mod import_file_concurrency_tests {
                 assert_eq!(fs::read(&companion_xmp).unwrap(), b"companion metadata");
                 assert!(AFile::get_file_info(companion.id.unwrap()).unwrap().is_some());
                 let companion_id = companion.id.unwrap();
-                let retried = crate::t_cmds::delete_file_permanently(companion_id, companion_path, true).unwrap();
+                let retried = crate::t_cmds::delete_file_permanently_task(companion_id, companion_path, true).unwrap();
                 assert_eq!(retried.failed_count, 0);
                 assert_eq!(retried.deleted_file_ids, [companion_id]);
                 assert!(!Path::new(companion_path).exists());

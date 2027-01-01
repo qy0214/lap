@@ -800,6 +800,37 @@ export async function getLibraryVisibleCounts(id) {
 }
 
 /// get query timeline markers
+export async function getQueryOverview(params, requestId = undefined) {
+  try {
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    return await invoke('get_query_overview', args);
+  } catch (error) {
+    console.error('getQueryOverview error:', error);
+  }
+  return null;
+}
+
+export async function getSmartQueryOverview(params, requestId = undefined) {
+  try {
+    const args = { params };
+    if (requestId !== undefined && requestId !== null) args.requestId = requestId;
+    return await invoke('get_smart_query_overview', args);
+  } catch (error) {
+    console.error('getSmartQueryOverview error:', error);
+  }
+  return null;
+}
+
+export async function getFilesSizeSum(fileIds) {
+  try {
+    return await invoke('get_files_size_sum', { fileIds });
+  } catch (error) {
+    console.error('getFilesSizeSum error:', error);
+  }
+  return null;
+}
+
 export async function getQueryTimeLine(params, requestId = undefined) {
   try {
     const args = { params };

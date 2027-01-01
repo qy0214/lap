@@ -67,9 +67,10 @@ mod query_cache;
 pub use maintenance::*;
 pub(crate) use maintenance::run_pragma_optimize_at;
 pub(crate) use query_cache::{
-    cached_group_query_at, cached_live_companions_at, cached_query_count_at,
-    cached_timeline_at, cached_visible_counts_at, clear_query_caches, store_group_query_at,
-    store_live_companions_at, store_query_count_at, store_timeline_at, store_visible_counts_at,
+    cached_file_ids_at, cached_group_query_at, cached_live_companions_at, cached_query_count_at,
+    cached_timeline_at, cached_visible_counts_at, clear_query_caches, store_file_ids_at,
+    store_group_query_at, store_live_companions_at, store_query_count_at, store_timeline_at,
+    store_visible_counts_at,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

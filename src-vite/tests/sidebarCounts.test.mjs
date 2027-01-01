@@ -35,10 +35,14 @@ test('search sidebar count queries All and deduplicates text and visual matches'
     imageSearchLanguageUnsupported: { value: false }, passesAlbumFilters: f => f.id !== 4,
     searchScopeCountAndSum: null, config: { main: { sidebarIndex: 1 } }, libConfig: { library: { item: 'all-files' } },
     SIDEBAR: { LIBRARY: 0 }, LIB_ITEM: { SUBJECTS: 'subjects' },
-    getQueryFiles: async p => {
+    getQueryFileIds: async p => {
       assert.equal(p.searchFileType, 0);
       assert.deepEqual(p.browserFilters, {});
-      return [{ id: 1, size: 10 }, { id: 2, size: 20 }];
+      return [1, 2];
+    },
+    getFilesSizeSum: async ids => {
+      assert.deepEqual([...ids].sort(), [1, 2]);
+      return 30;
     },
     searchSimilarImages: async p => { assert.equal(p.fileType, 0); return [{ id: 2, size: 20 }, { id: 3, size: 30 }, { id: 4, size: 40 }]; },
   };
@@ -65,20 +69,21 @@ test('the Subjects library counts only visual matches and failed queries keep th
   let textQueries = 0;
   const subjects = build({
     ...base,
-    getQueryFiles: async () => { textQueries++; return [{ id: 1, size: 10 }]; },
+    getQueryFileIds: async () => { textQueries++; return []; },
+    getFilesSizeSum: async () => { throw new Error('no ids, no sum query'); },
     searchSimilarImages: async () => [{ id: 2, size: 20 }, { id: 3, size: 30 }],
   });
   assert.deepEqual(await subjects(), [2, 50]);
   assert.equal(textQueries, 0);
 
-  const failed = build({ ...base, getQueryFiles: async () => [], searchSimilarImages: async () => null });
+  const failed = build({ ...base, getQueryFileIds: async () => [], searchSimilarImages: async () => null });
   assert.equal(await failed(), null);
 
   let sharedCalls = 0;
   const shared = build({
     ...base,
     searchScopeCountAndSum: () => { sharedCalls++; return [7, 70]; },
-    getQueryFiles: async () => [],
+    getQueryFileIds: async () => [],
     searchSimilarImages: async () => [],
   });
   assert.deepEqual(await shared(), [7, 70]);

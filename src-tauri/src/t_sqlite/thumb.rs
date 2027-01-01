@@ -871,16 +871,61 @@ impl AThumb {
 
         let mut records: Vec<Self> = Vec::with_capacity(file_ids.len());
         for row in rows {
-            let mut thumb = row.map_err(|e| e.to_string())?;
-            // Same split as the single-row path: pixels come from the sharded
-            // store when the catalog row no longer carries them inline.
-            if thumb.thumb_data.is_none() && thumb.error_code == 0 {
-                if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
-                    thumb.thumb_data =
-                        crate::t_thumb_store::get(library_id, &key, u32::try_from(size.max(0)).unwrap_or(u32::MAX));
+            let thumb = row.map_err(|e| e.to_string())?;
+            records.push(thumb);
+        }
+        // Same split as the single-row path: pixels come from the sharded
+        // store when the catalog row no longer carries them inline. Shard
+        // reads are independent file reads, so larger batches read them in
+        // parallel instead of serialising on one worker's disk latency.
+        let shard_misses: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, thumb)| thumb.thumb_data.is_none() && thumb.error_code == 0 && thumb.thumb_key.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        if shard_misses.len() > 1 {
+            let read_one = |thumb: &Self| -> Option<Vec<u8>> {
+                let key = thumb.thumb_key.as_ref()?;
+                let size = thumb.thumb_size?;
+                crate::t_thumb_store::get(
+                    library_id,
+                    key,
+                    u32::try_from(size.max(0)).unwrap_or(u32::MAX),
+                )
+            };
+            const SHARD_READ_PARALLELISM: usize = 8;
+            let mut results: Vec<Option<Vec<u8>>> = Vec::with_capacity(shard_misses.len());
+            for chunk in shard_misses.chunks(SHARD_READ_PARALLELISM) {
+                let chunk_results: Vec<Option<Vec<u8>>> = std::thread::scope(|scope| {
+                    let records = &records;
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|&index| scope.spawn(move || read_one(&records[index])))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| handle.join().ok().flatten())
+                        .collect()
+                });
+                results.extend(chunk_results);
+            }
+            for (slot, index) in results.into_iter().zip(shard_misses.iter()) {
+                if let Some(data) = slot {
+                    records[*index].thumb_data = Some(data);
                 }
             }
-            records.push(thumb);
+        } else {
+            for index in shard_misses {
+                let thumb = &records[index];
+                if let (Some(key), Some(size)) = (thumb.thumb_key.clone(), thumb.thumb_size) {
+                    records[index].thumb_data = crate::t_thumb_store::get(
+                        library_id,
+                        &key,
+                        u32::try_from(size.max(0)).unwrap_or(u32::MAX),
+                    );
+                }
+            }
         }
         // Hydrating a shard-backed thumbnail needs the file's album id and path
         // to locate the legacy per-file cache. Batch that lookup instead of one
