@@ -831,6 +831,16 @@ export async function getFilesSizeSum(fileIds) {
   return null;
 }
 
+export async function getThumbnailAvgColors(fileIds) {
+  if (!Array.isArray(fileIds) || fileIds.length === 0) return {};
+  try {
+    return await invoke('get_thumbnail_avg_colors', { fileIds });
+  } catch (error) {
+    console.error('getThumbnailAvgColors error:', error);
+  }
+  return {};
+}
+
 export async function getQueryTimeLine(params, requestId = undefined) {
   try {
     const args = { params };

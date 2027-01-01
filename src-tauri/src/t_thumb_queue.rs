@@ -283,6 +283,12 @@ fn set_prewarm_failed(file_id: i64, failed: bool) {
     };
     if failed {
         set.insert(file_id);
+        // Bound the failure set: a long-running session with many deleted or
+        // corrupt files must not grow this cache without limit.
+        if set.len() > 8192 {
+            set.clear();
+            set.insert(file_id);
+        }
     } else {
         set.remove(&file_id);
     }
@@ -573,10 +579,9 @@ impl Drop for ScheduledGuard {
         state.scheduled.remove(&self.key);
         let index = self.priority.index();
         state.in_flight[index] = state.in_flight[index].saturating_sub(1);
-        // A worker slot in this bucket just freed up; wake waiters so a
-        // queued job can start immediately instead of on the next timeout.
-        QUEUE.1.background.notify_all();
-        QUEUE.1.interactive.notify_all();
+        // A worker slot in this bucket just freed up; wake a waiter of the
+        // same role instead of waking every worker on every completion.
+        notify_for_priority(self.priority);
     }
 }
 
@@ -701,7 +706,10 @@ impl PendingThumbEvents {
                         file_id,
                         completions
                             .iter()
-                            .find(|completion| completion.file_id == file_id)
+                            .find(|completion| {
+                                completion.library_id == library_id
+                                    && completion.file_id == file_id
+                            })
                             .and_then(|completion| completion.thumb_bytes.clone()),
                     );
                 }
@@ -804,15 +812,15 @@ fn process_job(job: ThumbnailJob) -> JobOutcome {
         set_prewarm_failed(job.file_id, !generated);
         return JobOutcome::Done(None);
     }
-    let generated = match &job.kind {
+    let (generated, generated_bytes) = match &job.kind {
         ThumbnailJobKind::ScanRefresh { thumbnail_size, options } => {
-            process_scan_refresh(&job, *thumbnail_size, *options)
+            (process_scan_refresh(&job, *thumbnail_size, *options), None)
         }
         ThumbnailJobKind::FolderSync { orientation } => {
             match process_folder_sync(&job, *orientation) {
                 FolderSyncDecision::Busy => return JobOutcome::Busy,
-                FolderSyncDecision::Generated(true) => true,
-                FolderSyncDecision::Skip | FolderSyncDecision::Generated(false) => false,
+                FolderSyncDecision::Generated { generated, bytes } => (generated, bytes),
+                FolderSyncDecision::Skip => (false, None),
             }
         }
         ThumbnailJobKind::FacePrewarm { .. } => unreachable!(),
@@ -822,15 +830,23 @@ fn process_job(job: ThumbnailJob) -> JobOutcome {
     }
     // Decode-once across derivative jobs: interactive completions hand the
     // fresh thumbnail bytes to the embedding queue; background scans keep the
-    // deferred, coalesced path to avoid competing for memory.
+    // deferred, coalesced path to avoid competing for memory. FolderSync
+    // already has the bytes in hand; other paths re-read under the job's
+    // library context so a concurrent library switch cannot read the wrong db.
     let thumb_bytes = if job.priority == ThumbPriority::Interactive
         && matches!(job.file_type, 1 | 3)
     {
-        AThumb::fetch(job.file_id)
+        generated_bytes.or_else(|| {
+            crate::t_cmds::with_current_library(&job.library_id, || {
+                Ok(AThumb::fetch(job.file_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|thumb| thumb.thumb_data))
+            })
             .ok()
             .flatten()
-            .and_then(|thumb| thumb.thumb_data)
             .map(std::sync::Arc::new)
+        })
     } else {
         None
     };
@@ -919,7 +935,10 @@ fn process_face_prewarm(job: &ThumbnailJob) -> bool {
 enum FolderSyncDecision {
     Busy,
     Skip,
-    Generated(bool),
+    Generated {
+        generated: bool,
+        bytes: Option<std::sync::Arc<Vec<u8>>>,
+    },
 }
 
 /// Try to take the library read guard used by folder-sync thumbnail work.
@@ -983,14 +1002,17 @@ fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> FolderSyncDecisi
             return Ok(FolderSyncDecision::Skip);
         }
         match thumb_result {
-            Ok(Some(_)) => Ok(FolderSyncDecision::Generated(true)),
-            Ok(None) => Ok(FolderSyncDecision::Generated(false)),
+            Ok(Some(thumb)) => Ok(FolderSyncDecision::Generated {
+                generated: true,
+                bytes: thumb.thumb_data.map(std::sync::Arc::new),
+            }),
+            Ok(None) => Ok(FolderSyncDecision::Generated { generated: false, bytes: None }),
             Err(error) => {
                 crate::t_log::lap_warn!(
                     "Failed to generate synced thumb for {}: {error}",
                     job.file_path
                 );
-                Ok(FolderSyncDecision::Generated(false))
+                Ok(FolderSyncDecision::Generated { generated: false, bytes: None })
             }
         }
     })();
@@ -999,18 +1021,20 @@ fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> FolderSyncDecisi
             crate::t_scan_timing::record_busy();
             FolderSyncDecision::Busy
         }
-        Ok(FolderSyncDecision::Generated(true)) => {
+        Ok(FolderSyncDecision::Generated { generated: true, bytes }) => {
             if job.album_id > 0 && crate::t_utils::album_removal_pending(job.album_id) {
-                return FolderSyncDecision::Generated(false);
+                return FolderSyncDecision::Generated { generated: false, bytes: None };
             }
             crate::t_scan_timing::record_task_done(wait_start);
-            FolderSyncDecision::Generated(true)
+            FolderSyncDecision::Generated { generated: true, bytes }
         }
         Ok(FolderSyncDecision::Skip) => FolderSyncDecision::Skip,
-        Ok(FolderSyncDecision::Generated(false)) => FolderSyncDecision::Generated(false),
+        Ok(FolderSyncDecision::Generated { generated: false, bytes }) => {
+            FolderSyncDecision::Generated { generated: false, bytes }
+        }
         Err(error) => {
             crate::t_log::lap_warn!("Failed to sync thumb for {}: {error}", job.file_path);
-            FolderSyncDecision::Generated(false)
+            FolderSyncDecision::Generated { generated: false, bytes: None }
         }
     }
 }

@@ -12,8 +12,13 @@
 
 const CHUNK_SIZE = 256;
 
+function normalizeLength(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
+}
+
 export function createVirtualFileSlots(count) {
-  let length = Math.max(0, Number(count || 0));
+  let length = normalizeLength(count);
   /** @type {Map<number, any[]>} */
   const chunks = new Map();
 
@@ -70,7 +75,7 @@ export function createVirtualFileSlots(count) {
     },
     set(arrayTarget, prop, value) {
       if (prop === 'length') {
-        const nextLength = Math.max(0, Number(value) || 0);
+        const nextLength = normalizeLength(value);
         if (nextLength < length) shrink(nextLength);
         length = nextLength;
         return true;

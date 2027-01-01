@@ -532,3 +532,52 @@ test('createVirtualFileSlots stores placeholders sparsely and behaves like an ar
   assert.equal(slots[99998]?.id, 9);
   assert.deepEqual([...slots].filter(Boolean).map(item => item.id), [7, 9]);
 });
+test('virtual slots normalize non-integer and non-finite lengths', () => {
+  const fractional = createVirtualFileSlots(12.9);
+  assert.equal(fractional.length, 12);
+  fractional[12] = { id: 1 };
+  assert.equal(fractional.length, 13);
+  fractional.length = 3.7;
+  assert.equal(fractional.length, 3);
+  assert.equal(fractional[12], undefined);
+  const invalid = createVirtualFileSlots(Number.NaN);
+  assert.equal(invalid.length, 0);
+  invalid.length = Number.POSITIVE_INFINITY;
+  assert.equal(invalid.length, 0);
+});
+
+test('average-color and scroll-prefetch frontend wiring is complete', () => {
+  const api = readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
+  assert.match(api, /export async function getThumbnailAvgColors\(fileIds\)/);
+  assert.match(api, /invoke\('get_thumbnail_avg_colors', \{ fileIds \}\)/);
+
+  const utils = readFileSync(new URL('../src/common/utils.ts', import.meta.url), 'utf8');
+  assert.match(utils, /if \(prefetch\) params\.set\('prefetch', '1'\)/);
+
+  const content = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+  assert.match(content, /getThumbnailAvgColors,/);
+  assert.match(content, /function scheduleAvgColorHydration\(files: any\[\]\)/);
+  assert.match(content, /function scheduleThumbPrefetch\(startIndex: number, endIndex: number\)/);
+  assert.match(content, /scheduleThumbPrefetch\(startIndex, endIndex\);/);
+  assert.match(content, /getThumbUrl\(Number\(file\.id\), bustCache \|\| forceRegenerate, thumbnailSize, Number\(file\.modified_at \|\| 0\), prefetch\)/);
+  assert.match(content, /file\.avgColor = Number\(color\);/);
+  // A cancelled smart-album overview must not clear the current rows.
+  const smart = content.slice(content.indexOf('async function getSmartFileList'), content.indexOf('let contentUpdateSeq'));
+  assert.match(smart, /\/\/ null means the query was cancelled\/superseded[\s\S]*?return;\s*\}\s*\} catch/);
+  // Grouped initialization must not iterate the sparse fileList proxy.
+  assert.match(content, /const loadedFiles = groupedRows\.value/);
+  assert.doesNotMatch(content, /getFileListThumb\(fileList\.value\)/);
+  assert.match(content, /if \(thumbPrefetchTimer\) \{ clearTimeout\(thumbPrefetchTimer\); thumbPrefetchTimer = null; \}/);
+});
+
+test('grid view terminates its layout worker and seeks time buckets by binary search', () => {
+  const grid = readFileSync(new URL('../src/components/GridView.vue', import.meta.url), 'utf8');
+  assert.match(grid, /layoutWorker\.terminate\(\);/);
+  assert.match(grid, /layoutWorker\.onerror =/);
+  assert.match(grid, /if \(requestId === workerDispatchedKey\) workerDispatchedKey = '';/);
+  assert.match(grid, /const ascending = dateKey\(buckets\[0\]\) <= dateKey\(buckets\[buckets\.length - 1\]\)/);
+
+  const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(viteConfig, /__dirname/);
+  assert.match(viteConfig, /fileURLToPath\(new URL\('\.\/src', import\.meta\.url\)\)/);
+});

@@ -3118,14 +3118,16 @@ static CATALOG_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Monotonic catalog revision; bumped after any write that can change which
 /// files or groups a query returns.
 pub fn catalog_revision() -> u64 {
-    CATALOG_REVISION.load(Ordering::Relaxed)
+    CATALOG_REVISION.load(Ordering::Acquire)
 }
 
 /// Invalidate every cached query result. Only the revision moves: caches are
 /// not cleared (no thundering-herd rebuild storms after every write batch);
-/// stale entries are ignored on read and evicted by capacity.
+/// stale entries are ignored on read and evicted by capacity. Release/Acquire
+/// orders the preceding catalog write before the revision bump becomes visible
+/// to cache readers on weakly-ordered CPUs.
 pub(crate) fn bump_catalog_revision() {
-    CATALOG_REVISION.fetch_add(1, Ordering::Relaxed);
+    CATALOG_REVISION.fetch_add(1, Ordering::Release);
 }
 
 /// Stable identity of the current catalog, used as the cache key.

@@ -1,5 +1,11 @@
 use super::*;
 
+/// Max bound parameters per `IN (...)` statement. SQLite's default
+/// `SQLITE_MAX_VARIABLE_NUMBER` is 32766; 900 leaves ample headroom for
+/// additional query parameters and matches the catalog's other batched `IN`
+/// queries so arbitrarily large id sets can never hit "too many SQL variables".
+const SQL_IN_CHUNK: usize = 900;
+
 impl AThumb {
     const CACHE_EXTENSIONS: [&'static str; 6] = ["jpg", "png", "gif", "webp", "bmp", "avif"];
     // Cache files are written before their database row is updated. Keep recent
@@ -847,36 +853,36 @@ impl AThumb {
             return Ok(HashMap::new());
         }
 
-        let placeholders = std::iter::repeat_n("?", file_ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let query = format!(
-            "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color
-            FROM athumbs WHERE file_id IN ({placeholders})"
-        );
         let conn = open_conn()?;
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params_from_iter(file_ids.iter()), |row| {
-                Ok(Self {
-                    id: Some(row.get(0)?),
-                    file_id: row.get(1)?,
-                    error_code: row.get(2)?,
-                    thumb_data: row.get(3)?,
-                    thumb_key: row.get(4)?,
-                    thumb_mtime: row.get(5)?,
-                    thumb_size: row.get(6)?,
-                    updated_at: row.get(7)?,
-                    avg_color: row.get(8)?,
-                    thumb_data_base64: None,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
         let mut records: Vec<Self> = Vec::with_capacity(file_ids.len());
-        for row in rows {
-            let thumb = row.map_err(|e| e.to_string())?;
-            records.push(thumb);
+        for ids in file_ids.chunks(SQL_IN_CHUNK) {
+            let placeholders = std::iter::repeat_n("?", ids.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let query = format!(
+                "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color
+                FROM athumbs WHERE file_id IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params_from_iter(ids.iter()), |row| {
+                    Ok(Self {
+                        id: Some(row.get(0)?),
+                        file_id: row.get(1)?,
+                        error_code: row.get(2)?,
+                        thumb_data: row.get(3)?,
+                        thumb_key: row.get(4)?,
+                        thumb_mtime: row.get(5)?,
+                        thumb_size: row.get(6)?,
+                        updated_at: row.get(7)?,
+                        avg_color: row.get(8)?,
+                        thumb_data_base64: None,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                records.push(row.map_err(|e| e.to_string())?);
+            }
         }
         // Same split as the single-row path: pixels come from the sharded
         // store when the catalog row no longer carries them inline. Shard
@@ -943,33 +949,35 @@ impl AThumb {
         if !needs_catalog.is_empty() {
             // `afiles` stores `name` + `folder_id`; the full path and album come
             // from the joined folder row, matching `AFile::build_base_query`.
-            let placeholders = std::iter::repeat_n("?", needs_catalog.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let query = format!(
-                "SELECT a.id, b.album_id, b.path, a.name
-                 FROM afiles a
-                 LEFT JOIN afolders b ON a.folder_id = b.id
-                 WHERE a.id IN ({placeholders})"
-            );
-            let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params_from_iter(needs_catalog.iter()), |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<i64>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                let (id, album_id, folder, name) = row.map_err(|e| e.to_string())?;
-                let file_path = folder
-                    .as_deref()
-                    .zip(name.as_deref())
-                    .map(|(folder, name)| t_utils::get_file_path(folder, name));
-                catalog.insert(id, (album_id, file_path));
+            for ids in needs_catalog.chunks(SQL_IN_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let query = format!(
+                    "SELECT a.id, b.album_id, b.path, a.name
+                     FROM afiles a
+                     LEFT JOIN afolders b ON a.folder_id = b.id
+                     WHERE a.id IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params_from_iter(ids.iter()), |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Option<i64>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows {
+                    let (id, album_id, folder, name) = row.map_err(|e| e.to_string())?;
+                    let file_path = folder
+                        .as_deref()
+                        .zip(name.as_deref())
+                        .map(|(folder, name)| t_utils::get_file_path(folder, name));
+                    catalog.insert(id, (album_id, file_path));
+                }
             }
         }
         let mut thumbs = HashMap::with_capacity(records.len());
@@ -1431,6 +1439,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(crate::t_cache_storage::root().unwrap().join(&library_id));
     }
+
+    #[test]
+    fn compute_avg_color_uses_only_opaque_pixels() {
+        assert_eq!(compute_avg_color(&[]), None);
+        let mut img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(compute_avg_color(&bytes), Some(0xFF_0000));
+
+        let transparent = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 255, 0, 0]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(transparent)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(compute_avg_color(&bytes), None);
+    }
+
+    #[test]
+    fn get_thumbnail_avg_colors_chunks_beyond_sqlite_variable_limit() {
+        let fixture = Catalog::new();
+        let (album, folder) = fixture.album("avg-color-chunks", true);
+        let folder_id = folder.id.unwrap();
+        let _album_id = album.id.unwrap();
+        let conn = open_conn().unwrap();
+        let count = SQL_IN_CHUNK as i64 + 17;
+        let mut ids = Vec::with_capacity(count as usize);
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut files = tx
+                .prepare("INSERT INTO afiles(folder_id, name, size, file_type) VALUES(?1, ?2, 1, 1)")
+                .unwrap();
+            let mut thumbs = tx
+                .prepare("INSERT INTO athumbs(file_id, error_code, avg_color) VALUES(?1, 0, 0x00FF00)")
+                .unwrap();
+            for index in 1..=count {
+                files
+                    .execute(params![folder_id, format!("chunk-{index}.jpg")])
+                    .unwrap();
+                let id = tx.last_insert_rowid();
+                thumbs.execute(params![id]).unwrap();
+                ids.push(id);
+            }
+        }
+        tx.commit().unwrap();
+
+        let colors = get_thumbnail_avg_colors(&ids);
+        assert_eq!(colors.len(), ids.len(), "all chunks must be queried");
+        assert!(ids.iter().all(|id| colors.get(id) == Some(&Some(0x00FF00))));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1585,25 +1645,27 @@ pub(crate) fn get_thumbnail_avg_colors(file_ids: &[i64]) -> std::collections::Ha
     if file_ids.is_empty() {
         return out;
     }
-    let placeholders = std::iter::repeat_n("?", file_ids.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let query = format!(
-        "SELECT file_id, avg_color FROM athumbs WHERE file_id IN ({placeholders})"
-    );
-    let rows: Vec<(i64, Option<i64>)> = (|| {
-        let conn = open_conn().ok()?;
-        let mut stmt = conn.prepare(&query).ok()?;
-        stmt.query_map(params_from_iter(file_ids.iter()), |row| {
+    let Ok(conn) = open_conn() else {
+        return out;
+    };
+    for ids in file_ids.chunks(SQL_IN_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let query = format!(
+            "SELECT file_id, avg_color FROM athumbs WHERE file_id IN ({placeholders})"
+        );
+        let Ok(mut stmt) = conn.prepare(&query) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(params_from_iter(ids.iter()), |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-        })
-        .ok()?
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
-    })()
-    .unwrap_or_default();
-    for (file_id, color) in rows {
-        out.insert(file_id, color);
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            out.insert(row.0, row.1);
+        }
     }
 
     let library_id = AThumb::get_current_library_id();

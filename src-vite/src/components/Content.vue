@@ -842,7 +842,7 @@ import SceneMenu from '@/components/SceneMenu.vue';
 import { getAlbum, getAllAlbums, recountAlbum, getQueryCountAndSum as apiGetQueryCountAndSum, getQueryTimeLine as apiGetQueryTimeLine, getQueryOverview as apiGetQueryOverview, getQueryFiles as apiGetQueryFiles, getFilesByIds, getGroupedQueryRows as apiGetGroupedQueryRows, cancelQuery as apiCancelQuery, getGroupedFilePosition as apiGetGroupedFilePosition, getGroupFileIds as apiGetGroupFileIds, getQueryFileIds as apiGetQueryFileIds, syncAlbumFolderMtimes, reconcileRawJpegPairs,
          getSmartQueryCountAndSum as apiGetSmartQueryCountAndSum, getSmartQueryTimeLine as apiGetSmartQueryTimeLine, getSmartQueryOverview as apiGetSmartQueryOverview, getSmartQueryFiles as apiGetSmartQueryFiles, getSmartGroupedQueryRows as apiGetSmartGroupedQueryRows, getSmartGroupFileIds as apiGetSmartGroupFileIds, getSmartQueryFileIds as apiGetSmartQueryFileIds, getSmartQueryFilePosition as apiGetSmartQueryFilePosition,
          moveFile, moveFileOutsideLibrary, copyFile, withFileTransferBatch, batchDeleteFiles, getFileThumb, getFileThumbById, getFileInfo,
-         setFileRotate, setFileFavorite, setFileRating, setFileCullingFlag, batchUpdateFileMetadata, getTagsForFile, searchSimilarImages, generateEmbedding, getFilesSizeSum,
+         setFileRotate, setFileFavorite, setFileRating, setFileCullingFlag, batchUpdateFileMetadata, getTagsForFile, searchSimilarImages, generateEmbedding, getFilesSizeSum, getThumbnailAvgColors,
          getAllTags, getTagName, indexAlbum, listenIndexProgress, listenIndexFinished, setAlbumCover, setDesktopWallpaper,
          updateFileInfo, refreshFileInfo, changeVideoThumbnail, getSupportedFormatExtensions, importFiles, importUrl, importFileBytes, getDragPayload, importClipboard, addFileToDb, checkFileExists, checkFileAccessibility, isCloudOnlyFile, selectFolder, getFacesForFile, listenFaceIndexProgress,
          openFilesWithApp, getAppConfig, setLastSelectedItemIndex,
@@ -9048,6 +9048,7 @@ function handleVisibleRangeUpdate({ startIndex, endIndex }: { startIndex: number
     return;
   }
 
+  scheduleThumbPrefetch(startIndex, endIndex);
   const buffer = Math.max(40, Math.min(visibleItemCount.value, 120));
   const seqId = ++visibleRangeSeqId;
 
@@ -9425,10 +9426,9 @@ async function getSmartFileList(smartAlbum: any, requestId: number) {
       lastVisibleRange = { start: -1, end: -1 };
       visibleRangeSeqId++;
     } else {
-      clearSelectionForFileListUpdate();
-      clearContentRows();
-      markDedupSourceUpdated(requestId);
-      openImageViewer(0, false, true);
+      // null means the query was cancelled/superseded by a newer view; keep
+      // the current rows instead of flashing an empty smart album.
+      return;
     }
   } catch (err) {
     console.error('getSmartFileList error:', err);
@@ -9771,8 +9771,15 @@ async function getUnifiedSearchFileList(searchText: string, requestId: number, s
     markDedupSourceUpdated(requestId);
     openImageViewer(0, false, true);
 
-    if (fileList.value.length > 0) {
-      getFileListThumb(fileList.value);
+    if (groupedRows.value.length > 0) {
+      // `fileList` is a sparse virtual-slot proxy: iterating it would run one
+      // Proxy trap per file in the catalog (100k+ on large libraries). Only
+      // hydrated rows in `groupedRows` can carry a thumbnail anyway.
+      refreshThumbnailViewport();
+      const loadedFiles = groupedRows.value
+        .map((row: any) => (row?.type === 'item' ? row.file : null))
+        .filter((file: any) => isRealFileItem(file));
+      if (loadedFiles.length > 0) getFileListThumb(loadedFiles);
     }
   } finally {
     if (requestId === currentContentRequestId) {
@@ -13230,6 +13237,9 @@ function refreshThumbnailViewport() {
 
 onBeforeUnmount(() => {
   currentThumbRequestId++;
+  if (thumbPrefetchTimer) { clearTimeout(thumbPrefetchTimer); thumbPrefetchTimer = null; }
+  if (avgColorTimer) { clearTimeout(avgColorTimer); avgColorTimer = null; }
+  pendingAvgColorFiles.clear();
 });
 function preserveLoadedThumbnails(files: any[]) {
   const thumbnailsById = new Map<number, string>();
@@ -13254,7 +13264,41 @@ function preserveLoadedThumbnails(files: any[]) {
 // data URLs through JSON IPC. WebView2 fetches and caches the image bytes
 // directly, the backend generates missing thumbnails on demand, and the grid
 // no longer materializes tens of MB of base64 strings per screen.
-async function getFileListThumb(files: any[], { bustCache = false, viewportBound = true } = {}) {
+// Average-color placeholders are fetched once per hydrated file object and
+// batched in bounded chunks (SQLite's parameter limit is 32766; 900 stays far
+// below it and matches the existing getFilesSizeSum batching).
+const pendingAvgColorFiles = new Map<number, any>();
+let avgColorTimer: ReturnType<typeof setTimeout> | null = null;
+let avgColorSeq = 0;
+
+function scheduleAvgColorHydration(files: any[]) {
+  for (const file of files) {
+    const id = Number(file?.id || 0);
+    if (id > 0 && isRealFileItem(file) && file.avgColor === undefined) {
+      pendingAvgColorFiles.set(id, file);
+    }
+  }
+  if (pendingAvgColorFiles.size === 0) return;
+  if (avgColorTimer) clearTimeout(avgColorTimer);
+  avgColorTimer = setTimeout(() => {
+    avgColorTimer = null;
+    const batch = [...pendingAvgColorFiles.entries()].slice(0, 900);
+    for (const [id] of batch) pendingAvgColorFiles.delete(id);
+    if (batch.length === 0) return;
+    const seq = ++avgColorSeq;
+    void getThumbnailAvgColors(batch.map(([id]) => id)).then((colors: any) => {
+      if (seq !== avgColorSeq || !colors || typeof colors !== 'object') return;
+      for (const [id, file] of batch) {
+        const color = colors[String(id)] ?? colors[id];
+        if (color !== null && color !== undefined && Number.isFinite(Number(color))) {
+          file.avgColor = Number(color);
+        }
+      }
+    }).catch(() => {});
+  }, 60);
+}
+
+async function getFileListThumb(files: any[], { bustCache = false, viewportBound = true, prefetch = false } = {}) {
   const requestId = currentThumbRequestId;
   const thumbnailSize = config.settings.thumbnailSize;
   refreshThumbnailViewport();
@@ -13270,13 +13314,42 @@ async function getFileListThumb(files: any[], { bustCache = false, viewportBound
     const forceRegenerate = !!policyKey && !appliedRawThumbnailPolicies.has(policyKey);
     checkedThumbnailFiles.add(Number(file.id));
     if (forceRegenerate) appliedRawThumbnailPolicies.add(policyKey);
-    let url = getThumbUrl(Number(file.id), bustCache || forceRegenerate, thumbnailSize, Number(file.modified_at || 0));
+    let url = getThumbUrl(Number(file.id), bustCache || forceRegenerate, thumbnailSize, Number(file.modified_at || 0), prefetch);
     if (forceRegenerate && url) {
       url += `${url.includes('?') ? '&' : '?'}repair=true`;
     }
     file.thumbnail = url || thumbnailPlaceholder;
     file.rawThumbnailStale = false;
   }
+  if (!prefetch) {
+    scheduleAvgColorHydration(files.filter((file: any) => isRealFileItem(file)
+      && (!viewportBound || thumbnailPriorities.has(Number(file.id)))));
+  }
+}
+
+// Prefetch one screen above and below the viewport after scrolling settles.
+// The `prefetch=1` flag lets the protocol pacer deprioritize these requests
+// behind interactive queries and foreground thumbnail generation.
+let thumbPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleThumbPrefetch(startIndex: number, endIndex: number) {
+  if (thumbPrefetchTimer) clearTimeout(thumbPrefetchTimer);
+  thumbPrefetchTimer = setTimeout(() => {
+    thumbPrefetchTimer = null;
+    const buffer = Math.max(40, Math.min(visibleItemCount.value, 120));
+    const rows = gridRows.value;
+    const nearby: any[] = [];
+    for (let index = Math.max(0, startIndex - buffer); index < startIndex; index++) {
+      const row = rows[index];
+      const file = isItemRow(row) ? row.file : row;
+      if (isRealFileItem(file)) nearby.push(file);
+    }
+    for (let index = endIndex + 1; index <= Math.min(rows.length - 1, endIndex + buffer); index++) {
+      const row = rows[index];
+      const file = isItemRow(row) ? row.file : row;
+      if (isRealFileItem(file)) nearby.push(file);
+    }
+    if (nearby.length > 0) void getFileListThumb(nearby, { viewportBound: false, prefetch: true });
+  }, 300);
 }
 
 // Open the image viewer window

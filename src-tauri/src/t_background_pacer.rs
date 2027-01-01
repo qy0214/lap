@@ -157,7 +157,7 @@ pub fn yield_to_foreground(
         foreground_query_active(),
         background_writes_paused(),
     );
-    let deadline = Instant::now() + wait.max(PAUSE_POLL_INTERVAL.min(wait));
+    let deadline = Instant::now() + wait;
     loop {
         if !keep_valid() {
             return false;

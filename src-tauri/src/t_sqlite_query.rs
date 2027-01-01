@@ -1269,27 +1269,27 @@ impl AFile {
         let direction = if params.sort_order != 0 { "DESC" } else { "ASC" };
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
         let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
+        // Reuse the exact item-size expression of the count query so overview
+        // totals can never drift from get_query_count_and_sum.
+        let item_size = Self::ITEM_SIZE_SQL;
         let sql = if params.person_id > 0 {
             format!(
                 "SELECT year, month, date, COUNT(*) AS count, COALESCE(SUM(size), 0) AS size FROM (
                     SELECT a.id, {item_size} AS size, {year_expr} AS year, {month_expr} AS month, {date_expr} AS date
                     FROM afiles a
-                    LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
                     LEFT JOIN afolders b ON a.folder_id = b.id
                     LEFT JOIN albums c ON b.album_id = c.id
                     {joins}{where_clause}
                     GROUP BY a.id
                  )
                  GROUP BY year, month, date
-                 ORDER BY year {direction}, month {direction}, date {direction}",
-                item_size = "a.size + COALESCE(lpv_size.size, 0)",
+                 ORDER BY year {direction}, month {direction}, date {direction}"
             )
         } else {
             format!(
                 "SELECT {year_expr} AS year, {month_expr} AS month, {date_expr} AS date,
-                        COUNT(*) AS count, COALESCE(SUM(a.size + COALESCE(lpv_size.size, 0)), 0) AS size
+                        COUNT(*) AS count, COALESCE(SUM({item_size}), 0) AS size
                  FROM afiles a
-                 LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
                  LEFT JOIN afolders b ON a.folder_id = b.id
                  LEFT JOIN albums c ON b.album_id = c.id
                  {joins}{where_clause}
@@ -1364,14 +1364,14 @@ impl AFile {
         let (joins, where_clause, sql_params, needs_group) = Self::build_smart_query_parts(params)?;
         let direction = if params.sort_order != 0 { "DESC" } else { "ASC" };
         let inner = format!(
-            "SELECT a.id, a.size + COALESCE(lpv_size.size, 0) AS size,
+            "SELECT a.id, {item_size} AS size,
                     {year_expr} AS year, {month_expr} AS month, {date_expr} AS date
              FROM afiles a
-             LEFT JOIN afiles lpv_size ON lpv_size.id = a.live_photo_video_id
              LEFT JOIN afolders b ON a.folder_id = b.id
              LEFT JOIN albums c ON b.album_id = c.id
              {joins}{where_clause}
              {group_by}",
+            item_size = Self::ITEM_SIZE_SQL,
             group_by = if needs_group { " GROUP BY a.id" } else { "" },
         );
         let sql = format!(

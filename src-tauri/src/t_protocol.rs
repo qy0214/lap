@@ -399,4 +399,15 @@ mod raw_display_tests {
         assert!(raw_display_options(Some("rawPreviewMode=embedded&rawAutoBright=true")).auto_bright);
         assert!(!raw_display_options(None).prefer_pair);
     }
+
+    #[test]
+    fn thumb_size_normalizes_to_nearest_tier_and_clamps_extremes() {
+        assert_eq!(normalize_thumb_size(0), 160);
+        assert_eq!(normalize_thumb_size(999_999), 2048);
+        assert_eq!(normalize_thumb_size(512), 512);
+        assert_eq!(normalize_thumb_size(500), 512);
+        assert_eq!(normalize_thumb_size(208), 256);
+        assert_eq!(normalize_thumb_size(320), 384);
+        assert!(THUMB_SIZE_TIERS.contains(&normalize_thumb_size(137)));
+    }
 }

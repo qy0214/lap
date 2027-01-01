@@ -418,7 +418,12 @@ function dispatchGeometryWorker(key: string) {
     layoutWorker = new Worker(new URL('../common/layout.worker.ts', import.meta.url), { type: 'module' });
     layoutWorker.onmessage = (event: MessageEvent<{ requestId: string; boxes?: Geometry[]; contentSize?: number; error?: string }>) => {
       const { requestId, boxes, contentSize, error } = event.data ?? {};
-      if (error || !Array.isArray(boxes)) return;
+      if (error || !Array.isArray(boxes)) {
+        console.error('layout worker failed:', error || 'invalid geometry');
+        // Allow a later layout computation to retry instead of locking this key.
+        if (requestId === workerDispatchedKey) workerDispatchedKey = '';
+        return;
+      }
       workerGeometryCache.set(requestId, { boxes, contentSize: Number(contentSize) || 0 });
       // Keep the cache bounded: drop the oldest entries beyond 8 layouts.
       while (workerGeometryCache.size > 8) {
@@ -427,6 +432,12 @@ function dispatchGeometryWorker(key: string) {
         workerGeometryCache.delete(oldest);
       }
       if (requestId === layoutStructureKey.value) geometryWorkerVersion.value++;
+    };
+    layoutWorker.onerror = (event) => {
+      console.error('layout worker crashed:', event.message);
+      layoutWorker?.terminate();
+      layoutWorker = null;
+      workerDispatchedKey = '';
     };
   }
   const items = getLayoutItems().map((item) => {
@@ -581,15 +592,26 @@ const isLayoutTransitioning = ref(false);
 const timelineBuckets = computed<TimelineBucket[]>(() => buildTimelineBuckets(props.timelineData));
 
 function scrollToTimeBucket(bucket: Pick<TimelineBucket, 'year' | 'month' | 'date'>): boolean {
-  const markers = props.timelineData || [];
-  const marker = markers.find((m: any) =>
-    Number(m?.year) === Number(bucket.year)
-    && Number(m?.month) === Number(bucket.month)
-    && Number(m?.date) === Number(bucket.date));
-  if (!marker) return false;
-  const position = Number(marker.position);
+  const buckets = timelineBuckets.value;
+  if (buckets.length === 0) return false;
+  const dateKey = (value: Pick<TimelineBucket, 'year' | 'month' | 'date'>) =>
+    Number(value.year) * 10000 + Number(value.month) * 100 + Number(value.date);
+  const target = dateKey(bucket);
+  const ascending = dateKey(buckets[0]) <= dateKey(buckets[buckets.length - 1]);
+  let low = 0;
+  let high = buckets.length - 1;
+  let found = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const value = dateKey(buckets[mid]);
+    if (value === target) { found = mid; break; }
+    if (ascending ? value < target : value > target) low = mid + 1;
+    else high = mid - 1;
+  }
+  if (found < 0) return false;
+  const position = buckets[found].start;
   if (!Number.isFinite(position) || position < 0) return false;
-  if (findBucketForPosition(timelineBuckets.value, position) < 0) return false;
+  if (findBucketForPosition(buckets, position) < 0) return false;
   const rowIndex = fileIndexToRowIndex.value.get(position) ?? position;
   scrollToRowIndex(rowIndex);
   return true;
@@ -817,6 +839,14 @@ onBeforeUnmount(() => {
   if (resizeObserver) {
     resizeObserver.disconnect();
   }
+  // A module-scope Worker created per component instance otherwise outlives
+  // the view and pins its onmessage closure (and reactive refs) in memory.
+  if (layoutWorker) {
+    layoutWorker.terminate();
+    layoutWorker = null;
+    workerDispatchedKey = '';
+  }
+  workerGeometryCache.clear();
 });
 
 function onGestureStart(e: any) {

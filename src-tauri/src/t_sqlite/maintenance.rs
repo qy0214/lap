@@ -65,11 +65,11 @@ pub fn next_background_pause(was_paused: bool, wal_bytes: u64) -> bool {
 static BACKGROUND_WRITES_PAUSED: AtomicBool = AtomicBool::new(false);
 
 pub fn background_writes_paused() -> bool {
-    BACKGROUND_WRITES_PAUSED.load(Ordering::Relaxed)
+    BACKGROUND_WRITES_PAUSED.load(Ordering::Acquire)
 }
 
 pub fn set_background_writes_paused(paused: bool) {
-    let previous = BACKGROUND_WRITES_PAUSED.swap(paused, Ordering::Relaxed);
+    let previous = BACKGROUND_WRITES_PAUSED.swap(paused, Ordering::AcqRel);
     if previous != paused {
         // Wake paced workers immediately when the WAL pause clears so they do
         // not sit out the rest of a wait timeout.
