@@ -184,12 +184,63 @@ fn report_catalog_breakdown() {
     }
     let avg = |us: u64| us / count / 1000;
     append_line(&format!(
-        "[catalog] files={count} avg_fetch={}ms avg_fs_meta={} avg_construct_insert={} avg_xmp={} avg_readback={}",
+        "[catalog-legacy-write] files={count} avg_fetch={}ms avg_fs_meta={} avg_construct_insert={} avg_xmp={} avg_readback={}",
         avg(stats.fetch_us.load(Ordering::Relaxed)),
         avg(stats.fs_meta_us.load(Ordering::Relaxed)),
         avg(stats.construct_insert_us.load(Ordering::Relaxed)),
         avg(stats.xmp_us.load(Ordering::Relaxed)),
         avg(stats.readback_us.load(Ordering::Relaxed)),
+    ));
+}
+
+pub struct UnifiedStats {
+    pub snapshot_us: AtomicU64,
+    pub parse_us: AtomicU64,
+    pub commit_us: AtomicU64,
+    pub files: AtomicU64,
+}
+
+pub static UNIFIED_STATS: LazyLock<UnifiedStats> = LazyLock::new(|| UnifiedStats {
+    snapshot_us: AtomicU64::new(0),
+    parse_us: AtomicU64::new(0),
+    commit_us: AtomicU64::new(0),
+    files: AtomicU64::new(0),
+});
+
+#[derive(Clone, Copy)]
+pub enum UnifiedPhase {
+    Snapshot,
+    Parse,
+    Commit,
+}
+
+pub fn add_unified_phase(phase: UnifiedPhase, us: u64) {
+    let target = match phase {
+        UnifiedPhase::Snapshot => &UNIFIED_STATS.snapshot_us,
+        UnifiedPhase::Parse => &UNIFIED_STATS.parse_us,
+        UnifiedPhase::Commit => &UNIFIED_STATS.commit_us,
+    };
+    target.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn add_unified_files(count: usize) {
+    UNIFIED_STATS
+        .files
+        .fetch_add(count as u64, Ordering::Relaxed);
+}
+
+fn report_unified_breakdown() {
+    let stats = &*UNIFIED_STATS;
+    let files = stats.files.load(Ordering::Relaxed);
+    if files == 0 {
+        return;
+    }
+    let avg = |us: u64| us / files / 1000;
+    append_line(&format!(
+        "[catalog-unified] files={files} avg_snapshot={}ms avg_parse={}ms avg_commit={}ms",
+        avg(stats.snapshot_us.load(Ordering::Relaxed)),
+        avg(stats.parse_us.load(Ordering::Relaxed)),
+        avg(stats.commit_us.load(Ordering::Relaxed)),
     ));
 }
 
@@ -213,6 +264,7 @@ pub fn report_catalog(
         "[scan] folder={folder} files={files} new={new} updated={updated} renamed={renamed} walk_total={walk_ms}ms catalog_ms={catalog_ms} catalog_per_file={per_file_us}us tasks_scheduled={tasks}"
     ));
     report_catalog_breakdown();
+    report_unified_breakdown();
 }
 
 /// Flush a final thumbnail report (called when a scan knows its task count is

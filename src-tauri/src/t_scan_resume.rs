@@ -104,6 +104,9 @@ impl ScanResumeState {
             && self.root_path == root_path
     }
 
+    /// Retained for corruption-recovery tests; production scans now resume at
+    /// directory granularity (each directory's sidecar is written once).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn processed_files(&self, dir: &str) -> HashSet<&str> {
         self.dir_resume
             .get(dir)
@@ -111,6 +114,7 @@ impl ScanResumeState {
             .unwrap_or_default()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn mark_file_processed(&mut self, dir: &str, file_name: &str) {
         if self.overflowed_dirs.contains(dir) {
             return;

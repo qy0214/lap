@@ -3763,6 +3763,18 @@ struct FolderSyncOptions<'a> {
     expected_library_id: Option<&'a str>,
     on_first_batch: Option<(u32, &'a dyn Fn())>,
     on_progress: Option<&'a dyn Fn(usize, usize)>,
+    /// Extra cancellation predicate for an explicit album scan that drives
+    /// this directory pipeline (generation 0 alone never cancels).
+    cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// File to skip during recovered indexing after a crash on a bad file.
+    skip_file_path: Option<&'a str>,
+    /// Observe child directories from the single directory walk so the
+    /// caller never needs a second enumeration pass.
+    on_child_dir: Option<&'a dyn Fn(PathBuf)>,
+    /// Observe a file about to undergo metadata parsing, so an explicit album
+    /// scan can keep its crash-recovery marker current without touching
+    /// unchanged files.
+    on_file_attempt: Option<&'a dyn Fn(&str)>,
 }
 
 /// Short-lived write gate for folder sync.
@@ -3861,12 +3873,18 @@ fn process_pending_new_files(
         jobs,
         workers,
         |job| {
-            crate::t_sqlite::folder_sync::build_new_file(
+            let started = Instant::now();
+            let parsed = crate::t_sqlite::folder_sync::build_new_file(
                 folder_id,
                 &job.file_path,
                 job.file_type,
                 None,
-            )
+            );
+            crate::t_scan_timing::add_unified_phase(
+                crate::t_scan_timing::UnifiedPhase::Parse,
+                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            );
+            parsed
         },
         is_cancelled,
     );
@@ -3953,7 +3971,7 @@ fn sync_folder_direct_files(
     folder_path: &str,
     options: FolderSyncOptions<'_>,
 ) -> Result<FolderSyncOutcome, String> {
-    let FolderSyncOptions { generation, full_live_photo_reindex, explicit_refresh, interactive, expected_library_id, on_first_batch, on_progress } = options;
+    let FolderSyncOptions { generation, full_live_photo_reindex, explicit_refresh, interactive, expected_library_id, on_first_batch, on_progress, cancel, skip_file_path, on_child_dir, on_file_attempt } = options;
     let relink_protected = Album::relink_is_protected(album_id)?;
     if !explicit_refresh && relink_protected {
         return Ok(FolderSyncOutcome::default());
@@ -3980,9 +3998,12 @@ fn sync_folder_direct_files(
     let mut failed_file_count = 0;
     let mut counts = crate::t_sqlite::FolderScanCounts::default();
 
-    // Helper to check background cancellation (generation 0 = foreground, never cancels).
-    let is_cancelled =
-        || generation != 0 && (!sync_generation_valid(generation) || album_scan_active(album_id));
+    // Helper to check background cancellation (generation 0 = foreground, never cancels
+    // unless an explicit caller-supplied predicate asks to stop).
+    let is_cancelled = || {
+        (generation != 0 && (!sync_generation_valid(generation) || album_scan_active(album_id)))
+            || cancel.is_some_and(|predicate| predicate())
+    };
 
     // Load one lightweight snapshot for rename detection, unchanged detection,
     // deletion candidates and live-photo reindexing (instead of full-row reads).
@@ -4009,7 +4030,17 @@ fn sync_folder_direct_files(
         .filter_entry(is_visible_or_root)
     {
         let entry = entry.map_err(|error| error.to_string())?;
-        if !entry.file_type().is_file() { continue; }
+        if !entry.file_type().is_file() {
+            if entry.file_type().is_dir() {
+                let path = entry.path();
+                if !is_own_cache_directory(path) && !album.excludes_path(path) {
+                    if let Some(observe) = on_child_dir {
+                        observe(path.to_path_buf());
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(report) = on_progress {
             if last_progress.elapsed() >= Duration::from_millis(200) {
                 report(current, 0);
@@ -4025,11 +4056,19 @@ fn sync_folder_direct_files(
         let file_name = get_file_name(file_path_str);
         seen_names.insert(file_name.clone());
 
-        // Record file_id for rename detection.
-        if let Some(fid) = file_id(path) {
-            seen_inodes.insert(fid);
+        if skip_file_path == Some(file_path_str) {
+            failed_file_count += 1;
+            counts.failed_size += entry.metadata().map_or(0, |m| m.len());
+            crate::t_log::lap_warn!(
+                "Skipping suspected problematic file during recovered indexing: {file_path_str}"
+            );
+            continue;
         }
 
+        // Inode lookup on Windows opens a file handle (CreateFileW). Rows already
+        // tracked by name with a stored inode take the unchanged fast path without
+        // probing it; compute it lazily for new/renamed records, inode backfill,
+        // and deletion reconciliation.
         if let Some(ftype) = get_file_type(file_path_str) {
             if !album.allows_file_type(ftype) { continue; }
             match gate.with_write(|| skip_excluded_image(&album, file_path_str, ftype)) {
@@ -4053,7 +4092,18 @@ fn sync_folder_direct_files(
             }
             // Check for rename: a file whose file_id matches a known DB record
             // with a different name.
-            let renamed: Option<(i64, String)> = file_id(path).and_then(|fid| {
+            // A name already in the snapshot is not a rename candidate; avoid
+            // opening a Windows file handle for unchanged files.
+            let current_inode = if snapshot.rows_by_name.contains_key(&file_name) {
+                None
+            } else {
+                let fid = file_id(path);
+                if let Some(fid) = fid.filter(|fid| *fid > 0) {
+                    seen_inodes.insert(fid);
+                }
+                fid
+            };
+            let renamed: Option<(i64, String)> = current_inode.and_then(|fid| {
                 if fid > 0 {
                     db_inodes.get(&fid).and_then(|(db_id, db_name)| {
                         if db_name != &file_name {
@@ -4115,10 +4165,20 @@ fn sync_folder_direct_files(
                 if is_cancelled() {
                     return Ok(FolderSyncOutcome::default());
                 }
-                let current_inode = file_id(path);
                 let metadata = fs::metadata(file_path_str).ok();
                 let full_path = file_path_str.to_string();
                 let snapshot_row = snapshot.rows_by_name.get(&file_name);
+                // Only probe the inode when the existing row lacks one, so an
+                // ordinary incremental scan avoids one CreateFileW per file.
+                let current_inode = if snapshot_row.is_some_and(|row| row.inode.is_none()) {
+                    let fid = file_id(path);
+                    if let Some(fid) = fid.filter(|fid| *fid > 0) {
+                        seen_inodes.insert(fid);
+                    }
+                    fid
+                } else {
+                    current_inode
+                };
                 let unchanged_existing = snapshot_row.is_some_and(|row| {
                     !row.metadata_pending
                         && !row.cloud_only
@@ -4196,6 +4256,9 @@ fn sync_folder_direct_files(
                 {
                     // New regular file: queue metadata parsing on the bounded
                     // worker pipeline, then batch-insert the results.
+                    if let Some(observe) = on_file_attempt {
+                        observe(file_path_str);
+                    }
                     pending_new_files.push(PendingNewFile {
                         file_path: full_path,
                         file_type: ftype,
@@ -4228,6 +4291,9 @@ fn sync_folder_direct_files(
                 } else {
                     // Existing changed/cloud/metadata-pending row: keep the full
                     // refresh semantics (stat updates, XMP/comment import, etc.).
+                    if let Some(observe) = on_file_attempt {
+                        observe(file_path_str);
+                    }
                     let res = {
                         let t = Instant::now();
                         let r = gate.with_write(|| AFile::add_to_db(folder_id, file_path_str, ftype, scan_time));
@@ -5771,12 +5837,6 @@ pub(crate) fn clear_active_index_markers_on_exit() {
     }
 }
 
-struct FileIndexOutcome {
-    excluded: bool,
-    task: Option<crate::t_thumb_queue::ThumbnailJob>,
-    search_ready_immediately: bool,
-}
-
 #[derive(Clone, Default)]
 struct ProgressSnapshot {
     discovered: u64,
@@ -5791,13 +5851,14 @@ struct ProgressSnapshot {
     failed_size: u64,
     scan_total: u64,
     scan_total_size: u64,
+    /// Streaming scans grow `total` while walking; phase stays "discovering"
+    /// until the traversal itself finishes rather than flipping on a partial count.
+    scanning: bool,
 }
 
 impl ProgressSnapshot {
     fn phase(&self) -> &'static str {
-        // Previews and embeddings drain in the background, so a scan completes
-        // once the catalog walk has seen every file.
-        if self.discovered < self.total {
+        if self.scanning || self.discovered < self.total {
             "discovering"
         } else {
             "complete"
@@ -5857,6 +5918,7 @@ impl ProgressTracker {
             failed_size: 0,
             scan_total,
             scan_total_size,
+            scanning: true,
         };
         Self {
             album_id,
@@ -5946,114 +6008,8 @@ fn cached_folder_id(album_id: i64, parent_path: &str) -> Option<i64> {
     Some(id)
 }
 
-/// Forget a cached folder id (used when the row it pointed at disappeared).
-fn forget_folder_id(album_id: i64, parent_path: &str) {
-    if let Ok(mut cache) = FOLDER_ID_CACHE.lock() {
-        cache.remove(&(album_id, parent_path.to_string()));
-    }
-}
-
-fn index_single_file(
-    album_path: &str,
-    album_id: i64,
-    path_str: &str,
-    ftype: i64,
-    thumbnail_size: u32,
-    prefer_embedded_raw_thumbnail: RawDisplayOptions,
-    last_scan_time: i64,
-    small_image_filter: i64,
-) -> Option<FileIndexOutcome> {
-    let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        let parent_path = Path::new(path_str)
-            .parent()
-            .unwrap_or(Path::new(album_path))
-            .to_string_lossy()
-            .to_string();
-
-        if let Some(folder_id) = cached_folder_id(album_id, &parent_path) {
-                let added = crate::t_sqlite::AFile::add_to_db(folder_id, path_str, ftype, last_scan_time);
-                // A stale cached folder id (folder deleted between scans) shows up
-                // as a foreign-key failure; drop the cache entry and retry once.
-                let added = match added {
-                    Err(_) => {
-                        forget_folder_id(album_id, &parent_path);
-                        match cached_folder_id(album_id, &parent_path) {
-                            Some(fresh_id) => {
-                                crate::t_sqlite::AFile::add_to_db(fresh_id, path_str, ftype, last_scan_time)
-                            }
-                            None => Err("folder unavailable".to_string()),
-                        }
-                    }
-                    ok => ok,
-                };
-                if let Ok((file, _)) = added {
-                    if dimensions_excluded(ftype, file.width.unwrap_or(0), file.height.unwrap_or(0), small_image_filter) {
-                        return Some(FileIndexOutcome { excluded: true, task: None,
-                            search_ready_immediately: false });
-                    }
-                    if let Some(file_id) = file.id {
-                        let has_thumbnail = file.has_thumbnail.unwrap_or(false);
-                        let needs_thumbnail_regeneration = crate::t_sqlite::AThumb::needs_refresh(
-                            &file, thumbnail_size, prefer_embedded_raw_thumbnail,
-                        ).unwrap_or(true);
-                        let thumbnail_ready = has_thumbnail && !needs_thumbnail_regeneration;
-                        let has_embedding = file.has_embedding.unwrap_or(false);
-                        let search_ready_immediately = match ftype {
-                            1 | 3 => thumbnail_ready && has_embedding,
-                            _ => false,
-                        };
-                        let fully_indexed = match ftype {
-                            1 | 3 => search_ready_immediately,
-                            2 => thumbnail_ready,
-                            _ => false,
-                        };
-
-                        let task = if fully_indexed || file.cloud_only {
-                            None
-                        } else {
-                            Some(crate::t_thumb_queue::ThumbnailJob {
-                                library_id: crate::t_config::current_library_id().unwrap_or_default(),
-                                album_id,
-                                file_id,
-                                file_path: path_str.to_string(),
-                                file_type: ftype,
-                                invalidate: needs_thumbnail_regeneration,
-                                priority: crate::t_thumb_queue::ThumbPriority::ScanRefresh,
-                                kind: crate::t_thumb_queue::ThumbnailJobKind::ScanRefresh {
-                                    thumbnail_size,
-                                    options: prefer_embedded_raw_thumbnail,
-                                },
-                            })
-                        };
-
-                        return Some(FileIndexOutcome {
-                            excluded: false,
-                            task,
-                            search_ready_immediately,
-                        });
-                    } else {
-                        crate::t_log::lap_warn!(
-                            "Indexed file has no id, skipping follow-up tasks: {path_str}"
-                        );
-                    }
-                }
-            } else {
-                crate::t_log::lap_warn!("Indexed folder has no id, skipping file: {parent_path}");
-            }
-        None
-    }));
-
-    match result {
-        Ok(task) => task,
-        Err(_) => {
-            crate::t_log::lap_warn!("Panic while indexing file, skipping: {path_str}");
-            None
-        }
-    }
-}
-
-/// Persist the file-level resume cursor. Called every 64 files and after each
-/// directory so cancelling or crashing cannot lose more than a small batch.
+/// Persist the durable resume cursor once per completed directory (and on
+/// cancellation/error), avoiding O(files * directories) sidecar rewrites.
 fn persist_scan_resume(
     resume_state: &mut crate::t_scan_resume::ScanResumeState,
     resume_path: Option<&PathBuf>,
@@ -6146,36 +6102,18 @@ pub async fn index_album_worker(
         return Ok(());
     }
 
-    // A resumed scan already knows the album-wide pre-count from its durable
-    // sidecar. Re-walking the whole tree here would undo the benefit of
-    // resuming from a file-level cursor.
+    // Unified streaming scan: no separate full-tree pre-count pass. Totals start
+    // from the durable resume sidecar (or the previous catalog stats) and grow
+    // monotonically as the single directory walk discovers files.
     let (total_files, search_total, scan_total, scan_total_size) = if let Some(state) = &resume_state {
         (state.total_files, state.search_total, state.scan_total, state.scan_total_size)
     } else {
-        // Never persist a partial pre-count when cancellation interrupts traversal.
-        let counts = count_folder_files_cancellable(&album.path, album.file_types, &album.excluded_folders, album.small_image_filter,
-            || cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)));
-        let Some((_folders, image_count, _image_size, video_count, _video_size, scan_total, scan_total_size)) = counts else {
-            app_handle.emit("index_finished", FinishedPayload {
-                library_id: scan_library_id.clone(),
-                metadata_failed: metadata_failures.count(),
-                album_id,
-                phase: "discovering".to_string(),
-                indexed: previous_indexed,
-                processed: previous_indexed,
-                search_ready: previous_indexed,
-                total: previous_total,
-                search_total: previous_total,
-                skipped: album.skipped_count.unwrap_or(0),
-                skipped_size: album.skipped_size.unwrap_or(0),
-                failed: album.failed_count.unwrap_or(0),
-                failed_size: album.failed_size.unwrap_or(0),
-                scan_total: previous_total,
-                scan_total_size: 0,
-            }).map_err(|e| e.to_string())?;
-            return Ok(());
-        };
-        (image_count + video_count, image_count, scan_total, scan_total_size)
+        (
+            previous_total.max(initial_done),
+            previous_total.max(initial_done),
+            previous_total.max(initial_done),
+            0,
+        )
     };
 
     // 3. Emit start progress
@@ -6295,30 +6233,44 @@ pub async fn index_album_worker(
             ) {
                 crate::t_log::lap_warn!("Failed to keep scanned files in album {album_id}: {error}");
             }
+            // Completed directories are not re-enumerated; recover their stored
+            // catalog totals with one folder-level aggregate so scan progress
+            // and total size stay accurate on incremental scans.
+            if let Ok((file_count, size_sum)) =
+                crate::t_cmds::with_current_library(&scan_library_id, || {
+                    let conn = crate::t_sqlite::open_conn()?;
+                    let folder_id = cached_folder_id(album_id, &directory_path);
+                    match folder_id {
+                        Some(fid) => conn.query_row(
+                            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM afiles WHERE folder_id = ?1",
+                            [fid],
+                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                        ).map_err(|e| e.to_string()),
+                        None => Ok((0, 0)),
+                    }
+                })
+            {
+                let saved = directory_counts.get(&directory_path).cloned().unwrap_or_default();
+                with_progress_tracker(&tracker, |tracker| {
+                    tracker.modify(|snapshot| {
+                        let files = u64::try_from(file_count.max(0)).unwrap_or(u64::MAX);
+                        snapshot.discovered += files;
+                        snapshot.processed += files;
+                        snapshot.current_size += u64::try_from(size_sum.max(0)).unwrap_or(u64::MAX)
+                            + saved.skipped_size
+                            + saved.failed_size;
+                        snapshot.skipped += saved.skipped_count;
+                        snapshot.skipped_size += saved.skipped_size;
+                        snapshot.failed += saved.failed_count;
+                        snapshot.failed_size += saved.failed_size;
+                    });
+                    tracker.maybe_emit();
+                });
+            }
         }
         // A completed directory is never enumerated again: its child
         // directories come from the durable sidecar (or from checkpoints for
         // legacy sidecars), so incremental scans only read new/changed folders.
-        let entries = if already_completed {
-            None
-        } else {
-            match fs::read_dir(&directory) {
-                Ok(entries) => Some(entries),
-                Err(error) => {
-                    crate::t_log::lap_warn!("Album directory unreadable for {}: {}", directory_path, error);
-                    traversal_errors = true;
-                    let counts = directory_counts.entry(directory_path.clone()).or_default();
-                    counts.failed_count += 1;
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.failed += 1;
-                        });
-                        tracker.maybe_emit();
-                    });
-                    continue;
-                }
-            }
-        };
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         if already_completed {
             let mut children = resume_state
@@ -6346,182 +6298,124 @@ pub async fn index_album_worker(
             }
             child_dirs = children;
         }
-        let processed_files = resume_state
-            .processed_files(&directory_path)
-            .into_iter()
-            .map(str::to_string)
-            .collect::<std::collections::HashSet<String>>();
-        let mut files_done_in_dir = 0usize;
-        const SCAN_BATCH_YIELD_FILES: usize = 512;
-        for entry_result in entries.into_iter().flatten() {
-            if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true))
-                || !library_active()
-            {
-                println!("Indexing cancelled for album {album_id}");
-                is_cancelled = true;
-                break;
-            }
-            // OPT-G9: yield every 512 entries in very large flat directories so
-            // cancellation stays prompt and foreground browsing is not starved.
-            if files_done_in_dir > 0 && files_done_in_dir.is_multiple_of(SCAN_BATCH_YIELD_FILES) {
-                std::thread::yield_now();
-                if crate::t_query_timing::foreground_query_active() {
-                    crate::t_background_pacer::yield_to_foreground(
-                        crate::t_background_pacer::BackgroundWork::Scan,
-                        &library_active,
-                    );
-                }
-            }
-            let entry = match entry_result {
-                Ok(entry) => entry,
-                Err(error) => {
-                    crate::t_log::lap_warn!("Album entry unreadable in {}: {}", directory_path, error);
-                    traversal_errors = true;
-                    let counts = directory_counts.entry(directory_path.clone()).or_default();
-                    counts.failed_count += 1;
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.failed += 1;
-                        });
-                        tracker.maybe_emit();
-                    });
-                    continue;
-                }
+        // Unified directory pipeline: one WalkDir pass discovers child folders,
+        // reuses one snapshot query, parses new files in a bounded worker pool,
+        // and commits catalog rows in 250-row transactions. No separate full-tree
+        // pre-count and no per-file autocommit writes.
+        let observed_children = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        if !already_completed {
+            let base_processed = with_progress_tracker(&tracker, |tracker| tracker.snapshot().processed);
+            let cancel_flag = || {
+                cancellation_token
+                    .lock()
+                    .map_or(true, |flags| flags.get(&album_id) == Some(&true))
+                    || !library_active()
             };
-            let entry_path = entry.path();
-            if is_fs_entry_hidden(&entry)
-                || is_own_cache_directory(&entry_path)
-                || album.excludes_path(&entry_path)
-            {
-                continue;
-            }
-            let entry_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) => {
-                    crate::t_log::lap_warn!("Album entry type unreadable in {}: {}", directory_path, error);
-                    traversal_errors = true;
-                    let counts = directory_counts.entry(directory_path.clone()).or_default();
-                    counts.failed_count += 1;
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.failed += 1;
-                        });
-                        tracker.maybe_emit();
+            let on_progress = |current: usize, _: usize| {
+                with_progress_tracker(&tracker, |tracker| {
+                    tracker.modify(|snapshot| {
+                        // `current` is the enumeration cursor, not committed files;
+                        // only advance discovered so progress never moves backwards.
+                        let seen = base_processed.saturating_add(current as u64);
+                        snapshot.discovered = snapshot.discovered.max(seen);
+                        snapshot.total = snapshot.total.max(snapshot.discovered);
                     });
-                    continue;
-                }
-            };
-            if entry_type.is_dir() {
-                child_dirs.push(entry_path);
-                continue;
-            }
-            if !entry_type.is_file() {
-                continue;
-            }
-            let path_str = entry_path.to_string_lossy().to_string();
-            let file_size = entry.metadata().map_or(0, |metadata| metadata.len());
-            if let Some(ftype) = get_file_type(&path_str) {
-                if !album.allows_file_type(ftype) {
-                    continue;
-                }
-                if already_completed {
-                    if excluded_image_dimensions(&path_str, ftype, album.small_image_filter).is_some() {
-                        continue;
-                    }
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.discovered += 1;
-                            snapshot.processed += 1;
-                            snapshot.current_size += file_size;
-                            if matches!(ftype, 1 | 3) {
-                                snapshot.search_ready += 1;
-                            }
-                        });
-                        tracker.maybe_emit();
-                    });
-                    continue;
-                }
-                let file_name = entry.file_name().to_string_lossy().to_string();
-                if processed_files.contains(&file_name) {
-                    // Already indexed by the interrupted run; keep progress
-                    // totals consistent without re-parsing the file.
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.discovered += 1;
-                            snapshot.processed += 1;
-                            snapshot.current_size += file_size;
-                        });
-                        tracker.maybe_emit();
-                    });
-                    continue;
-                }
-                if skip_excluded_image(&album, &path_str, ftype)?.is_some() {
-                    continue;
-                }
-                if skip_file_path.as_deref() == Some(path_str.as_str()) {
-                    crate::t_log::lap_warn!(
-                        "Skipping suspected problematic file during recovered indexing: {path_str}"
-                    );
-                    if let Err(error) = AFile::retain_skipped_scan_file(album_id, &entry_path, current_scan_time) {
-                        crate::t_log::lap_warn!("Failed to retain skipped file in index: {error}");
-                    }
-                    let counts = directory_counts.entry(directory_path.clone()).or_default();
-                    counts.failed_count += 1;
-                    counts.failed_size += file_size;
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.discovered += 1;
-                            snapshot.failed += 1;
-                            snapshot.failed_size += file_size;
-                            snapshot.current_size += file_size;
-                        });
-                        tracker.maybe_emit();
-                    });
-                    resume_state.mark_file_processed(&directory_path, &file_name);
-                    continue;
-                }
-
-                if let Some(marker) = &index_marker {
-                    marker.record_file(&path_str);
-                }
-                let index_outcome = crate::t_cmds::with_current_library(&scan_library_id, || {
-                    Ok(index_single_file(
-                        &album.path,
-                        album_id,
-                        &path_str,
-                        ftype,
-                        thumbnail_size,
-                        prefer_embedded_raw_thumbnail,
-                        current_scan_time,
-                        album.small_image_filter,
-                    ))
+                    tracker.maybe_emit();
                 });
-                let outcome_opt = match index_outcome {
-                    Ok(outcome) => outcome,
-                    Err(_) => {
-                        is_cancelled = true;
-                        break;
-                    }
-                };
-                if let Some(outcome) = outcome_opt {
-                    if outcome.excluded {
-                        // Some formats reveal dimensions only during metadata reading.
-                        // Remove those candidates from all progress totals consistently.
-                        with_progress_tracker(&tracker, |tracker| {
-                            tracker.modify(|snapshot| {
-                                snapshot.total = snapshot.total.saturating_sub(1);
-                                snapshot.search_total = snapshot.search_total.saturating_sub(1);
-                                snapshot.scan_total = snapshot.scan_total.saturating_sub(1);
-                                snapshot.scan_total_size = snapshot.scan_total_size.saturating_sub(file_size);
-                            });
-                            tracker.maybe_emit();
+            };
+            let observe_child = |child: PathBuf| observed_children.borrow_mut().push(child);
+            let marker_last = std::cell::Cell::new(Instant::now() - Duration::from_millis(100));
+            let observe_file = |path: &str| {
+                if let Some(marker) = &index_marker
+                    && marker_last.get().elapsed() >= Duration::from_millis(50)
+                {
+                    marker.record_file(path);
+                    marker_last.set(Instant::now());
+                }
+            };
+            let folder_id = crate::t_cmds::with_current_library(&scan_library_id, || {
+                Ok(cached_folder_id(album_id, &directory_path))
+            })
+            .ok()
+            .flatten();
+            let Some(folder_id) = folder_id else {
+                traversal_errors = true;
+                let counts = directory_counts.entry(directory_path.clone()).or_default();
+                counts.failed_count += 1;
+                with_progress_tracker(&tracker, |tracker| {
+                    tracker.modify(|snapshot| { snapshot.failed += 1; });
+                    tracker.maybe_emit();
+                });
+                continue;
+            };
+            let outcome = crate::t_cmds::with_current_library(&scan_library_id, || {
+                sync_folder_direct_files(
+                    folder_id,
+                    album_id,
+                    &directory_path,
+                    FolderSyncOptions {
+                        generation: 0,
+                        explicit_refresh: true,
+                        interactive: true,
+                        expected_library_id: Some(&scan_library_id),
+                        on_progress: Some(&on_progress),
+                        cancel: Some(&cancel_flag),
+                        skip_file_path: skip_file_path.as_deref(),
+                        on_child_dir: Some(&observe_child),
+                        on_file_attempt: Some(&observe_file),
+                        ..Default::default()
+                    },
+                )
+            });
+            match outcome {
+                Ok(outcome) => {
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
+                    counts.skipped_count += outcome.counts.skipped_count;
+                    counts.skipped_size += outcome.counts.skipped_size;
+                    counts.failed_count += outcome.counts.failed_count;
+                    counts.failed_size += outcome.counts.failed_size;
+                    let processed_here = u64::from(
+                        outcome.new_file_count
+                            + outcome.updated_file_count
+                            + outcome.rename_count,
+                    );
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.discovered += processed_here;
+                            snapshot.processed = base_processed.saturating_add(processed_here);
+                            snapshot.skipped += outcome.counts.skipped_count;
+                            snapshot.skipped_size += outcome.counts.skipped_size;
+                            snapshot.failed += outcome.counts.failed_count;
+                            snapshot.failed_size += outcome.counts.failed_size;
+                            snapshot.total = snapshot.total.max(
+                                snapshot.processed + snapshot.skipped + snapshot.failed,
+                            );
+                            snapshot.search_total = snapshot.search_total.max(snapshot.total);
+                            snapshot.scan_total = snapshot.scan_total.max(
+                                snapshot.discovered + snapshot.skipped + snapshot.failed,
+                            );
+                            snapshot.scan_total_size = snapshot.scan_total_size.max(
+                                snapshot.current_size + snapshot.skipped_size + snapshot.failed_size,
+                            );
                         });
-                        resume_state.mark_file_processed(&directory_path, &file_name);
-                        continue;
-                    }
-                    if let Some(task) = outcome.task {
+                        tracker.maybe_emit();
+                    });
+                    for task in outcome.tasks {
+                        let job = crate::t_thumb_queue::ThumbnailJob {
+                            library_id: task.library_id,
+                            album_id: task.album_id,
+                            file_id: task.file_id,
+                            file_path: task.file_path,
+                            file_type: task.file_type,
+                            invalidate: task.invalidate_thumbnail,
+                            priority: crate::t_thumb_queue::ThumbPriority::ScanRefresh,
+                            kind: crate::t_thumb_queue::ThumbnailJobKind::ScanRefresh {
+                                thumbnail_size,
+                                options: prefer_embedded_raw_thumbnail,
+                            },
+                        };
                         if let crate::t_thumb_queue::EnqueueResult::Full(job) =
-                            crate::t_thumb_queue::enqueue(app_handle, task)
+                            crate::t_thumb_queue::enqueue(app_handle, job)
                         {
                             backlog_jobs.push(job);
                             if backlog_jobs.len() >= 512 {
@@ -6536,62 +6430,37 @@ pub async fn index_album_worker(
                             }
                         }
                     }
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.discovered += 1;
-                            snapshot.processed += 1;
-                            snapshot.current_size += file_size;
-                            if outcome.search_ready_immediately {
-                                snapshot.search_ready += 1;
-                            }
-                        });
-                        tracker.maybe_emit();
-                    });
-                } else {
-                    let counts = directory_counts.entry(directory_path.clone()).or_default();
-                    counts.failed_count += 1;
-                    counts.failed_size += file_size;
-                    with_progress_tracker(&tracker, |tracker| {
-                        tracker.modify(|snapshot| {
-                            snapshot.discovered += 1;
-                            snapshot.failed += 1;
-                            snapshot.failed_size += file_size;
-                            snapshot.current_size += file_size;
-                        });
-                        tracker.maybe_emit();
-                    });
+                    if cancel_flag() {
+                        println!("Indexing cancelled for album {album_id}");
+                        is_cancelled = true;
+                    }
                 }
-                resume_state.mark_file_processed(&directory_path, &file_name);
-                files_done_in_dir += 1;
-                if files_done_in_dir.is_multiple_of(64) {
-                    persist_scan_resume(
-                        &mut resume_state,
-                        resume_path.as_ref(),
-                        &completed_dirs,
-                        &pending_dirs,
-                        &directory_counts,
-                        &folder_subfolder_states,
-                        traversal_errors,
-                        false,
-                    );
+                Err(error) => {
+                    if is_folder_sync_abort_error(&error) {
+                        println!("Indexing cancelled for album {album_id}: {error}");
+                        is_cancelled = true;
+                    } else {
+                        traversal_errors = true;
+                        let counts = directory_counts.entry(directory_path.clone()).or_default();
+                        counts.failed_count += 1;
+                        with_progress_tracker(&tracker, |tracker| {
+                            tracker.modify(|snapshot| { snapshot.failed += 1; });
+                            tracker.maybe_emit();
+                        });
+                        crate::t_log::lap_warn!(
+                            "Album directory sync failed for {directory_path}: {error}"
+                        );
+                    }
                 }
-            } else if !is_ignored_scan_sidecar(&entry_path) {
-                let counts = directory_counts.entry(directory_path.clone()).or_default();
-                counts.skipped_count += 1;
-                counts.skipped_size += file_size;
-                with_progress_tracker(&tracker, |tracker| {
-                    tracker.modify(|snapshot| {
-                        snapshot.skipped += 1;
-                        snapshot.skipped_size += file_size;
-                        snapshot.current_size += file_size;
-                    });
-                    tracker.maybe_emit();
-                });
+            }
+            if is_cancelled {
+                break;
             }
         }
         if is_cancelled {
             break;
         }
+        child_dirs.extend(observed_children.into_inner());
         let child_paths = child_dirs
             .iter()
             .map(|dir| dir.to_string_lossy().to_string())
@@ -6629,8 +6498,23 @@ pub async fn index_album_worker(
         backlog_jobs.clear();
     }
 
+    with_progress_tracker(&tracker, |tracker| {
+        tracker.modify(|snapshot| {
+            snapshot.scanning = false;
+            snapshot.total = snapshot.processed + snapshot.skipped + snapshot.failed;
+            snapshot.discovered = snapshot.total;
+            snapshot.search_total = snapshot.total;
+            snapshot.scan_total = snapshot.total;
+            snapshot.scan_total_size =
+                snapshot.current_size + snapshot.skipped_size + snapshot.failed_size;
+        });
+    });
     with_progress_tracker(&tracker, ProgressTracker::emit_now);
     let mut final_snapshot = with_progress_tracker(&tracker, |tracker| tracker.snapshot());
+    resume_state.total_files = final_snapshot.total;
+    resume_state.search_total = final_snapshot.search_total;
+    resume_state.scan_total = final_snapshot.scan_total;
+    resume_state.scan_total_size = final_snapshot.scan_total_size;
     let scan_failed = !directory_accessible(&album.path);
     is_cancelled |= cancellation_token
         .lock()
@@ -7496,5 +7380,98 @@ mod path_guard_tests {
         {
             assert!(validate_destructive_target("/home/user/photos/a.jpg").is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod real_scan_pipeline_benchmark {
+    use super::*;
+    use crate::t_sqlite::scan_test_support::Catalog;
+    use std::time::Instant;
+
+    fn sample_jpeg() -> Vec<u8> {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        let image = image::RgbImage::from_pixel(1600, 1200, image::Rgb([120, 140, 160]));
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut buffer, image::ImageFormat::Jpeg)
+            .unwrap();
+        buffer.into_inner()
+    }
+
+    fn write_sample_tree(dir: &std::path::Path, count: usize, jpeg: &[u8]) {
+        fs::create_dir_all(dir).unwrap();
+        for index in 0..count {
+            fs::write(dir.join(format!("photo_{index:05}.jpg")), jpeg).unwrap();
+        }
+    }
+
+    /// Real end-to-end throughput comparison on the same generated JPEG tree:
+    /// legacy per-file `AFile::add_to_db` (the old album-import path) vs the
+    /// unified `sync_folder_direct_files` pipeline used by album scans now.
+    /// Run explicitly with `cargo test real_scan_pipeline_benchmark -- --ignored --test-threads=1 --nocapture`.
+    #[test]
+    #[ignore = "real filesystem benchmark; run explicitly with --ignored"]
+    fn unified_directory_beats_legacy_per_file_catalog() {
+        const FILE_COUNT: usize = 1200;
+        let jpeg = sample_jpeg();
+
+        let legacy_catalog = Catalog::new();
+        let legacy_lib = crate::t_config::current_library_id().unwrap();
+        let (legacy_album, legacy_folder) = legacy_catalog.album("legacy", false);
+        let legacy_dir = std::path::PathBuf::from(legacy_album.path.clone());
+        write_sample_tree(&legacy_dir, FILE_COUNT, &jpeg);
+        let legacy_folder_id = legacy_folder.id.unwrap();
+        let legacy_scan_time = Utc::now().timestamp_millis();
+
+        let legacy_start = Instant::now();
+        let mut legacy_ok = 0usize;
+        for index in 0..FILE_COUNT {
+            let path = legacy_dir
+                .join(format!("photo_{index:05}.jpg"))
+                .to_string_lossy()
+                .to_string();
+            if AFile::add_to_db(legacy_folder_id, &path, 1, legacy_scan_time).is_ok() {
+                legacy_ok += 1;
+            }
+        }
+        let legacy_ms = legacy_start.elapsed().as_millis();
+        drop(legacy_catalog);
+
+        let unified_catalog = Catalog::new();
+        let unified_lib = crate::t_config::current_library_id().unwrap();
+        let (unified_album, unified_folder) = unified_catalog.album("unified", false);
+        let unified_dir = std::path::PathBuf::from(unified_album.path.clone());
+        write_sample_tree(&unified_dir, FILE_COUNT, &jpeg);
+        let unified_folder_id = unified_folder.id.unwrap();
+        let unified_album_id = unified_album.id.unwrap();
+
+        let unified_start = Instant::now();
+        let outcome = sync_folder_direct_files(
+            unified_folder_id,
+            unified_album_id,
+            unified_dir.to_str().unwrap(),
+            FolderSyncOptions {
+                generation: 0,
+                interactive: true,
+                expected_library_id: Some(&unified_lib),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let unified_ms = unified_start.elapsed().as_millis();
+
+        println!(
+            "[bench-scan] files={FILE_COUNT} legacy={legacy_ms}ms ({:.1}/s) unified={unified_ms}ms ({:.1}/s) speedup={:.2}x",
+            FILE_COUNT as f64 * 1000.0 / legacy_ms.max(1) as f64,
+            FILE_COUNT as f64 * 1000.0 / unified_ms.max(1) as f64,
+            legacy_ms.max(1) as f64 / unified_ms.max(1) as f64,
+        );
+        assert_eq!(legacy_ok, FILE_COUNT);
+        assert_eq!(usize::try_from(outcome.new_file_count).unwrap(), FILE_COUNT);
+        assert!(
+            unified_ms < legacy_ms,
+            "unified pipeline must be faster than legacy per-file writes (legacy={legacy_ms}ms, unified={unified_ms}ms)"
+        );
+        assert!(legacy_lib != unified_lib);
     }
 }

@@ -1,28 +1,28 @@
 {
-  "generated_at": "2027-01-01T14:11:01Z",
+  "generated_at": "2027-01-01T16:06:29Z",
   "asset_count": 100000,
   "iterations": 12,
-  "build_seconds": 1.503,
+  "build_seconds": 1.588,
   "queries": {
     "page": {
-      "p50_ms": 865.213,
-      "p95_ms": 897.035,
-      "p99_ms": 915.769,
-      "mean_ms": 860.437,
+      "p50_ms": 1905.524,
+      "p95_ms": 3162.804,
+      "p99_ms": 3263.024,
+      "mean_ms": 1773.272,
       "plan_materialized_vf": true
     },
     "count_sum": {
-      "p50_ms": 837.291,
-      "p95_ms": 876.286,
-      "p99_ms": 981.908,
-      "mean_ms": 849.565,
+      "p50_ms": 1098.95,
+      "p95_ms": 1747.331,
+      "p99_ms": 2271.034,
+      "mean_ms": 1204.229,
       "plan_materialized_vf": true
     },
     "overview": {
-      "p50_ms": 852.344,
-      "p95_ms": 896.12,
-      "p99_ms": 908.286,
-      "mean_ms": 858.096,
+      "p50_ms": 1029.233,
+      "p95_ms": 1054.85,
+      "p99_ms": 1086.148,
+      "mean_ms": 999.967,
       "plan_materialized_vf": true
     }
   }

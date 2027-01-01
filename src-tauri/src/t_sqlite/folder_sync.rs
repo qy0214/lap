@@ -48,6 +48,7 @@ pub(crate) fn load_folder_snapshot(
     conn: &Connection,
     folder_id: i64,
 ) -> Result<FolderSyncSnapshot, String> {
+    let started = std::time::Instant::now();
     let sql = format!(
         "SELECT a.id, a.name, a.inode, a.size, COALESCE(a.modified_at, 0),
                 COALESCE(a.last_scan_time, 0), a.e_orientation, COALESCE(a.file_type, 0),
@@ -101,6 +102,10 @@ pub(crate) fn load_folder_snapshot(
         }
         snapshot.rows_by_name.insert(row.name.clone(), row);
     }
+    crate::t_scan_timing::add_unified_phase(
+        crate::t_scan_timing::UnifiedPhase::Snapshot,
+        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+    );
     Ok(snapshot)
 }
 
@@ -173,6 +178,8 @@ impl FolderCatalogWriter {
         }
         let writes = std::mem::take(&mut self.bucket);
         self.bucket_started = Instant::now();
+        let commit_started = Instant::now();
+        let batch_len = writes.len();
         let tx = self
             .conn
             .unchecked_transaction()
@@ -292,6 +299,11 @@ impl FolderCatalogWriter {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_scan_timing::add_unified_phase(
+            crate::t_scan_timing::UnifiedPhase::Commit,
+            u64::try_from(commit_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+        crate::t_scan_timing::add_unified_files(batch_len);
         for (key, size) in thumb_removals {
             crate::t_thumb_store::remove(&self.library_id, &key, size);
         }

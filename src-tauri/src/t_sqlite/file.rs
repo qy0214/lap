@@ -3420,21 +3420,6 @@ impl AFile {
         Ok(changed)
     }
 
-    pub(crate) fn retain_skipped_scan_file(
-        album_id: i64,
-        path: &Path,
-        scan_time: i64,
-    ) -> Result<(), String> {
-        let parent = path.parent().ok_or("File has no parent folder")?.to_string_lossy();
-        let name = path.file_name().ok_or("File has no filename")?.to_string_lossy();
-        open_conn()?.execute(
-            "UPDATE afiles SET last_scan_time = ?1 WHERE name = ?2
-             AND folder_id IN (SELECT id FROM afolders WHERE album_id = ?3 AND path = ?4)",
-            params![scan_time, name.as_ref(), album_id, parent.as_ref()],
-        ).map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
     /// delete unseen files in an album (database only)
     pub fn delete_unseen_in_album(album_id: i64, current_scan_time: i64) -> Result<usize, String> {
         let mut conn = open_conn()?;

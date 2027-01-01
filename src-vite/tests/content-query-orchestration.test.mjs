@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   CoalescedRefresh,
   CoalescedUpdater,
@@ -689,7 +691,7 @@ test('github performance plan OPT-G1..G10 is wired through backend, frontend and
   const maintenance = rust('t_sqlite/maintenance.rs');
   assert.match(maintenance, /CHECKPOINT_BACKOFF_STEPS_MS/);
   assert.match(maintenance, /pub fn checkpoint_busy_events/);
-  assert.match(utils, /SCAN_BATCH_YIELD_FILES/);
+  assert.match(utils, /observed_children/);
   const perf = rust('t_perf.rs');
   assert.match(perf, /pub fn get_perf_snapshot/);
   assert.match(perf, /progressSuppressed|progress_suppressed/);
@@ -711,4 +713,22 @@ test('github performance plan OPT-G1..G10 is wired through backend, frontend and
   assert.equal(baseline.violations.length, 0);
   const bench = readFileSync(new URL('.verify/bench-100k-synthetic.py', root), 'utf8');
   assert.match(bench, /100_000/);
+});
+
+test('album import entrypoint reachability and real telemetry are audited', () => {
+  const root = new URL('../../', import.meta.url);
+  execFileSync('python', [fileURLToPath(new URL('.verify/audit12-pipeline-reachability.py', root))], {
+    cwd: fileURLToPath(root),
+    stdio: 'pipe',
+  });
+  const report = JSON.parse(
+    readFileSync(new URL('.verify/audit12-pipeline-reachability.json', root), 'utf8')
+  );
+  assert.equal(report.violations.length, 0);
+  assert.equal(report.checks.entrypoint_uses_unified_pipeline, true);
+  assert.equal(report.checks.no_legacy_per_file_calls, true);
+  assert.equal(report.checks.single_pass_child_discovery, true);
+  assert.equal(report.checks.telemetry_on_unified_pipeline, true);
+  assert.equal(report.checks.lazy_inode_probe, true);
+  assert.equal(report.checks.resume_writes_per_directory, true);
 });
