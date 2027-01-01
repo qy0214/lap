@@ -1,9 +1,9 @@
 # Repeatable Windows packaging for LAP 0.0.13:
-#   1. cargo tauri build --bundles msi,nsis --no-sign  (updater disabled via a temp config only)
+#   1. cargo tauri build --bundles msi,nsis
+#      - with TAURI_SIGNING_PRIVATE_KEY set: signed updater artifacts (.sig) are produced
+#      - without it: unsigned fallback via --no-sign + temp updater-disabled config
 #   2. scripts/make_portable_windows.ps1
 #   3. integrity + usability verification of all artifacts
-# Note: updater signing (.sig / latest.json) requires TAURI_SIGNING_PRIVATE_KEY;
-# without it, only the unsigned MSI, NSIS setup.exe and portable zip are produced.
 #
 # Native tools (cargo/msiexec) emit progress on stderr; PowerShell 5.1 turns
 # that into NativeCommandError under ErrorActionPreference=Stop, so keep the
@@ -30,11 +30,16 @@ Write-Output '##### MSI BUILD #####'
 # This branch ships unsigned builds. Override the updater plugin only on the
 # command line (tauri.conf.json stays byte-identical) so Tauri does not demand
 # a private signing key for the updater artifact after the MSI is produced.
-$noUpdaterCfg = Join-Path $backup 'no-updater.json'
-Set-Content -Path $noUpdaterCfg -Value '{"plugins":{"updater":{"active":false}}}' -Encoding UTF8
 $msiLog = Join-Path $repo '.verify\package-msi-build.log'
-cargo tauri build --bundles msi,nsis --no-sign --config $noUpdaterCfg *>&1 | Tee-Object -FilePath $msiLog | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles msi,nsis failed; see $msiLog" }
+if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+    cargo tauri build --bundles msi,nsis *>&1 | Tee-Object -FilePath $msiLog | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles msi,nsis failed; see $msiLog" }
+} else {
+    $noUpdaterCfg = Join-Path $backup 'no-updater.json'
+    Set-Content -Path $noUpdaterCfg -Value '{"plugins":{"updater":{"active":false}}}' -Encoding UTF8
+    cargo tauri build --bundles msi,nsis --no-sign --config $noUpdaterCfg *>&1 | Tee-Object -FilePath $msiLog | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles msi,nsis failed; see $msiLog" }
+}
 $msi = Join-Path $repo "src-tauri\target\release\bundle\msi\$ProductName`_$Version`_x64_en-US.msi"
 if (-not (Test-Path $msi)) { throw "MSI not found at $msi" }
 $msiInfo = Get-Item $msi
@@ -45,6 +50,12 @@ $nsisInfo = Get-Item $nsis
 $nsisVersion = $nsisInfo.VersionInfo.ProductVersion
 if ($nsisVersion -ne $Version) { throw "NSIS setup ProductVersion=$nsisVersion expected $Version" }
 Write-Output ("NSIS: {0} ({1} bytes, {2})" -f $nsisInfo.FullName, $nsisInfo.Length, $nsisVersion)
+if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+    foreach ($signed in @("$msi.sig", "$nsis.sig")) {
+        if (-not (Test-Path $signed)) { throw "Updater signature missing: $signed" }
+        Write-Output ("SIGNATURE: {0} ({1} bytes)" -f $signed, (Get-Item $signed).Length)
+    }
+}
 
 Write-Output '##### MSI VERIFY #####'
 $installer = New-Object -ComObject WindowsInstaller.Installer
