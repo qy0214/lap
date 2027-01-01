@@ -3,12 +3,15 @@ use crate::{t_ai, t_sqlite, t_utils};
 use std::{
     collections::HashSet,
     sync::{
-        Mutex,
+        LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+static STAGE_TIMINGS: LazyLock<Mutex<Vec<(String, u128)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub struct StartupState {
     started: Instant,
@@ -30,14 +33,24 @@ impl Default for StartupState {
 
 pub fn mark(app: &AppHandle, stage: &str) {
     let state = app.state::<StartupState>();
+    let elapsed = state.started.elapsed().as_millis();
     if let Ok(mut stages) = state.stages.lock() {
         if stages.insert(stage.into()) {
-            crate::t_log::info(
-                "startup",
-                &format!("{}: {} ms", stage, state.started.elapsed().as_millis()),
-            );
+            if let Ok(mut timings) = STAGE_TIMINGS.lock() {
+                timings.push((stage.into(), elapsed));
+            }
+            crate::t_log::info("startup", &format!("{stage}: {elapsed} ms"));
         }
     }
+}
+
+/// Recorded cold/hot startup stage timings for the runtime diagnostics snapshot.
+pub fn stage_timings() -> Vec<String> {
+    STAGE_TIMINGS
+        .lock()
+        .map_or_else(|_| Vec::new(), |timings| {
+            timings.iter().map(|(stage, ms)| format!("{stage}: {ms} ms")).collect()
+        })
 }
 
 fn initialize_models<T>(

@@ -268,3 +268,24 @@ OPT-G9 (大目录分批) ──> 现有 t_scan_resume ────────�
 * `mikeholp87/Tasky/docs/PERFORMANCE.md` — Tauri 桌应用 CPU/内存实测与隐藏窗口跳过序列化
 * `vuejs.org/guide/best-practices/performance` — 虚拟化、`shallowRef`、组件实例开销
 * `KIMJINWOO4/vue-skills` Rendering Performance — 稳定 key、rAF 分片、FLIP O(n)
+
+---
+
+## 6. 落地结果（2027-01-01，版本仍为 0.0.13）
+
+| 项 | 状态 | 实际实现与代码位置 |
+| --- | --- | --- |
+| `OPT-G1` | **已落地** | 新增 `src-tauri/src/t_progress_coalescer.rs`（100ms / digest 去重 / 终态与 phase 必达 / 隐藏窗口抑制 / `LAP_PROGRESS_THROTTLE_MS=0` 回退）；`t_utils.rs` `report_progress`、`folder-scan-progress`、`ProgressTracker::emit_now` 全部接入；`audit9-contracts.py` 扩展识别合并 emit |
+| `OPT-G2` | **阶段 1/2 已落地**；阶段 3 仅评估 | `t_image.rs` `decode_scaled_jpeg_image` 2x headroom、`MAX_FULL_DECODE_PIXELS=40MP` / `MAX_DECODE_ESTIMATED_BYTES=256MiB` 头估算与 FFmpeg shrink-on-load 降级、`LAP_DECODE_LEGACY` 回退；libvips 因受保护文件零 diff 不引入 |
+| `OPT-G3` | **阶段 1/2/4 已落地**；阶段 3 仅评估 | `t_sqlite.rs` `FOREGROUND_READ_BUSY_TIMEOUT=500ms` + `PooledConn::foreground()`（归还自动恢复 5s 写超时）；`t_sqlite/file.rs`、`t_sqlite_query.rs` 核心前台查询接入；`t_sqlite/thumb.rs` 热 SQL `prepare_cached`；`t_sqlite/maintenance.rs` `CheckpointBackoff`（5/10/20/30s + 30s 冷却）接入 `wal_maintenance_tick`；新增 `.verify/explain-snapshot.py` + `.verify/explain-baseline.json`；Migration 47 不新增迁移 |
+| `OPT-G4` | **已落地** | `t_thumb_queue.rs` 动态 `bucket_cap(priority, interactive_active)`、低内存折叠到 1+1 worker、`LAP_THUMB_WORKERS` 固定回退、`queue_depth()` / `retry_count()` / `worker_count()` 诊断 |
+| `OPT-G5` | **已落地** | 新增 `src-tauri/src/t_window_gate.rs`（`WindowEvent` 可见性/最小化跟踪、启动前不抑制、`LAP_VISIBILITY_GATE=0` 回退），在 `lib.rs` setup 与 `on_window_event` 接入，与 coalescer 联动 |
+| `OPT-G6` | **已落地** | `GridView.vue` ResizeObserver 合并到单次 `requestAnimationFrame(applyViewport)`、锚点校正 100ms 去抖、卸载清理 rAF/timer、`layoutWorkerDisabled` 崩溃后主线程降级路径 |
+| `OPT-G7` | **已落地（错峰能力已有，补齐诊断）** | `t_startup.rs` 阶段耗时记录 `STAGE_TIMINGS` / `stage_timings()`；`finish_startup` 后台错峰 AI/EP/文件夹同步已就位；前端路由已使用 `() => import()` 懒加载非首屏视图 |
+| `OPT-G8` | **已落地** | `t_thumb_store.rs` 沿用 32 分片 LRU 并新增 `LAP_THUMB_CACHE_LIMIT` 与按档位淘汰（`tier >= 1024` 优先淘汰，保留 160/256 热档） |
+| `OPT-G9` | **已落地** | `t_utils.rs::index_album_worker` 每 512 文件 yield 点 + 前台活跃时 `BackgroundPacer::yield_to_foreground`；保留流式 `ReadDir` 消费与文件级续扫侧车 |
+| `OPT-G10` | **已落地** | 新增 `src-tauri/src/t_perf.rs::get_perf_snapshot`（`lib.rs` 注册、`api.js` 封装）、`.verify/bench-100k-synthetic.py` 与 `.verify/bench-100k-report.json` 基线；前端回归测试固化 G1..G10 接线 |
+
+**受约束保留评估项**：OPT-G2 阶段 3（libvips 依赖与外部解码进程）、OPT-G3 阶段 3（Migration 47 时间线覆盖索引）。两者均需修改受保护文件 `Cargo.toml` / `Cargo.lock` 或新增数据库迁移，按版本 0.0.13 全局约束不在本版本执行。
+
+**回退开关汇总**：`LAP_PROGRESS_THROTTLE_MS=0`、`LAP_VISIBILITY_GATE=0`、`LAP_DECODE_LEGACY=1`、`LAP_THUMB_WORKERS=2`、`LAP_THUMB_CACHE_LIMIT=0`、`LAP_PERF=0`；均不改变数据库 schema 与续扫侧车格式。

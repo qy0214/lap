@@ -1,0 +1,29 @@
+{
+  "generated_at": "2027-01-01T14:11:01Z",
+  "asset_count": 100000,
+  "iterations": 12,
+  "build_seconds": 1.503,
+  "queries": {
+    "page": {
+      "p50_ms": 865.213,
+      "p95_ms": 897.035,
+      "p99_ms": 915.769,
+      "mean_ms": 860.437,
+      "plan_materialized_vf": true
+    },
+    "count_sum": {
+      "p50_ms": 837.291,
+      "p95_ms": 876.286,
+      "p99_ms": 981.908,
+      "mean_ms": 849.565,
+      "plan_materialized_vf": true
+    },
+    "overview": {
+      "p50_ms": 852.344,
+      "p95_ms": 896.12,
+      "p99_ms": 908.286,
+      "mean_ms": 858.096,
+      "plan_materialized_vf": true
+    }
+  }
+}

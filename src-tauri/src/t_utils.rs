@@ -3146,6 +3146,7 @@ struct WalMaintenanceState {
     last_threshold_bucket: u8,
     last_optimize: Instant,
     last_optimize_revision: u64,
+    backoff: crate::t_sqlite::CheckpointBackoff,
 }
 
 /// Minimum interval between idle `PRAGMA optimize` passes.
@@ -3170,31 +3171,43 @@ fn wal_maintenance_tick(state: &mut WalMaintenanceState) {
 
     let planned = crate::t_sqlite::plan_checkpoint(wal_bytes, foreground_active);
     let mut outcome_note = String::from("none");
+    let now = Instant::now();
     if let Some(mode) = planned {
-        // Close idle pooled handles before attempting a truncate so they do
-        // not pin a WAL read mark; never hold the pool lock during the pragma.
-        if mode == crate::t_sqlite::CheckpointMode::Truncate {
-            crate::t_sqlite::release_idle_connections();
-        }
-        match crate::t_sqlite::checkpoint_with_mode(mode) {
-            Ok(crate::t_sqlite::CheckpointOutcome::Checkpointed {
-                busy,
-                log,
-                checkpointed,
-            }) => {
-                outcome_note = format!(
-                    "{mode:?}:busy={busy},log={log},checkpointed={checkpointed}"
-                );
+        if !state.backoff.allow_attempt(now) {
+            outcome_note = format!("{mode:?}:backoff");
+        } else {
+            // Close idle pooled handles before attempting a truncate so they do
+            // not pin a WAL read mark; never hold the pool lock during the pragma.
+            if mode == crate::t_sqlite::CheckpointMode::Truncate {
+                crate::t_sqlite::release_idle_connections();
             }
-            Ok(crate::t_sqlite::CheckpointOutcome::Busy) => {
-                outcome_note = format!("{mode:?}:busy");
-            }
-            Ok(crate::t_sqlite::CheckpointOutcome::Skipped) => {
-                outcome_note = format!("{mode:?}:skipped");
-            }
-            Err(error) => {
-                outcome_note = format!("{mode:?}:error={error}");
-                crate::t_log::lap_warn!("[wal] checkpoint failed: {error}");
+            match crate::t_sqlite::checkpoint_with_mode(mode) {
+                Ok(crate::t_sqlite::CheckpointOutcome::Checkpointed {
+                    busy,
+                    log,
+                    checkpointed,
+                }) => {
+                    outcome_note = format!(
+                        "{mode:?}:busy={busy},log={log},checkpointed={checkpointed}"
+                    );
+                    if busy {
+                        state.backoff.record_busy(now);
+                    } else {
+                        state.backoff.record_success(now);
+                    }
+                }
+                Ok(crate::t_sqlite::CheckpointOutcome::Busy) => {
+                    outcome_note = format!("{mode:?}:busy");
+                    state.backoff.record_busy(now);
+                }
+                Ok(crate::t_sqlite::CheckpointOutcome::Skipped) => {
+                    outcome_note = format!("{mode:?}:skipped");
+                }
+                Err(error) => {
+                    outcome_note = format!("{mode:?}:error={error}");
+                    state.backoff.record_busy(now);
+                    crate::t_log::lap_warn!("[wal] checkpoint failed: {error}");
+                }
             }
         }
     }
@@ -3254,6 +3267,7 @@ pub fn start_wal_maintenance(app_handle: tauri::AppHandle) {
                 last_threshold_bucket: wal_threshold_bucket(crate::t_sqlite::wal_size_bytes()),
                 last_optimize: Instant::now(),
                 last_optimize_revision: crate::t_sqlite::catalog_revision(),
+                backoff: crate::t_sqlite::CheckpointBackoff::default(),
             };
             loop {
                 if WAL_MAINTENANCE_STOP.load(Ordering::SeqCst) {
@@ -4648,11 +4662,18 @@ pub fn sync_single_folder(
     }
 
     let library_id = crate::t_config::current_library_id().unwrap_or_default();
+    let progress_scope = format!("sync:{album_id}:{folder_path}");
     let report_progress = |current: usize, total: usize| {
-        let _ = app_handle.emit("folder-scan-progress", serde_json::json!({
-            "libraryId": library_id, "albumId": album_id, "path": folder_path,
-            "current": current, "total": total, "running": true,
-        }));
+        crate::t_progress_coalescer::emit(
+            app_handle,
+            "folder-scan-progress",
+            &progress_scope,
+            serde_json::json!({
+                "libraryId": library_id, "albumId": album_id, "path": folder_path,
+                "current": current, "total": total, "running": true,
+            }),
+            false,
+        );
     };
     let mut result = FolderMtimeSyncResult::default();
     let sync = (|| -> Result<(), String> {
@@ -4773,9 +4794,15 @@ pub fn sync_single_folder(
         }));
         Ok(())
     })();
-    let _ = app_handle.emit("folder-scan-progress", serde_json::json!({
-        "libraryId": library_id, "albumId": album_id, "path": folder_path, "running": false,
-    }));
+    crate::t_progress_coalescer::emit(
+        app_handle,
+        "folder-scan-progress",
+        &progress_scope,
+        serde_json::json!({
+            "libraryId": library_id, "albumId": album_id, "path": folder_path, "running": false,
+        }),
+        true,
+    );
     if let Err(error) = sync {
         if is_folder_sync_abort_error(&error) {
             return Err(error);
@@ -5867,7 +5894,15 @@ impl ProgressTracker {
 
     fn emit_now(&mut self) {
         let payload = self.snapshot.to_payload(self.album_id);
-        let _ = self.app_handle.emit("index_progress", payload);
+        let terminal = self.snapshot.phase() == "complete";
+        let value = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
+        crate::t_progress_coalescer::emit(
+            &self.app_handle,
+            "index_progress",
+            &format!("index:{}", self.album_id),
+            value,
+            terminal,
+        );
         self.last_emit_at = Some(Instant::now());
         self.last_phase = self.snapshot.phase().to_string();
     }
@@ -6317,6 +6352,7 @@ pub async fn index_album_worker(
             .map(str::to_string)
             .collect::<std::collections::HashSet<String>>();
         let mut files_done_in_dir = 0usize;
+        const SCAN_BATCH_YIELD_FILES: usize = 512;
         for entry_result in entries.into_iter().flatten() {
             if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true))
                 || !library_active()
@@ -6324,6 +6360,17 @@ pub async fn index_album_worker(
                 println!("Indexing cancelled for album {album_id}");
                 is_cancelled = true;
                 break;
+            }
+            // OPT-G9: yield every 512 entries in very large flat directories so
+            // cancellation stays prompt and foreground browsing is not starved.
+            if files_done_in_dir > 0 && files_done_in_dir.is_multiple_of(SCAN_BATCH_YIELD_FILES) {
+                std::thread::yield_now();
+                if crate::t_query_timing::foreground_query_active() {
+                    crate::t_background_pacer::yield_to_foreground(
+                        crate::t_background_pacer::BackgroundWork::Scan,
+                        &library_active,
+                    );
+                }
             }
             let entry = match entry_result {
                 Ok(entry) => entry,

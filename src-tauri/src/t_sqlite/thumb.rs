@@ -362,7 +362,7 @@ impl AThumb {
     pub fn get_thumb_keys_in_subtree(folder_path: &str) -> Result<Vec<String>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT t.thumb_key FROM athumbs t
                  JOIN afiles a ON t.file_id = a.id
                  JOIN afolders b ON a.folder_id = b.id
@@ -863,7 +863,7 @@ impl AThumb {
                 "SELECT id, file_id, error_code, thumb_data, thumb_key, thumb_mtime, thumb_size, updated_at, avg_color
                 FROM athumbs WHERE file_id IN ({placeholders})"
             );
-            let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare_cached(&query).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(ids.iter()), |row| {
                     Ok(Self {
@@ -1704,7 +1704,7 @@ pub(crate) fn get_thumbnail_avg_colors(file_ids: &[i64]) -> std::collections::Ha
                 "SELECT file_id, avg_color FROM athumbs
                  WHERE file_id IN ({placeholders}) AND avg_color IS NOT NULL"
             );
-            let Ok(mut stmt) = conn.prepare(&query) else {
+            let Ok(mut stmt) = conn.prepare_cached(&query) else {
                 continue;
             };
             let Ok(rows) = stmt.query_map(params_from_iter(ids.iter()), |row| {

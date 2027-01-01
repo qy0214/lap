@@ -2196,6 +2196,15 @@ export async function getScanResumeState(albumId) {
   return null;
 }
 
+export async function getPerfSnapshot() {
+  try {
+    return await invoke('get_perf_snapshot');
+  } catch (error) {
+    console.error('getPerfSnapshot error:', error);
+  }
+  return null;
+}
+
 // listen index progress
 export async function listenIndexProgress(callback) {
   return await listen('index_progress', callback);

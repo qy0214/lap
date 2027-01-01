@@ -1508,7 +1508,8 @@ impl AFile {
         sql: &str,
         params: &[&dyn rusqlite::ToSql],
     ) -> Result<(i64, i64), String> {
-        let conn = open_conn()?;
+        let pooled = open_conn()?;
+        let conn = pooled.foreground();
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
 
         let result = stmt
@@ -3630,7 +3631,8 @@ impl AFile {
         final_params.push(&resolved_limit);
         final_params.push(&offset);
 
-        let conn = open_conn()?;
+        let pooled = open_conn()?;
+        let conn = pooled.foreground();
         let deferred = Self::defer_page_join(&query);
         let sql = deferred.as_deref().unwrap_or(&query);
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;

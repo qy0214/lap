@@ -733,8 +733,12 @@ fn decode_scaled_jpeg_image(
         return Ok(None);
     }
 
-    // Logic: We pass the thumbnail size to libjpeg-turbo, which picks the best 1/8, 1/4, 1/2 scale.
-    match crate::t_jpeg::decode_rgb8_scaled(file_path, thumbnail_size, thumbnail_size) {
+    // OPT-G2: shrink-on-load with 2x headroom. libjpeg-turbo's 1/8, 1/4, 1/2
+    // factors are block-averaged and can alias when scaled all the way to the
+    // target; decoding to ~2x lets `fast_image_resize` perform the final
+    // high-quality downsample without a full-size decode.
+    let turbo_target = thumbnail_size.saturating_mul(2);
+    match crate::t_jpeg::decode_rgb8_scaled(file_path, turbo_target, turbo_target) {
         Ok((pixels, w, h)) => {
             let img = RgbImage::from_raw(w, h, pixels)
                 .ok_or_else(|| "Failed to build RGB image from turbo pixels".to_string())?;
@@ -855,6 +859,19 @@ pub fn generate_directory_thumbnails(
 }
 
 /// Get a thumbnail from an image file path
+/// Maximum decoded pixel count allowed on the generic `image` path (OPT-G2).
+/// Beyond this a full in-memory decode plus RGBA conversion can exceed 256MB
+/// for a single 50MP+ HEIC/WebP/PNG, so we try the bundled FFmpeg shrink-on-load
+/// path first and otherwise refuse rather than risk an OOM.
+const MAX_FULL_DECODE_PIXELS: u64 = 40_000_000;
+const MAX_DECODE_ESTIMATED_BYTES: u64 = 256 * 1024 * 1024;
+
+fn legacy_decode_enabled() -> bool {
+    std::env::var("LAP_DECODE_LEGACY")
+        .map(|value| matches!(value.as_str(), "1" | "true" | "on"))
+        .unwrap_or(false)
+}
+
 pub fn get_image_thumbnail(
     file_path: &str,
     orientation: i32,
@@ -900,6 +917,35 @@ pub(crate) fn get_image_thumbnail_with_encoding(
             if let Some(img) = decode_scaled_jpeg_image(file_path, orientation, thumbnail_size)? {
                 img
             } else {
+                if !legacy_decode_enabled() {
+                    if let Ok(Ok(dimensions)) = panic::catch_unwind(|| imagesize::size(file_path)) {
+                        let width = u32::try_from(dimensions.width).unwrap_or(0);
+                        let height = u32::try_from(dimensions.height).unwrap_or(0);
+                        let pixels = u64::from(width).saturating_mul(u64::from(height));
+                        let estimated_bytes = pixels.saturating_mul(4);
+                        if pixels > MAX_FULL_DECODE_PIXELS
+                            || estimated_bytes > MAX_DECODE_ESTIMATED_BYTES
+                        {
+                            crate::t_log::lap_warn!(
+                                "[decode] large image {}x{} (~{} MiB estimated) rejected for generic decode: {file_path}",
+                                width,
+                                height,
+                                estimated_bytes / (1024 * 1024)
+                            );
+                            if let Ok(Some(data)) = crate::t_video::get_video_thumbnail_sync(
+                                file_path,
+                                thumbnail_size,
+                                None,
+                                None,
+                            ) {
+                                return Ok(Some(data));
+                            }
+                            return Err(format!(
+                                "Image {width}x{height} exceeds in-memory decode budget"
+                            ));
+                        }
+                    }
+                }
                 let img_reader = ImageReader::open(file_path)
                     .map_err(|e| format!("Failed to open image: {e}"))?;
 

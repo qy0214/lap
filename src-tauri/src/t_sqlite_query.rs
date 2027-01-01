@@ -1204,7 +1204,8 @@ impl AFile {
                  ORDER BY year {direction}, month {direction}, date {direction}"
             )
         };
-        let conn = open_conn()?;
+        let pooled = open_conn()?;
+        let conn = pooled.foreground();
         let final_params: Vec<&dyn ToSql> = sql_params.iter().map(std::convert::AsRef::as_ref).collect();
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let mapped = stmt
@@ -1311,7 +1312,8 @@ impl AFile {
                  ORDER BY year {direction}, month {direction}, date {direction}"
             )
         };
-        let conn = open_conn()?;
+        let pooled = open_conn()?;
+        let conn = pooled.foreground();
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let mapped = stmt
             .query_map(final_params.as_slice(), |row| {

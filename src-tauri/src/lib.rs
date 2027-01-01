@@ -20,6 +20,9 @@ mod t_ai_batch;
 mod t_embed_queue;
 mod t_thumb_queue;
 mod t_background_pacer;
+mod t_progress_coalescer;
+mod t_perf;
+mod t_window_gate;
 mod t_log;
 mod t_scan_timing;
 mod t_scan_resume;
@@ -657,6 +660,7 @@ pub async fn run() {
         .manage(t_dedup::DedupState::default())
         .manage(t_similar::SimilarState::default())
         .setup(|_app| {
+            t_window_gate::sync_from_app(_app.handle());
             t_startup::mark(_app.handle(), "setup-started");
             t_video::init_ffmpeg_path(_app.handle());
             t_menu::install_app_menu(_app.handle())?;
@@ -789,6 +793,7 @@ pub async fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            t_window_gate::handle_window_event(window, event);
             if window.label() != "main" {
                 return;
             }
@@ -832,6 +837,7 @@ pub async fn run() {
             t_startup::record_startup_stage,
             t_startup::finish_startup,
             t_startup::get_ai_initialization_status,
+            t_perf::get_perf_snapshot,
             t_drag::start_file_drag,
             t_drag::cancel_file_drag,
             // library

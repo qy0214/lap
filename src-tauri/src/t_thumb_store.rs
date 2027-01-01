@@ -41,6 +41,21 @@ pub const SHARDS: usize = 32;
 /// Default per-shard budget in bytes (96 MB → ~3 GB across 32 shards).
 pub const DEFAULT_SHARD_BUDGET: i64 = 96 * 1024 * 1024;
 
+/// OPT-G8: configurable per-shard budget (MB). `LAP_THUMB_CACHE_LIMIT=0`
+/// disables eviction; unset uses the default 96 MB/shard (~3 GB total).
+fn shard_budget() -> i64 {
+    std::env::var("LAP_THUMB_CACHE_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .map_or(DEFAULT_SHARD_BUDGET, |mb| {
+            if mb <= 0 {
+                i64::MAX
+            } else {
+                mb.saturating_mul(1024 * 1024)
+            }
+        })
+}
+
 fn cache_access() -> Result<std::sync::RwLockReadGuard<'static, ()>, String> {
     crate::t_cache_storage::access()
 }
@@ -449,8 +464,9 @@ fn put_inner(library_id: &str, key: &str, tier: u32, data: &[u8]) -> Result<(), 
         // Checking the size is a couple of pragmas plus sidecar metadata; the
         // old code aggregated the whole shard on every insert.
         let bytes = shard_disk_bytes(conn, &path);
-        if bytes > DEFAULT_SHARD_BUDGET + DEFAULT_SHARD_BUDGET / 4 {
-            trim_shard(conn, DEFAULT_SHARD_BUDGET);
+        let budget = shard_budget();
+        if budget != i64::MAX && bytes > budget + budget / 4 {
+            trim_shard(conn, budget);
         }
         Ok(())
     });
@@ -551,8 +567,11 @@ fn trim_shard(conn: &Connection, budget: i64) {
         return;
     }
     let mut to_free = used - budget;
+    // OPT-G8: large display tiers (>=1024) are the first to go, so the
+    // frequently scrolled 160/256 grid tiers stay warm under cache pressure.
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT key, tier, LENGTH(data) FROM thumbs ORDER BY last_used ASC",
+        "SELECT key, tier, LENGTH(data) FROM thumbs \
+         ORDER BY CASE WHEN tier >= 1024 THEN 0 ELSE 1 END, last_used ASC",
     ) {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))

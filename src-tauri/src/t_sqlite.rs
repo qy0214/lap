@@ -3039,10 +3039,26 @@ pub(crate) struct PooledConn(
     Arc<crate::metadata::xmp::writeback::QueueNotification>,
 );
 
+/// Busy timeout for pooled connections used by background writers.
+pub(crate) const WRITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Short busy timeout for foreground reads (OPT-G3): when a checkpoint or scan
+/// write transaction holds the lock, the UI must fail fast instead of silently
+/// blocking for five seconds.
+pub(crate) const FOREGROUND_READ_BUSY_TIMEOUT: Duration = Duration::from_millis(500);
+
 impl PooledConn {
     fn new(mut entry: (String, Connection), lease: t_storage::DbConnectionLease) -> Self {
         let notification = crate::metadata::xmp::writeback::observe_queue(&mut entry.1);
         Self(Some(entry), lease, notification)
+    }
+
+    /// Borrow this pooled connection for a foreground read with a short busy
+    /// timeout. `Drop` restores the writer timeout so pooled handles never
+    /// leak the shorter setting into scan or maintenance writes.
+    pub(crate) fn foreground(&self) -> &Connection {
+        let conn = &self.0.as_ref().expect("pooled connection").1;
+        let _ = conn.busy_timeout(FOREGROUND_READ_BUSY_TIMEOUT);
+        conn
     }
 }
 
@@ -3053,7 +3069,8 @@ thread_local! {
 
 impl Drop for PooledConn {
     fn drop(&mut self) {
-        if let Some((path, _)) = &self.0 {
+        if let Some((path, conn)) = &self.0 {
+            let _ = conn.busy_timeout(WRITE_BUSY_TIMEOUT);
             self.2.returned(path);
         }
         #[cfg(test)]
@@ -3092,7 +3109,7 @@ impl DerefMut for PooledConn {
 /// the WAL maintenance thread bounds growth with planned PASSIVE/TRUNCATE
 /// checkpoints and pauses background writes above the hard cap.
 pub fn configure_write_connection(conn: &Connection) -> Result<(), String> {
-    conn.busy_timeout(Duration::from_secs(5))
+    conn.busy_timeout(WRITE_BUSY_TIMEOUT)
         .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
     // `PRAGMA journal_mode` (read form) is a read-only query. Checking it first
     // avoids taking a write lock on every pooled connection when the catalog is

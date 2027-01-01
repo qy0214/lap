@@ -41,14 +41,43 @@ const PRIORITY_BUCKETS: usize = 4;
 /// Per-job-kind concurrency caps (Immich-style): heavy generation kinds never
 /// occupy every worker, so thumbnail bursts cannot starve foreground queries.
 /// Interactive work runs on its own dedicated worker and is uncapped.
-fn bucket_cap(priority: ThumbPriority) -> usize {
-    match priority {
-        ThumbPriority::Interactive => usize::MAX,
+/// Dynamic per-job-kind concurrency caps (OPT-G4): interactive requests halve
+/// the background budget so scrolling never queues behind a large scan, and
+/// low available memory collapses background decoding to a single job.
+fn bucket_cap(priority: ThumbPriority, interactive_active: bool) -> usize {
+    let base = match priority {
+        ThumbPriority::Interactive => return usize::MAX,
         ThumbPriority::FolderSync => 6,
         ThumbPriority::ScanRefresh => 4,
         ThumbPriority::FacePrewarm => 2,
-    }
+    };
+    let budget = if interactive_active || low_memory() {
+        base / 2
+    } else {
+        base
+    };
+    budget.max(1)
 }
+
+fn low_memory() -> bool {
+    std::env::var("LAP_THUMB_MEMORY_PRESSURE")
+        .map(|value| matches!(value.as_str(), "1" | "true" | "on"))
+        .unwrap_or_else(|_| crate::t_face::available_memory_mb().is_some_and(|mb| mb < 2048))
+}
+
+pub(crate) fn queue_depth() -> usize {
+    lock_queue().len()
+}
+
+pub(crate) fn retry_count() -> u64 {
+    lock_queue().retries
+}
+
+pub(crate) fn worker_count() -> usize {
+    WORKER_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static WORKER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl ThumbPriority {
     fn index(self) -> usize {
@@ -149,8 +178,10 @@ struct QueueState {
     /// Jobs currently executing, per priority bucket. A bucket at its cap is
     /// skipped by `pop_next_for` until its guard drops.
     in_flight: [usize; PRIORITY_BUCKETS],
+    interactive_in_flight: usize,
     scheduled: HashSet<(String, i64)>,
     dropped: u64,
+    retries: u64,
 }
 
 impl QueueState {
@@ -159,8 +190,10 @@ impl QueueState {
             jobs: std::array::from_fn(|_| VecDeque::new()),
             delayed: Vec::new(),
             in_flight: [0; PRIORITY_BUCKETS],
+            interactive_in_flight: 0,
             scheduled: HashSet::new(),
             dropped: 0,
+            retries: 0,
         }
     }
 
@@ -197,13 +230,17 @@ impl QueueState {
         if interactive_only {
             if let Some(job) = self.jobs[ThumbPriority::Interactive.index()].pop_front() {
                 self.in_flight[ThumbPriority::Interactive.index()] += 1;
+                self.interactive_in_flight += 1;
                 return Some(job);
             }
             return None;
         }
+        let cap_interactive_active = self.interactive_in_flight > 0;
         for bucket in &mut self.jobs[1..] {
             if let Some(job) = bucket.front() {
-                if self.in_flight[job.priority.index()] >= bucket_cap(job.priority) {
+                if self.in_flight[job.priority.index()]
+                    >= bucket_cap(job.priority, cap_interactive_active)
+                {
                     continue;
                 }
             } else {
@@ -352,6 +389,7 @@ fn reinsert_delayed(job: ThumbnailJob, delay: Duration) {
         let mut state = lock_queue();
         // The caller dropped its ScheduledGuard, so re-register the dedupe key.
         state.scheduled.insert(job.key());
+        state.retries += 1;
         state.delayed.push((Instant::now() + delay, job));
     }
     notify_for_priority(priority);
@@ -367,28 +405,45 @@ fn start_workers(app: &AppHandle) {
     STARTED.call_once(|| {
         let cores = std::thread::available_parallelism()
             .map_or(4, std::num::NonZero::get);
-        let workers = (cores.saturating_mul(7) / 10).clamp(2, 16);
+        let mut workers = std::env::var("LAP_THUMB_WORKERS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or_else(|| (cores.saturating_mul(7) / 10).clamp(2, 16))
+            .clamp(2, 16);
+        // With <2GB available memory, collapse to 1 interactive + 1 background
+        // worker so several large decodes cannot overlap into an OOM.
+        if low_memory() {
+            workers = workers.min(2);
+        }
         // One dedicated interactive worker keeps already-requested thumbnails
         // from waiting behind a long background folder-sync / scan backlog.
+        let mut started = 0usize;
         {
             let app = app.clone();
-            if let Err(error) = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("lap-thumb-interactive".to_string())
                 .spawn(move || worker(app, WorkerRole::Interactive))
+                .is_ok()
             {
-                crate::t_log::lap_warn!("[thumb-queue] could not start interactive worker: {error}");
+                started += 1;
+            } else {
+                crate::t_log::lap_warn!("[thumb-queue] could not start interactive worker");
             }
         }
         let background_workers = workers.saturating_sub(1).max(1);
         for index in 0..background_workers {
             let app = app.clone();
-            if let Err(error) = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name(format!("lap-thumb-{index}"))
                 .spawn(move || worker(app, WorkerRole::Background))
+                .is_ok()
             {
-                crate::t_log::lap_warn!("[thumb-queue] could not start worker {index}: {error}");
+                started += 1;
+            } else {
+                crate::t_log::lap_warn!("[thumb-queue] could not start worker {index}");
             }
         }
+        WORKER_COUNT.store(started, std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -579,6 +634,9 @@ impl Drop for ScheduledGuard {
         state.scheduled.remove(&self.key);
         let index = self.priority.index();
         state.in_flight[index] = state.in_flight[index].saturating_sub(1);
+        if self.priority == ThumbPriority::Interactive {
+            state.interactive_in_flight = state.interactive_in_flight.saturating_sub(1);
+        }
         // A worker slot in this bucket just freed up; wake a waiter of the
         // same role instead of waking every worker on every completion.
         notify_for_priority(self.priority);

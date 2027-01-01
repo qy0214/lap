@@ -407,11 +407,14 @@ const groupedLayoutGeometryResult = computed(() => {
 let geometryMemo: { key: string; value: { boxes: Geometry[]; contentSize: number } } | null = null;
 let layoutWorker: Worker | null = null;
 let workerDispatchedKey = '';
+// OPT-G6: after a worker crash, keep serving the main-thread geometry path
+// instead of respawning a worker that fails on every layout pass.
+let layoutWorkerDisabled = false;
 const workerGeometryCache = new Map<string, { boxes: Geometry[]; contentSize: number }>();
 const geometryWorkerVersion = ref(0);
 
 function dispatchGeometryWorker(key: string) {
-  if (workerDispatchedKey === key) return;
+  if (layoutWorkerDisabled || workerDispatchedKey === key) return;
   workerDispatchedKey = key;
   if (typeof Worker === 'undefined') return;
   if (!layoutWorker) {
@@ -420,7 +423,7 @@ function dispatchGeometryWorker(key: string) {
       const { requestId, boxes, contentSize, error } = event.data ?? {};
       if (error || !Array.isArray(boxes)) {
         console.error('layout worker failed:', error || 'invalid geometry');
-        // Allow a later layout computation to retry instead of locking this key.
+        layoutWorkerDisabled = true;
         if (requestId === workerDispatchedKey) workerDispatchedKey = '';
         return;
       }
@@ -438,6 +441,7 @@ function dispatchGeometryWorker(key: string) {
       layoutWorker?.terminate();
       layoutWorker = null;
       workerDispatchedKey = '';
+      layoutWorkerDisabled = true;
     };
   }
   const items = getLayoutItems().map((item) => {
@@ -689,6 +693,10 @@ function updateLayout() {
 }
 
 let refreshViewport: (() => Promise<void>) | undefined;
+// OPT-G6: coalesce ResizeObserver bursts into one rAF layout pass and debounce
+// the scroll-anchor correction by 100ms.
+let viewportRafId = 0;
+let anchorCorrectionTimer: ReturnType<typeof setTimeout> | null = null;
 watch(() => props.layoutSuspended, suspended => {
   if (!suspended) {
     void refreshViewport?.();
@@ -784,10 +792,10 @@ onMounted(() => {
   if (containerRef.value) {
     let viewportWidth = containerRef.value.clientWidth;
     let viewportHeight = containerRef.value.clientHeight;
-    refreshViewport = async () => {
-      if (props.layoutSuspended) return;
+    const applyViewport = () => {
+      viewportRafId = 0;
       const container = containerRef.value;
-      if (!container) return;
+      if (!container || props.layoutSuspended) return;
       const { clientWidth, clientHeight } = container;
       const resized = viewportWidth !== clientWidth || viewportHeight !== clientHeight;
       if (!resized && !layoutRefreshPending) return;
@@ -798,13 +806,23 @@ onMounted(() => {
 
       // Intended behavior: after a relayout (window resize, panel toggle) bring
       // the selected file back into view if the scroll position no longer shows it.
-      await nextTick();
-      const index = props.selectedItemIndex;
-      if (containerRef.value !== container || props.layoutSuspended || props.selectionScrollSuppressed || index < 0) return;
-      const displayIndex = fileIndexToRowIndex.value.get(index) ?? index;
-      const fileId = anchorFileId(renderItems.value[displayIndex]);
-      if (fileId && getVisibleAnchorFileId(index) !== fileId) {
-        scrollToItem(index);
+      if (anchorCorrectionTimer) clearTimeout(anchorCorrectionTimer);
+      anchorCorrectionTimer = setTimeout(() => {
+        anchorCorrectionTimer = null;
+        const index = props.selectedItemIndex;
+        if (containerRef.value !== container || props.layoutSuspended || props.selectionScrollSuppressed || index < 0) return;
+        const displayIndex = fileIndexToRowIndex.value.get(index) ?? index;
+        const fileId = anchorFileId(renderItems.value[displayIndex]);
+        if (fileId && getVisibleAnchorFileId(index) !== fileId) {
+          scrollToItem(index);
+        }
+      }, 100);
+    };
+    refreshViewport = async () => {
+      if (props.layoutSuspended) return;
+      if (!containerRef.value) return;
+      if (!viewportRafId) {
+        viewportRafId = requestAnimationFrame(applyViewport);
       }
     };
     resizeObserver = new ResizeObserver(refreshViewport);
@@ -838,6 +856,14 @@ onBeforeUnmount(() => {
   }
   if (resizeObserver) {
     resizeObserver.disconnect();
+  }
+  if (viewportRafId) {
+    cancelAnimationFrame(viewportRafId);
+    viewportRafId = 0;
+  }
+  if (anchorCorrectionTimer) {
+    clearTimeout(anchorCorrectionTimer);
+    anchorCorrectionTimer = null;
   }
   // A module-scope Worker created per component instance otherwise outlives
   // the view and pins its onmessage closure (and reactive refs) in memory.

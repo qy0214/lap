@@ -651,3 +651,64 @@ test('album scan persists a file-level resume cursor and exposes a resume action
   assert.match(utils, /if !traversal_errors \{\s*if let Err\(error\) = crate::t_sqlite::AlbumScanCheckpoint::clear/);
   assert.doesNotMatch(utils, /let needs_full_existing_refresh = crate::metadata::xmp::is_xmp_import_enabled\(\)\s*\|\|/);
 });
+
+test('github performance plan OPT-G1..G10 is wired through backend, frontend and gates', () => {
+  const root = new URL('../../', import.meta.url);
+  const rust = (rel) => readFileSync(new URL(`src-tauri/src/${rel}`, root), 'utf8');
+
+  // G1 + G5: progress coalescer with terminal guarantee and window visibility gate
+  const coalescer = rust('t_progress_coalescer.rs');
+  assert.match(coalescer, /LAP_PROGRESS_THROTTLE_MS/);
+  assert.match(coalescer, /pub\(crate\) fn should_emit/);
+  assert.match(coalescer, /if terminal \|\| phase_changed/);
+  const gate = rust('t_window_gate.rs');
+  assert.match(gate, /LAP_VISIBILITY_GATE/);
+  assert.match(gate, /pub fn handle_window_event/);
+  const utils = rust('t_utils.rs');
+  assert.match(utils, /t_progress_coalescer::emit\(/);
+  const lib = rust('lib.rs');
+  assert.match(lib, /t_window_gate::handle_window_event\(window, event\)/);
+
+  // G2 + G4 + G8: 2x headroom, decode budget, dynamic bucket caps, cache tier eviction
+  const image = rust('t_image.rs');
+  assert.match(image, /let turbo_target = thumbnail_size\.saturating_mul\(2\)/);
+  assert.match(image, /MAX_FULL_DECODE_PIXELS/);
+  assert.match(image, /LAP_DECODE_LEGACY/);
+  const queue = rust('t_thumb_queue.rs');
+  assert.match(queue, /LAP_THUMB_WORKERS/);
+  assert.match(queue, /fn bucket_cap\(priority: ThumbPriority, interactive_active: bool\)/);
+  assert.match(queue, /pub\(crate\) fn queue_depth/);
+  const store = rust('t_thumb_store.rs');
+  assert.match(store, /LAP_THUMB_CACHE_LIMIT/);
+  assert.match(store, /CASE WHEN tier >= 1024 THEN 0 ELSE 1 END/);
+
+  // G3 + G9 + G10: foreground read busy timeout, checkpoint backoff, scan yield, perf snapshot
+  const sqlite = rust('t_sqlite.rs');
+  assert.match(sqlite, /FOREGROUND_READ_BUSY_TIMEOUT/);
+  assert.match(sqlite, /pub\(crate\) fn foreground\(&self\)/);
+  const maintenance = rust('t_sqlite/maintenance.rs');
+  assert.match(maintenance, /CHECKPOINT_BACKOFF_STEPS_MS/);
+  assert.match(maintenance, /pub fn checkpoint_busy_events/);
+  assert.match(utils, /SCAN_BATCH_YIELD_FILES/);
+  const perf = rust('t_perf.rs');
+  assert.match(perf, /pub fn get_perf_snapshot/);
+  assert.match(perf, /progressSuppressed|progress_suppressed/);
+  const api = readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
+  assert.match(api, /invoke\('get_perf_snapshot'\)/);
+  assert.match(lib, /t_perf::get_perf_snapshot/);
+
+  // G6: rAF coalesced ResizeObserver + worker crash fallback
+  const grid = readFileSync(new URL('../src/components/GridView.vue', import.meta.url), 'utf8');
+  assert.match(grid, /requestAnimationFrame\(applyViewport\)/);
+  assert.match(grid, /layoutWorkerDisabled = true/);
+  assert.match(grid, /setTimeout\(\(\) => \{[\s\S]*?\}, 100\)/);
+
+  // G3/G10 gate scripts and frozen baseline
+  const explain = readFileSync(new URL('.verify/explain-snapshot.py', root), 'utf8');
+  assert.match(explain, /MATERIALIZE/);
+  assert.match(explain, /SCAN primary_file/);
+  const baseline = JSON.parse(readFileSync(new URL('.verify/explain-baseline.json', root), 'utf8'));
+  assert.equal(baseline.violations.length, 0);
+  const bench = readFileSync(new URL('.verify/bench-100k-synthetic.py', root), 'utf8');
+  assert.match(bench, /100_000/);
+});

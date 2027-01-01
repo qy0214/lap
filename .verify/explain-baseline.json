@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "sites": [
+    {
+      "file": "src-tauri/src/metadata/xmp.rs",
+      "line": 4751,
+      "digest": "beebba2cac87e76a"
+    },
+    {
+      "file": "src-tauri/src/t_migration.rs",
+      "line": 1363,
+      "digest": "fab4931140a836fc"
+    },
+    {
+      "file": "src-tauri/src/t_sqlite/group_queries.rs",
+      "line": 658,
+      "digest": "1a1ec961b70343c4"
+    },
+    {
+      "file": "src-tauri/src/t_sqlite_query.rs",
+      "line": 2202,
+      "digest": "cfa58150de6b05f4"
+    }
+  ],
+  "invariants": {
+    "visibility_materialization": true,
+    "explain_materialize_vf": true,
+    "explain_no_primary_file_scan": true,
+    "explain_no_correlated_scalar": true,
+    "explain_query_in_core_query": true
+  },
+  "violations": [],
+  "site_hash": "85e01f1963c563d0"
+}

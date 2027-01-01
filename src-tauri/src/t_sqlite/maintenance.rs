@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -63,6 +63,15 @@ pub fn next_background_pause(was_paused: bool, wal_bytes: u64) -> bool {
 }
 
 static BACKGROUND_WRITES_PAUSED: AtomicBool = AtomicBool::new(false);
+static CHECKPOINT_BUSY_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn checkpoint_busy_events() -> u64 {
+    CHECKPOINT_BUSY_EVENTS.load(Ordering::Relaxed)
+}
+
+fn note_checkpoint_busy() {
+    CHECKPOINT_BUSY_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
 
 pub fn background_writes_paused() -> bool {
     BACKGROUND_WRITES_PAUSED.load(Ordering::Acquire)
@@ -107,6 +116,42 @@ fn current_catalog_path() -> Result<String, String> {
     t_storage::get_current_db_path().map_err(|e| format!("Failed to get the database file path: {e}"))
 }
 
+/// Exponential backoff after a checkpoint collides with a scan write
+/// transaction (OPT-G3): 5s → 10s → 20s → 30s, with a 30s cooldown after a
+/// successful checkpoint so maintenance never hammers the WAL lock.
+pub const CHECKPOINT_BACKOFF_STEPS_MS: [u64; 4] = [5_000, 10_000, 20_000, 30_000];
+pub const CHECKPOINT_SUCCESS_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Default, Debug)]
+pub struct CheckpointBackoff {
+    busy_streak: usize,
+    next_attempt: Option<Instant>,
+    busy_events: u64,
+}
+
+impl CheckpointBackoff {
+    pub fn allow_attempt(&self, now: Instant) -> bool {
+        self.next_attempt.is_none_or(|deadline| now >= deadline)
+    }
+
+    pub fn record_busy(&mut self, now: Instant) {
+        self.busy_events += 1;
+        let step = CHECKPOINT_BACKOFF_STEPS_MS[self.busy_streak.min(CHECKPOINT_BACKOFF_STEPS_MS.len() - 1)];
+        self.busy_streak = (self.busy_streak + 1).min(CHECKPOINT_BACKOFF_STEPS_MS.len() - 1);
+        self.next_attempt = Some(now + Duration::from_millis(step));
+    }
+
+    pub fn record_success(&mut self, now: Instant) {
+        self.busy_streak = 0;
+        self.next_attempt = Some(now + CHECKPOINT_SUCCESS_COOLDOWN);
+    }
+
+    #[cfg(test)]
+    pub fn busy_events(&self) -> u64 {
+        self.busy_events
+    }
+}
+
 /// Execute a PASSIVE or TRUNCATE checkpoint on the current catalog with a
 /// short busy timeout; lock contention is reported as `Busy` rather than an
 /// error. Checkpoints run on their own connection and never hold the pool lock.
@@ -132,14 +177,20 @@ pub fn checkpoint_with_mode(mode: CheckpointMode) -> Result<CheckpointOutcome, S
         ))
     });
     match result {
-        Ok((busy, log, checkpointed)) => Ok(CheckpointOutcome::Checkpointed {
-            busy: busy != 0,
-            log,
-            checkpointed,
-        }),
+        Ok((busy, log, checkpointed)) => {
+            if busy != 0 {
+                note_checkpoint_busy();
+            }
+            Ok(CheckpointOutcome::Checkpointed {
+                busy: busy != 0,
+                log,
+                checkpointed,
+            })
+        }
         Err(error) => {
             let message = error.to_string().to_ascii_lowercase();
             if message.contains("busy") || message.contains("locked") {
+                note_checkpoint_busy();
                 Ok(CheckpointOutcome::Busy)
             } else {
                 Err(format!("wal checkpoint failed: {error}"))
@@ -187,4 +238,33 @@ pub fn run_pragma_optimize_at(path: &str) -> Result<(), String> {
     let _ = conn.busy_timeout(Duration::from_millis(250));
     conn.execute_batch("PRAGMA optimize;")
         .map_err(|e| format!("PRAGMA optimize failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_backoff_escalates_then_cooldowns_after_success() {
+        let now = Instant::now();
+        let mut backoff = CheckpointBackoff::default();
+        assert!(backoff.allow_attempt(now));
+        for expected_ms in CHECKPOINT_BACKOFF_STEPS_MS {
+            backoff.record_busy(now);
+            assert!(!backoff.allow_attempt(now + Duration::from_millis(expected_ms - 1)));
+            assert!(backoff.allow_attempt(now + Duration::from_millis(expected_ms)));
+        }
+        assert_eq!(backoff.busy_events(), CHECKPOINT_BACKOFF_STEPS_MS.len() as u64);
+        backoff.record_success(now);
+        assert!(!backoff.allow_attempt(now + CHECKPOINT_SUCCESS_COOLDOWN - Duration::from_millis(1)));
+        assert!(backoff.allow_attempt(now + CHECKPOINT_SUCCESS_COOLDOWN));
+    }
+
+    #[test]
+    fn checkpoint_plan_prefers_passive_while_foreground_active() {
+        assert_eq!(plan_checkpoint(1024, false), None);
+        assert_eq!(plan_checkpoint(WAL_SOFT_CHECKPOINT_BYTES, true), Some(CheckpointMode::Passive));
+        assert_eq!(plan_checkpoint(WAL_TRUNCATE_THRESHOLD_BYTES, true), Some(CheckpointMode::Passive));
+        assert_eq!(plan_checkpoint(WAL_TRUNCATE_THRESHOLD_BYTES, false), Some(CheckpointMode::Truncate));
+    }
 }
