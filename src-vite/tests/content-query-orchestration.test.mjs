@@ -582,24 +582,43 @@ test('grid view terminates its layout worker and seeks time buckets by binary se
   assert.match(viteConfig, /fileURLToPath\(new URL\('\.\/src', import\.meta\.url\)\)/);
 });
 
-test('settings maintenance confirm dialogs are permitted by the Tauri ACL', () => {
+test('settings maintenance confirm dialogs route through the Rust 2.8 dialog message command', () => {
   const caps = JSON.parse(
     readFileSync(new URL('../../src-tauri/capabilities/default.json', import.meta.url), 'utf8')
   );
   assert.ok(caps.windows.includes('settings'), 'settings window must receive the default capability');
   assert.ok(caps.permissions.includes('dialog:default'));
-  // tauri-plugin-dialog 2.8.x removed allow-ask from its default set; the
-  // frontend still ships 2.6.0, whose ask() invokes plugin:dialog|ask.
+  // tauri-plugin-dialog 2.8.4 registers only open/save/message; allow-ask and
+  // allow-confirm are deprecated aliases of allow-message and never grant
+  // plugin:dialog|ask / plugin:dialog|confirm invoked by frontend 2.6.0.
   assert.ok(caps.permissions.includes('dialog:allow-ask'));
   assert.ok(caps.permissions.includes('dialog:allow-confirm'));
 
+  const compat = readFileSync(new URL('../src/common/dialogCompat.js', import.meta.url), 'utf8');
+  assert.match(compat, /invoke\('plugin:dialog\|message'/);
+  assert.match(compat, /buttons: 'YesNo'/);
+  assert.match(compat, /buttons: 'OkCancel'/);
+  assert.match(compat, /return result === 'Yes'/);
+  assert.match(compat, /return result === 'Ok'/);
+
+  const consumers = [
+    '../src/views/Settings.vue',
+    '../src/components/AlbumFolder.vue',
+    '../src/components/Content.vue',
+    '../src/views/ImageViewer.vue',
+  ];
+  for (const rel of consumers) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /import \{[^}]*\bask\b[^}]*\} from '@tauri-apps\/plugin-dialog'/);
+    assert.match(src, /import \{ ask \} from '@\/common\/dialogCompat'/);
+  }
+
   const settings = readFileSync(new URL('../src/views/Settings.vue', import.meta.url), 'utf8');
-  assert.match(settings, /import \{ ask \} from '@tauri-apps\/plugin-dialog';/);
   for (const fn of ['applyPrune', 'clearThumbnails', 'optimizeCatalogDatabase']) {
     const start = settings.indexOf(`async function ${fn}`);
     assert.ok(start >= 0, `${fn} must exist`);
     const body = settings.slice(start, start + 700);
-    assert.match(body, /await ask\(/, `${fn} must confirm through plugin-dialog`);
+    assert.match(body, /await ask\(/, `${fn} must confirm through the dialog bridge`);
   }
 });
 

@@ -1,7 +1,9 @@
 # Repeatable Windows packaging for LAP 0.0.13:
-#   1. cargo tauri build --bundles msi --no-sign  (updater disabled via a temp config only)
+#   1. cargo tauri build --bundles msi,nsis --no-sign  (updater disabled via a temp config only)
 #   2. scripts/make_portable_windows.ps1
-#   3. integrity + usability verification of both artifacts
+#   3. integrity + usability verification of all artifacts
+# Note: updater signing (.sig / latest.json) requires TAURI_SIGNING_PRIVATE_KEY;
+# without it, only the unsigned MSI, NSIS setup.exe and portable zip are produced.
 #
 # Native tools (cargo/msiexec) emit progress on stderr; PowerShell 5.1 turns
 # that into NativeCommandError under ErrorActionPreference=Stop, so keep the
@@ -31,12 +33,18 @@ Write-Output '##### MSI BUILD #####'
 $noUpdaterCfg = Join-Path $backup 'no-updater.json'
 Set-Content -Path $noUpdaterCfg -Value '{"plugins":{"updater":{"active":false}}}' -Encoding UTF8
 $msiLog = Join-Path $repo '.verify\package-msi-build.log'
-cargo tauri build --bundles msi --no-sign --config $noUpdaterCfg *>&1 | Tee-Object -FilePath $msiLog | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles msi failed; see $msiLog" }
+cargo tauri build --bundles msi,nsis --no-sign --config $noUpdaterCfg *>&1 | Tee-Object -FilePath $msiLog | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles msi,nsis failed; see $msiLog" }
 $msi = Join-Path $repo "src-tauri\target\release\bundle\msi\$ProductName`_$Version`_x64_en-US.msi"
 if (-not (Test-Path $msi)) { throw "MSI not found at $msi" }
 $msiInfo = Get-Item $msi
 Write-Output ("MSI: {0} ({1} bytes)" -f $msiInfo.FullName, $msiInfo.Length)
+$nsis = Join-Path $repo "src-tauri\target\release\bundle\nsis\$ProductName`_$Version`_x64-setup.exe"
+if (-not (Test-Path $nsis)) { throw "NSIS setup not found at $nsis" }
+$nsisInfo = Get-Item $nsis
+$nsisVersion = $nsisInfo.VersionInfo.ProductVersion
+if ($nsisVersion -ne $Version) { throw "NSIS setup ProductVersion=$nsisVersion expected $Version" }
+Write-Output ("NSIS: {0} ({1} bytes, {2})" -f $nsisInfo.FullName, $nsisInfo.Length, $nsisVersion)
 
 Write-Output '##### MSI VERIFY #####'
 $installer = New-Object -ComObject WindowsInstaller.Installer
