@@ -6623,8 +6623,14 @@ const statusBarScanText = computed(() => {
     return localeMsg.value.search.index.complete || 'Scan complete';
   }
 
+  // Show the number of files actually added/indexed against the total count,
+  // matching the original scan display; `discovered` still advances the bar
+  // while the background total counter is running.
+  const shown = Number(libConfig.index.total || 0) > Number(libConfig.index.discovered || 0)
+    ? processed
+    : discovered;
   return (localeMsg.value.search.index.discovering || 'Scanning library... {count} / {total}')
-    .replace('{count}', discovered)
+    .replace('{count}', shown)
     .replace('{total}', total);
 });
 
@@ -6645,7 +6651,8 @@ const topProgressPercent = computed(() => {
   if (phase === 'preparing_search') {
     return 91 + Math.round(ratio(searchReady, searchTotal) * 8);
   }
-  return Math.min(99, Math.max(1, Math.round(ratio(discovered, total) * 100)));
+  const completed = Number(libConfig.index.total || 0) > discovered ? processed : discovered;
+  return Math.min(99, Math.max(1, Math.round(ratio(completed, total) * 100)));
 });
 
 const showTopProgressBar = computed(() =>

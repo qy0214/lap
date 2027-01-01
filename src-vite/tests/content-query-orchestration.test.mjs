@@ -682,7 +682,8 @@ test('github performance plan OPT-G1..G10 is wired through backend, frontend and
   assert.match(queue, /pub\(crate\) fn queue_depth/);
   const store = rust('t_thumb_store.rs');
   assert.match(store, /LAP_THUMB_CACHE_LIMIT/);
-  assert.match(store, /CASE WHEN tier >= 1024 THEN 0 ELSE 1 END/);
+  assert.match(store, /ORDER BY tier DESC, last_used ASC/);
+  assert.match(store, /thumbs_tier_lru ON thumbs\(tier DESC, last_used ASC\)/);
 
   // G3 + G9 + G10: foreground read busy timeout, checkpoint backoff, scan yield, perf snapshot
   const sqlite = rust('t_sqlite.rs');
@@ -727,8 +728,21 @@ test('album import entrypoint reachability and real telemetry are audited', () =
   assert.equal(report.violations.length, 0);
   assert.equal(report.checks.entrypoint_uses_unified_pipeline, true);
   assert.equal(report.checks.no_legacy_per_file_calls, true);
+  assert.equal(report.checks.no_blocking_precount, true);
   assert.equal(report.checks.single_pass_child_discovery, true);
   assert.equal(report.checks.telemetry_on_unified_pipeline, true);
   assert.equal(report.checks.lazy_inode_probe, true);
   assert.equal(report.checks.resume_writes_per_directory, true);
+  assert.equal(report.checks.windowed_throughput_telemetry, true);
+  assert.equal(report.checks.windowed_throughput_within_threshold, true);
+});
+
+test('scan progress shows added count against accurate total without legacy JPEG reparse', () => {
+  const root = new URL('../../', import.meta.url);
+  const utils = readFileSync(new URL('src-tauri/src/t_utils.rs', root), 'utf8');
+  assert.match(utils, /lap-scan-total/);
+  assert.match(utils, /count_folder_files_cancellable\(/);
+  assert.match(utils, /explicit_refresh\s*&&\s*ftype == 1/);
+  const content = readFileSync(new URL('src-vite/src/components/Content.vue', root), 'utf8');
+  assert.match(content, /Number\(libConfig\.index\.total \|\| 0\) > Number\(libConfig\.index\.discovered \|\| 0\)/);
 });

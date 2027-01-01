@@ -54,6 +54,21 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
+/// Independent CPU budget for CLIP embeddings, decoupled from the thumbnail
+/// worker pool: during an active background thumbnail backlog or foreground
+/// browsing only one embedding worker runs; during a WAL hard pause none runs.
+pub fn embedding_budget() -> usize {
+    if crate::t_sqlite::background_writes_paused() {
+        0
+    } else if crate::t_thumb_queue::queue_depth() > 64
+        || crate::t_query_timing::foreground_query_active()
+    {
+        1
+    } else {
+        WORKERS
+    }
+}
+
 /// First failure this process hit. Without it a missing AI runtime only shows
 /// up as a large "failed" counter with no explanation.
 static FIRST_FAILURE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
@@ -96,7 +111,7 @@ fn start_workers(app: &AppHandle) {
             let app = app.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name(format!("lap-embed-{index}"))
-                .spawn(move || worker(app))
+                .spawn(move || worker(app, index))
             {
                 record_failure(format!("could not start embedding worker {index}: {error}"));
             }
@@ -242,7 +257,7 @@ pub fn enqueue_deferred(app: &AppHandle, library_id: &str, file_ids: Vec<i64>) {
     DEFERRED.1.notify_one();
 }
 
-fn worker(app: AppHandle) {
+fn worker(app: AppHandle, index: usize) {
     let mut pacer = crate::t_background_pacer::BackgroundPacer::new(std::time::Duration::ZERO);
     loop {
         let (library_id, file_id, thumb) = {
@@ -262,6 +277,20 @@ fn worker(app: AppHandle) {
             }
         };
         PENDING.fetch_sub(1, Ordering::Relaxed);
+
+        // Independent embedding budget: extra workers keep their job at the
+        // front of the queue and park on the pacing signal instead of competing
+        // with thumbnail decoding or foreground queries.
+        if index >= embedding_budget() {
+            if let Ok(mut queue) = QUEUE.0.lock() {
+                queue.push_front(EmbedJob { library_id: library_id.clone(), file_id, thumb: thumb.clone() });
+            }
+            PENDING.fetch_add(1, Ordering::Relaxed);
+            crate::t_background_pacer::wait_for_pacing_signal(
+                std::time::Duration::from_millis(200),
+            );
+            continue;
+        }
 
         // The library may have been switched or removed while the job waited.
         if crate::t_config::current_library_id().as_deref() != Ok(library_id.as_str()) {

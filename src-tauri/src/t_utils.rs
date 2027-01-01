@@ -4188,9 +4188,6 @@ fn sync_folder_direct_files(
                         // obtainable, ExistingUnchanged backfills it without a
                         // full metadata re-parse.
                         && (row.inode.is_some() || current_inode.is_none())
-                        && !(ftype == 1
-                            && crate::t_image::is_jpeg_path(file_path_str)
-                            && row.motion_photo_offset.is_none())
                         && !(ftype == 2
                             && row
                                 .e_date_time
@@ -4217,7 +4214,14 @@ fn sync_folder_direct_files(
                             && Path::new(file_path_str)
                                 .extension()
                                 .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-                    });
+                    })
+                    // Only an explicit refresh probes ordinary JPEGs for a
+                    // newly added motion-photo offset; routine incremental
+                    // scans must not re-parse every JPEG whose offset is NULL.
+                    || (explicit_refresh
+                        && ftype == 1
+                        && crate::t_image::is_jpeg_path(file_path_str)
+                        && snapshot_row.is_some_and(|row| row.motion_photo_offset.is_none()));
                 if let Some(row) = snapshot_row.filter(|_| {
                     unchanged_existing && !needs_full_existing_refresh
                 }) {
@@ -6133,6 +6137,34 @@ pub async fn index_album_worker(
     });
     with_progress_tracker(&tracker, ProgressTracker::emit_now);
 
+    // Accurate total count is computed on a background thread so the UI shows
+    // "added / total" like the original scan, while the main walk starts
+    // immediately instead of waiting for the full-tree pre-count.
+    let (total_tx, total_rx) = std::sync::mpsc::channel::<(u64, u64)>();
+    {
+        let count_path = album.path.clone();
+        let count_types = album.file_types;
+        let count_excludes = album.excluded_folders.clone();
+        let count_small = album.small_image_filter;
+        let count_cancel = cancellation_token.clone();
+        std::thread::Builder::new()
+            .name("lap-scan-total".to_string())
+            .spawn(move || {
+                let counts = count_folder_files_cancellable(
+                    &count_path,
+                    count_types,
+                    &count_excludes,
+                    count_small,
+                    || count_cancel.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)),
+                );
+                if let Some(counts) = counts {
+                    let _ = total_tx.send((counts.5, counts.6));
+                }
+            })
+            .ok();
+    }
+    let mut estimated_total: Option<(u64, u64)> = None;
+
     // 4. Traverse and index. Each finished directory is checkpointed so an
     // interrupted scan resumes instead of walking the album from the root.
     let mut is_cancelled = false;
@@ -6176,6 +6208,23 @@ pub async fn index_album_worker(
     resume_state.traversal_errors = traversal_errors;
     let mut backlog_jobs: Vec<crate::t_thumb_queue::ThumbnailJob> = Vec::new();
     while let Some((directory, parent_index)) = pending_dirs.pop() {
+        if estimated_total.is_none() {
+            if let Ok((count, bytes)) = total_rx.try_recv() {
+                estimated_total = Some((count, bytes));
+                with_progress_tracker(&tracker, |tracker| {
+                    tracker.modify(|snapshot| {
+                        snapshot.total = snapshot.total.max(count);
+                        snapshot.search_total = snapshot.search_total.max(count);
+                        snapshot.scan_total = snapshot.scan_total.max(count);
+                        snapshot.scan_total_size = snapshot.scan_total_size.max(bytes);
+                    });
+                });
+                resume_state.total_files = resume_state.total_files.max(count);
+                resume_state.search_total = resume_state.search_total.max(count);
+                resume_state.scan_total = resume_state.scan_total.max(count);
+                resume_state.scan_total_size = resume_state.scan_total_size.max(bytes);
+            }
+        }
         if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true))
             || !library_active()
         {

@@ -944,6 +944,20 @@ pub(crate) fn get_image_thumbnail_with_encoding(
                                 "Image {width}x{height} exceeds in-memory decode budget"
                             ));
                         }
+                        // Non-JPEG shrink-on-load without new dependencies:
+                        // large PNG/WebP/TIFF/AVIF frames otherwise decode into
+                        // a full RGBA buffer before the generic resizer runs.
+                        // The bundled FFmpeg sidecar scales during decode.
+                        if pixels > 8_000_000 {
+                            if let Ok(Some(data)) = crate::t_video::get_video_thumbnail_sync(
+                                file_path,
+                                thumbnail_size,
+                                None,
+                                None,
+                            ) {
+                                return Ok(Some(data));
+                            }
+                        }
                     }
                 }
                 let img_reader = ImageReader::open(file_path)

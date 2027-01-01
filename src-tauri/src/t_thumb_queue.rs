@@ -24,7 +24,27 @@ const EVENT_BATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// Delay before a folder-sync job that hit the library write guard is retried.
 const FOLDER_SYNC_BUSY_RETRY: Duration = Duration::from_millis(120);
 /// Delay before a paused background thumbnail job is considered again.
-const PAUSED_RETRY_DELAY: Duration = Duration::from_millis(150);
+const PAUSED_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// Maximum simultaneous heavy background decodes (PNG/WebP/HEIC/video/RAW).
+/// Heavy jobs are scheduled out of order so light JPEG jobs never head-of-line
+/// block behind them.
+const HEAVY_BACKGROUND_CAP: usize = 2;
+
+fn is_heavy_thumbnail_job(job: &ThumbnailJob) -> bool {
+    if matches!(job.file_type, 2 | 3) {
+        return true;
+    }
+    crate::t_utils::get_file_extension(&job.file_path).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "gif" | "webp" | "heic" | "heif" | "hif" | "avif" | "tif" | "tiff"
+                | "psd" | "exr" | "hdr" | "rgbe" | "tga" | "dds" | "jxl"
+        )
+    })
+}
+
+pub(crate) static WAL_PAUSED_DEFERRALS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Queue ordering. Lower discriminant runs first; jobs with equal priority are
 /// served FIFO within their bucket.
@@ -75,6 +95,10 @@ pub(crate) fn retry_count() -> u64 {
 
 pub(crate) fn worker_count() -> usize {
     WORKER_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn heavy_in_flight() -> usize {
+    lock_queue().heavy_in_flight
 }
 
 static WORKER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -179,6 +203,7 @@ struct QueueState {
     /// skipped by `pop_next_for` until its guard drops.
     in_flight: [usize; PRIORITY_BUCKETS],
     interactive_in_flight: usize,
+    heavy_in_flight: usize,
     scheduled: HashSet<(String, i64)>,
     dropped: u64,
     retries: u64,
@@ -191,6 +216,7 @@ impl QueueState {
             delayed: Vec::new(),
             in_flight: [0; PRIORITY_BUCKETS],
             interactive_in_flight: 0,
+            heavy_in_flight: 0,
             scheduled: HashSet::new(),
             dropped: 0,
             retries: 0,
@@ -231,24 +257,37 @@ impl QueueState {
             if let Some(job) = self.jobs[ThumbPriority::Interactive.index()].pop_front() {
                 self.in_flight[ThumbPriority::Interactive.index()] += 1;
                 self.interactive_in_flight += 1;
+                if is_heavy_thumbnail_job(&job) {
+                    self.heavy_in_flight += 1;
+                }
                 return Some(job);
             }
             return None;
         }
         let cap_interactive_active = self.interactive_in_flight > 0;
+        let heavy_cap = if low_memory() { 1 } else { HEAVY_BACKGROUND_CAP };
         for bucket in &mut self.jobs[1..] {
-            if let Some(job) = bucket.front() {
-                if self.in_flight[job.priority.index()]
-                    >= bucket_cap(job.priority, cap_interactive_active)
-                {
-                    continue;
-                }
-            } else {
+            if bucket.is_empty()
+                || self.in_flight[bucket[0].priority.index()]
+                    >= bucket_cap(bucket[0].priority, cap_interactive_active)
+            {
                 continue;
             }
-            if let Some(job) = bucket.pop_front() {
-                self.in_flight[job.priority.index()] += 1;
-                return Some(job);
+            // Skip heavy jobs at their concurrency cap instead of letting them
+            // head-of-line block lighter JPEG jobs in the same bucket.
+            let eligible = bucket.iter().position(|job| {
+                self.in_flight[job.priority.index()]
+                    < bucket_cap(job.priority, cap_interactive_active)
+                    && (!is_heavy_thumbnail_job(job) || self.heavy_in_flight < heavy_cap)
+            });
+            if let Some(index) = eligible {
+                if let Some(job) = bucket.remove(index) {
+                    self.in_flight[job.priority.index()] += 1;
+                    if is_heavy_thumbnail_job(&job) {
+                        self.heavy_in_flight += 1;
+                    }
+                    return Some(job);
+                }
             }
         }
         None
@@ -651,6 +690,7 @@ fn next_job_timeout(role: WorkerRole, timeout: Duration) -> Option<ThumbnailJob>
 struct ScheduledGuard {
     key: (String, i64),
     priority: ThumbPriority,
+    heavy: bool,
 }
 
 impl Drop for ScheduledGuard {
@@ -659,6 +699,9 @@ impl Drop for ScheduledGuard {
         state.scheduled.remove(&self.key);
         let index = self.priority.index();
         state.in_flight[index] = state.in_flight[index].saturating_sub(1);
+        if self.heavy {
+            state.heavy_in_flight = state.heavy_in_flight.saturating_sub(1);
+        }
         if self.priority == ThumbPriority::Interactive {
             state.interactive_in_flight = state.interactive_in_flight.saturating_sub(1);
         }
@@ -832,8 +875,11 @@ fn worker(app: AppHandle, role: WorkerRole) {
         if job.priority != ThumbPriority::Interactive {
             let mut defer = false;
             if crate::t_sqlite::background_writes_paused() {
+                WAL_PAUSED_DEFERRALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // Park on the pacing signal while holding the job instead of
+                // re-inserting it into the queue on every worker tick.
                 let resumed = crate::t_background_pacer::wait_while_background_paused(
-                    Duration::from_millis(250),
+                    Duration::from_millis(500),
                 );
                 if !resumed || crate::t_sqlite::background_writes_paused() {
                     defer = true;
@@ -853,8 +899,9 @@ fn worker(app: AppHandle, role: WorkerRole) {
             }
         }
         let job_priority = job.priority;
+        let job_heavy = is_heavy_thumbnail_job(&job);
         let retry_job = job.clone();
-        let guard = ScheduledGuard { key: job.key(), priority: job_priority };
+        let guard = ScheduledGuard { key: job.key(), priority: job_priority, heavy: job_heavy };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process_job(job)
         }));
@@ -1221,7 +1268,7 @@ mod tests {
         assert!(state.pop_next_for(true).is_none(), "interactive worker only sees its own bucket");
         // Dropping one guard frees a slot.
         {
-            let guard = ScheduledGuard { key: ("lib".into(), 1), priority: ThumbPriority::ScanRefresh };
+            let guard = ScheduledGuard { key: ("lib".into(), 1), priority: ThumbPriority::ScanRefresh, heavy: false };
             drop(guard);
         }
         // Guard already dropped its in_flight entry; the pop below would now
