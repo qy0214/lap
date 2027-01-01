@@ -1126,6 +1126,7 @@ const slideShowIntervalMenuItems = computed(() => {
         emit('update:slideShowIntervalIndex', index);
       } else {
         config.settings.slideShowInterval = index;
+        void tauriEmit('settings-slideShowInterval-changed', index);
       }
     },
   }));

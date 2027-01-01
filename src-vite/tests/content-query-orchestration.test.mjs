@@ -602,3 +602,12 @@ test('settings maintenance confirm dialogs are permitted by the Tauri ACL', () =
     assert.match(body, /await ask\(/, `${fn} must confirm through plugin-dialog`);
   }
 });
+
+test('settings changes broadcast the events consumed by the main window', () => {
+  const viewer = readFileSync(new URL('../src/components/MediaViewer.vue', import.meta.url), 'utf8');
+  assert.match(viewer, /void tauriEmit\('settings-slideShowInterval-changed', index\)/);
+
+  const apps = readFileSync(new URL('../src/components/ExternalAppsDialog.vue', import.meta.url), 'utf8');
+  assert.match(apps, /void tauriEmit\('settings-externalApps-changed', externalApps\)/);
+  assert.match(apps, /void tauriEmit\('settings-externalApps-changed', config\.settings\.externalApps\)/);
+});

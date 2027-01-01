@@ -89,6 +89,7 @@
 import { MAX_EXTERNAL_APPS } from '@/common/constants';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { emit as tauriEmit } from '@tauri-apps/api/event';
 import { useI18n } from 'vue-i18n';
 import { getExternalAppDisplayName } from '@/common/api';
 import { config } from '@/common/config';
@@ -173,11 +174,13 @@ async function selectExternalApp(kind: ExternalAppKind) {
   const app = { id: `${kind}:${result}`, name: displayName, path: result };
   group.apps.push(app);
   if (!group.defaultId) group.defaultId = app.id;
+  void tauriEmit('settings-externalApps-changed', externalApps);
 }
 
 function setDefaultExternalApp(kind: ExternalAppKind, id: string) {
   config.settings.externalApps[kind].defaultId = id;
   selectedAppId.value = id;
+  void tauriEmit('settings-externalApps-changed', config.settings.externalApps);
 }
 
 function removeExternalApp(kind: ExternalAppKind, id: string) {
@@ -185,5 +188,6 @@ function removeExternalApp(kind: ExternalAppKind, id: string) {
   group.apps = group.apps.filter((app: any) => app.id !== id);
   if (group.defaultId === id) group.defaultId = group.apps[0]?.id || null;
   if (selectedAppId.value === id) selectedAppId.value = group.defaultId || null;
+  void tauriEmit('settings-externalApps-changed', config.settings.externalApps);
 }
 </script>
