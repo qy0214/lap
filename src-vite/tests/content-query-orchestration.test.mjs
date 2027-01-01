@@ -581,3 +581,24 @@ test('grid view terminates its layout worker and seeks time buckets by binary se
   assert.doesNotMatch(viteConfig, /__dirname/);
   assert.match(viteConfig, /fileURLToPath\(new URL\('\.\/src', import\.meta\.url\)\)/);
 });
+
+test('settings maintenance confirm dialogs are permitted by the Tauri ACL', () => {
+  const caps = JSON.parse(
+    readFileSync(new URL('../../src-tauri/capabilities/default.json', import.meta.url), 'utf8')
+  );
+  assert.ok(caps.windows.includes('settings'), 'settings window must receive the default capability');
+  assert.ok(caps.permissions.includes('dialog:default'));
+  // tauri-plugin-dialog 2.8.x removed allow-ask from its default set; the
+  // frontend still ships 2.6.0, whose ask() invokes plugin:dialog|ask.
+  assert.ok(caps.permissions.includes('dialog:allow-ask'));
+  assert.ok(caps.permissions.includes('dialog:allow-confirm'));
+
+  const settings = readFileSync(new URL('../src/views/Settings.vue', import.meta.url), 'utf8');
+  assert.match(settings, /import \{ ask \} from '@tauri-apps\/plugin-dialog';/);
+  for (const fn of ['applyPrune', 'clearThumbnails', 'optimizeCatalogDatabase']) {
+    const start = settings.indexOf(`async function ${fn}`);
+    assert.ok(start >= 0, `${fn} must exist`);
+    const body = settings.slice(start, start + 700);
+    assert.match(body, /await ask\(/, `${fn} must confirm through plugin-dialog`);
+  }
+});
