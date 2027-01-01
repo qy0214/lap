@@ -2187,6 +2187,15 @@ export async function getIndexRecoveryInfo(albumId) {
   return null;
 }
 
+export async function getScanResumeState(albumId) {
+  try {
+    return await invoke('get_scan_resume_state', { albumId });
+  } catch (error) {
+    console.error('getScanResumeState error:', error);
+  }
+  return null;
+}
+
 // listen index progress
 export async function listenIndexProgress(callback) {
   return await listen('index_progress', callback);

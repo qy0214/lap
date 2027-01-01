@@ -310,7 +310,7 @@ import { useReorderCursor,
 import { getAlbumQueueIndex, getAlbumScanState } from '@/common/scanStatus';
 import { getAllAlbums, getAlbumVisibleCounts, getAllAlbumFolders, reorderAlbums, addAlbum, editAlbum, removeAlbum, getDragPayload, isDirectoryAccessible,
          fetchFolder, expandFinalFolder, getFileThumbById,
-         getAlbum, checkAlbumAccessibility, cancelIndexing as cancelIndexingApi, getIndexRecoveryInfo, listenIndexFinished, recountAlbum } from '@/common/api';
+         getAlbum, checkAlbumAccessibility, cancelIndexing as cancelIndexingApi, getIndexRecoveryInfo, getScanResumeState, listenIndexFinished, recountAlbum } from '@/common/api';
 import { Album, Folder } from '@/common/types';
 import { useAlbumSelectionProvider, SelectionSource } from '@/composables/useAlbumSelection';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
@@ -901,6 +901,8 @@ const handleImportComplete = async () => {
 const getMoreMenuItems = async (album: any) => {
   const isAccessible = await refreshAlbumAccess(album);
   const canCancelScan = isAlbumQueued(album.id) || isAlbumPaused(album.id);
+  const resumeState = canCancelScan ? null : await getScanResumeState(album.id);
+  const canResumeScan = Boolean(resumeState && Number(resumeState.processedFiles || 0) > 0);
   return [
     {
       label: localeMsg.value.menu.album.edit,
@@ -908,7 +910,8 @@ const getMoreMenuItems = async (album: any) => {
       action: () => openAlbumEdit(album.id)
     },
     {
-      label: canCancelScan ? t('search.index.cancel') : t('menu.album.scan'),
+      label: canCancelScan ? t('search.index.cancel')
+        : canResumeScan ? t('face_index.resume') : t('menu.album.scan'),
       icon: canCancelScan ? IconUpdateOff : IconUpdate,
       disabled: !isAccessible && !canCancelScan,
       action: () => canCancelScan ? clickCancelIndexAlbum(album.id) : startAccessibleAlbumScan(album.id)

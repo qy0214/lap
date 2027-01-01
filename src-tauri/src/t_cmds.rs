@@ -972,6 +972,28 @@ pub fn index_album(
     Ok(())
 }
 
+/// Return the durable file-level scan cursor for an album, if any. The UI can
+/// use this to surface a resume action after a cancelled or interrupted scan.
+#[tauri::command(async)]
+pub fn get_scan_resume_state(
+    album_id: i64,
+) -> Result<Option<crate::t_scan_resume::ScanResumeInfo>, String> {
+    let library_id = t_config::current_library_id()?;
+    let Some(state) = crate::t_scan_resume::load(&library_id, album_id) else {
+        return Ok(None);
+    };
+    Ok(Some(crate::t_scan_resume::ScanResumeInfo {
+        processed_files: state
+            .dir_resume
+            .values()
+            .map(|dir| dir.processed_files.len() as u64)
+            .sum(),
+        total_files: state.total_files,
+        phase: state.phase,
+        updated_at: state.updated_at,
+    }))
+}
+
 /// cancel indexing
 #[tauri::command(async)]
 pub fn cancel_indexing(state: State<IndexCancellation>, album_id: i64) -> Result<(), String> {

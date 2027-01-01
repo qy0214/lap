@@ -59,6 +59,64 @@ pub fn set_xmp_import_enabled(enabled: bool) {
     XMP_IMPORT_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
+/// True only when an XMP sidecar exists and is newer than the catalog's last
+/// successful scan of the image (`last_scan_time_ms` in milliseconds).
+///
+/// Folder sync used to force a full re-parse of every existing file whenever
+/// XMP import was enabled, so incremental scans degenerated into full scans.
+/// A 1s tolerance avoids false positives from coarse filesystem mtime
+/// granularity when sidecar and image are written together.
+pub fn sidecar_newer_than(image_path: &Path, last_scan_time_ms: i64) -> bool {
+    let Some(sidecar) = find_xmp_sidecar(image_path) else {
+        return false;
+    };
+    let Ok(modified) = fs::metadata(&sidecar).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    let sidecar_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+    if last_scan_time_ms <= 0 {
+        return true;
+    }
+    sidecar_ms > last_scan_time_ms.saturating_add(1_000)
+}
+
+#[cfg(test)]
+mod sidecar_freshness_tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_newer_than_honors_scan_time() {
+        let dir = std::env::temp_dir().join(format!("lap-xmp-fresh-{}-{}", std::process::id(), unique()));
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("photo.jpg");
+        let sidecar = dir.join("photo.xmp");
+        fs::write(&image, b"jpg").unwrap();
+        fs::write(&sidecar, b"<x:xmpmeta/>").unwrap();
+        let sidecar_ms = fs::metadata(&sidecar)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!(sidecar_newer_than(&image, sidecar_ms - 10_000));
+        assert!(!sidecar_newer_than(&image, sidecar_ms + 10_000));
+        assert!(sidecar_newer_than(&image, 0));
+        fs::remove_file(&sidecar).unwrap();
+        assert!(!sidecar_newer_than(&image, sidecar_ms - 10_000));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn unique() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
 pub use super::model::{XmpMetadata, XmpImportMode};
 
 

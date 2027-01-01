@@ -4101,6 +4101,7 @@ fn sync_folder_direct_files(
                 if is_cancelled() {
                     return Ok(FolderSyncOutcome::default());
                 }
+                let current_inode = file_id(path);
                 let metadata = fs::metadata(file_path_str).ok();
                 let full_path = file_path_str.to_string();
                 let snapshot_row = snapshot.rows_by_name.get(&file_name);
@@ -4108,10 +4109,11 @@ fn sync_folder_direct_files(
                     !row.metadata_pending
                         && !row.cloud_only
                         && row.file_type == ftype
-                        // Records missing an inode need the full path to re-establish
-                        // identity after a Relink, and legacy JPEG/video metadata
-                        // probes are performed once by the full existing-file path.
-                        && row.inode.is_some()
+                        // A record with a missing inode can still take the fast
+                        // path when the inode is unobtainable; when it is
+                        // obtainable, ExistingUnchanged backfills it without a
+                        // full metadata re-parse.
+                        && (row.inode.is_some() || current_inode.is_none())
                         && !(ftype == 1
                             && crate::t_image::is_jpeg_path(file_path_str)
                             && row.motion_photo_offset.is_none())
@@ -4127,7 +4129,15 @@ fn sync_folder_direct_files(
                                     == systemtime_to_timestamp(meta.modified().ok()).unwrap_or(0)
                         })
                 });
-                let needs_full_existing_refresh = crate::metadata::xmp::is_xmp_import_enabled()
+                // With XMP import enabled, only re-parse files whose sidecar
+                // actually changed since the last scan. Previously every
+                // existing file was forcibly sent through the full path,
+                // defeating incremental scans entirely.
+                let needs_full_existing_refresh = (crate::metadata::xmp::is_xmp_import_enabled()
+                    && crate::metadata::xmp::sidecar_newer_than(
+                        Path::new(file_path_str),
+                        snapshot_row.map_or(0, |row| row.last_scan_time),
+                    ))
                     || snapshot_row.is_some_and(|row| {
                         row.comments_missing
                             && Path::new(file_path_str)
@@ -4142,6 +4152,8 @@ fn sync_folder_direct_files(
                     writer.push(crate::t_sqlite::folder_sync::FolderWrite::ExistingUnchanged {
                         id: row.id,
                         last_scan_time: scan_time,
+                        inode: current_inode.filter(|inode| *inode > 0 && row.inode.is_none())
+                            .map(|inode| inode as i64),
                     });
                     if row.album_visible
                         && !dimensions_excluded(
@@ -6005,6 +6017,34 @@ fn index_single_file(
     }
 }
 
+/// Persist the file-level resume cursor. Called every 64 files and after each
+/// directory so cancelling or crashing cannot lose more than a small batch.
+fn persist_scan_resume(
+    resume_state: &mut crate::t_scan_resume::ScanResumeState,
+    resume_path: Option<&PathBuf>,
+    completed_dirs: &HashMap<String, i64>,
+    pending_dirs: &[(PathBuf, Option<usize>)],
+    directory_counts: &HashMap<String, crate::t_sqlite::FolderScanCounts>,
+    folder_subfolder_states: &[FolderSubfolderState],
+    traversal_errors: bool,
+    sync_counts: bool,
+) {
+    let Some(path) = resume_path else { return };
+    resume_state.completed_dirs = completed_dirs.clone();
+    resume_state.pending_dirs = pending_dirs
+        .iter()
+        .map(|(dir, _)| dir.to_string_lossy().to_string())
+        .collect();
+    resume_state.traversal_errors = traversal_errors;
+    if sync_counts {
+        resume_state.directory_counts = directory_counts.clone();
+        resume_state.folder_subfolder_states = folder_subfolder_states.to_vec();
+    }
+    if let Err(error) = resume_state.save_to(path) {
+        crate::t_log::lap_warn!("Failed to save scan resume state: {error}");
+    }
+}
+
 pub async fn index_album_worker(
     app_handle: &tauri::AppHandle,
     cancellation_token: Arc<Mutex<HashMap<i64, bool>>>,
@@ -6039,6 +6079,12 @@ pub async fn index_album_worker(
     let current_scan_time = Utc::now().timestamp_millis();
     let previous_indexed = album.indexed.unwrap_or(0);
     let previous_total = album.total.unwrap_or(0);
+    let resume_state = crate::t_scan_resume::load(&scan_library_id, album_id)
+        .filter(|state| state.is_valid_for(&scan_library_id, album_id, &album.path));
+    let resume_path = crate::t_scan_resume::state_path(&scan_library_id, album_id).ok();
+    let initial_done = resume_state.as_ref().map(|state| {
+        state.dir_resume.values().map(|dir| dir.processed_files.len() as u64).sum::<u64>()
+    }).unwrap_or(0);
     if !directory_accessible(&album.path) {
         app_handle
             .emit(
@@ -6065,31 +6111,37 @@ pub async fn index_album_worker(
         return Ok(());
     }
 
-    // Never persist a partial pre-count when cancellation interrupts traversal.
-    let counts = count_folder_files_cancellable(&album.path, album.file_types, &album.excluded_folders, album.small_image_filter,
-        || cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)));
-    let Some((_folders, image_count, _image_size, video_count, _video_size, scan_total, scan_total_size)) = counts else {
-        app_handle.emit("index_finished", FinishedPayload {
-            library_id: scan_library_id.clone(),
-            metadata_failed: metadata_failures.count(),
-            album_id,
-            phase: "discovering".to_string(),
-            indexed: previous_indexed,
-            processed: previous_indexed,
-            search_ready: previous_indexed,
-            total: previous_total,
-            search_total: previous_total,
-            skipped: album.skipped_count.unwrap_or(0),
-            skipped_size: album.skipped_size.unwrap_or(0),
-            failed: album.failed_count.unwrap_or(0),
-            failed_size: album.failed_size.unwrap_or(0),
-            scan_total: previous_total,
-            scan_total_size: 0,
-        }).map_err(|e| e.to_string())?;
-        return Ok(());
+    // A resumed scan already knows the album-wide pre-count from its durable
+    // sidecar. Re-walking the whole tree here would undo the benefit of
+    // resuming from a file-level cursor.
+    let (total_files, search_total, scan_total, scan_total_size) = if let Some(state) = &resume_state {
+        (state.total_files, state.search_total, state.scan_total, state.scan_total_size)
+    } else {
+        // Never persist a partial pre-count when cancellation interrupts traversal.
+        let counts = count_folder_files_cancellable(&album.path, album.file_types, &album.excluded_folders, album.small_image_filter,
+            || cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true)));
+        let Some((_folders, image_count, _image_size, video_count, _video_size, scan_total, scan_total_size)) = counts else {
+            app_handle.emit("index_finished", FinishedPayload {
+                library_id: scan_library_id.clone(),
+                metadata_failed: metadata_failures.count(),
+                album_id,
+                phase: "discovering".to_string(),
+                indexed: previous_indexed,
+                processed: previous_indexed,
+                search_ready: previous_indexed,
+                total: previous_total,
+                search_total: previous_total,
+                skipped: album.skipped_count.unwrap_or(0),
+                skipped_size: album.skipped_size.unwrap_or(0),
+                failed: album.failed_count.unwrap_or(0),
+                failed_size: album.failed_size.unwrap_or(0),
+                scan_total: previous_total,
+                scan_total_size: 0,
+            }).map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        (image_count + video_count, image_count, scan_total, scan_total_size)
     };
-    let total_files = image_count + video_count;
-    let search_total = image_count;
 
     // 3. Emit start progress
     let tracker = Arc::new(Mutex::new(ProgressTracker::new(
@@ -6097,10 +6149,15 @@ pub async fn index_album_worker(
         album_id,
         total_files,
         search_total,
-        0,
+        initial_done,
         scan_total,
         scan_total_size,
     )));
+    with_progress_tracker(&tracker, |tracker| {
+        tracker.modify(|snapshot| {
+            snapshot.processed = initial_done;
+        });
+    });
     with_progress_tracker(&tracker, ProgressTracker::emit_now);
 
     // 4. Traverse and index. Each finished directory is checkpointed so an
@@ -6110,10 +6167,40 @@ pub async fn index_album_worker(
         crate::t_config::current_library_id().ok().as_deref() == Some(scan_library_id.as_str())
     };
     let mut traversal_errors = false;
-    let mut folder_subfolder_states: Vec<FolderSubfolderState> = Vec::new();
-    let mut directory_counts = HashMap::<String, crate::t_sqlite::FolderScanCounts>::new();
+    let mut folder_subfolder_states: Vec<FolderSubfolderState> = resume_state.as_ref()
+        .map(|state| state.folder_subfolder_states.clone())
+        .unwrap_or_default();
+    let mut directory_counts = resume_state.as_ref()
+        .map(|state| state.directory_counts.clone())
+        .unwrap_or_default();
     let mut completed_dirs = crate::t_sqlite::AlbumScanCheckpoint::load(album_id).unwrap_or_default();
-    let mut pending_dirs: Vec<(PathBuf, Option<usize>)> = vec![(PathBuf::from(&album.path), None)];
+    let mut pending_dirs: Vec<(PathBuf, Option<usize>)> = if let Some(state) = &resume_state {
+        state.pending_dirs.iter().map(|path| {
+            let parent = Path::new(path).parent().and_then(|parent| {
+                folder_subfolder_states
+                    .iter()
+                    .position(|item| item.path == parent.to_string_lossy().as_ref())
+            });
+            (PathBuf::from(path), parent)
+        }).collect()
+    } else {
+        vec![(PathBuf::from(&album.path), None)]
+    };
+    let mut resume_state = resume_state.unwrap_or_else(|| {
+        crate::t_scan_resume::ScanResumeState::new(
+            &scan_library_id,
+            album_id,
+            &album.path,
+            total_files,
+            search_total,
+            scan_total,
+            scan_total_size,
+            completed_dirs.clone(),
+            current_scan_time,
+        )
+    });
+    resume_state.completed_dirs = completed_dirs.clone();
+    resume_state.traversal_errors = traversal_errors;
     let mut backlog_jobs: Vec<crate::t_thumb_queue::ThumbnailJob> = Vec::new();
     while let Some((directory, parent_index)) = pending_dirs.pop() {
         if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true))
@@ -6174,24 +6261,63 @@ pub async fn index_album_worker(
                 crate::t_log::lap_warn!("Failed to keep scanned files in album {album_id}: {error}");
             }
         }
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) => {
-                crate::t_log::lap_warn!("Album directory unreadable for {}: {}", directory_path, error);
-                traversal_errors = true;
-                let counts = directory_counts.entry(directory_path.clone()).or_default();
-                counts.failed_count += 1;
-                with_progress_tracker(&tracker, |tracker| {
-                    tracker.modify(|snapshot| {
-                        snapshot.failed += 1;
+        // A completed directory is never enumerated again: its child
+        // directories come from the durable sidecar (or from checkpoints for
+        // legacy sidecars), so incremental scans only read new/changed folders.
+        let entries = if already_completed {
+            None
+        } else {
+            match fs::read_dir(&directory) {
+                Ok(entries) => Some(entries),
+                Err(error) => {
+                    crate::t_log::lap_warn!("Album directory unreadable for {}: {}", directory_path, error);
+                    traversal_errors = true;
+                    let counts = directory_counts.entry(directory_path.clone()).or_default();
+                    counts.failed_count += 1;
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.failed += 1;
+                        });
+                        tracker.maybe_emit();
                     });
-                    tracker.maybe_emit();
-                });
-                continue;
+                    continue;
+                }
             }
         };
         let mut child_dirs: Vec<PathBuf> = Vec::new();
-        for entry_result in entries {
+        if already_completed {
+            let mut children = resume_state
+                .subdirs(&directory_path)
+                .iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>();
+            if children.is_empty() {
+                // Legacy directory-level checkpoints have no persisted subdir
+                // list. Rediscover only child directories that already carry
+                // their own checkpoint so their files stay marked seen.
+                if let Ok(legacy_entries) = fs::read_dir(&directory) {
+                    for legacy_entry in legacy_entries.flatten() {
+                        let path = legacy_entry.path();
+                        if legacy_entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+                            && !is_fs_entry_hidden(&legacy_entry)
+                            && !is_own_cache_directory(&path)
+                            && !album.excludes_path(&path)
+                            && completed_dirs.contains_key(&path.to_string_lossy().to_string())
+                        {
+                            children.push(path);
+                        }
+                    }
+                }
+            }
+            child_dirs = children;
+        }
+        let processed_files = resume_state
+            .processed_files(&directory_path)
+            .into_iter()
+            .map(str::to_string)
+            .collect::<std::collections::HashSet<String>>();
+        let mut files_done_in_dir = 0usize;
+        for entry_result in entries.into_iter().flatten() {
             if cancellation_token.lock().map_or(true, |flags| flags.get(&album_id) == Some(&true))
                 || !library_active()
             {
@@ -6268,6 +6394,20 @@ pub async fn index_album_worker(
                     });
                     continue;
                 }
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                if processed_files.contains(&file_name) {
+                    // Already indexed by the interrupted run; keep progress
+                    // totals consistent without re-parsing the file.
+                    with_progress_tracker(&tracker, |tracker| {
+                        tracker.modify(|snapshot| {
+                            snapshot.discovered += 1;
+                            snapshot.processed += 1;
+                            snapshot.current_size += file_size;
+                        });
+                        tracker.maybe_emit();
+                    });
+                    continue;
+                }
                 if skip_excluded_image(&album, &path_str, ftype)?.is_some() {
                     continue;
                 }
@@ -6290,6 +6430,7 @@ pub async fn index_album_worker(
                         });
                         tracker.maybe_emit();
                     });
+                    resume_state.mark_file_processed(&directory_path, &file_name);
                     continue;
                 }
 
@@ -6328,6 +6469,7 @@ pub async fn index_album_worker(
                             });
                             tracker.maybe_emit();
                         });
+                        resume_state.mark_file_processed(&directory_path, &file_name);
                         continue;
                     }
                     if let Some(task) = outcome.task {
@@ -6372,6 +6514,20 @@ pub async fn index_album_worker(
                         tracker.maybe_emit();
                     });
                 }
+                resume_state.mark_file_processed(&directory_path, &file_name);
+                files_done_in_dir += 1;
+                if files_done_in_dir.is_multiple_of(64) {
+                    persist_scan_resume(
+                        &mut resume_state,
+                        resume_path.as_ref(),
+                        &completed_dirs,
+                        &pending_dirs,
+                        &directory_counts,
+                        &folder_subfolder_states,
+                        traversal_errors,
+                        false,
+                    );
+                }
             } else if !is_ignored_scan_sidecar(&entry_path) {
                 let counts = directory_counts.entry(directory_path.clone()).or_default();
                 counts.skipped_count += 1;
@@ -6389,10 +6545,15 @@ pub async fn index_album_worker(
         if is_cancelled {
             break;
         }
+        let child_paths = child_dirs
+            .iter()
+            .map(|dir| dir.to_string_lossy().to_string())
+            .collect::<Vec<_>>();
         for child in child_dirs {
             pending_dirs.push((child, Some(directory_index)));
         }
         if !already_completed {
+            resume_state.mark_subdirs(&directory_path, child_paths);
             match crate::t_sqlite::AlbumScanCheckpoint::mark(album_id, &directory_path, dir_modified) {
                 Ok(()) => {
                     completed_dirs.insert(directory_path, dir_modified);
@@ -6402,6 +6563,16 @@ pub async fn index_album_worker(
                 }
             }
         }
+        persist_scan_resume(
+            &mut resume_state,
+            resume_path.as_ref(),
+            &completed_dirs,
+            &pending_dirs,
+            &directory_counts,
+            &folder_subfolder_states,
+            traversal_errors,
+            true,
+        );
     }
 
     if !backlog_jobs.is_empty() {
@@ -6418,6 +6589,21 @@ pub async fn index_album_worker(
         .lock()
         .map_or(true, |flags| flags.get(&album_id) == Some(&true));
     let scan_complete = !is_cancelled && !scan_failed;
+    // Keep both checkpoints on cancellation or partial traversal errors so the
+    // next explicit scan resumes from the exact next file instead of restarting.
+    if !scan_complete || traversal_errors {
+        resume_state.phase = final_snapshot.phase().to_string();
+        persist_scan_resume(
+            &mut resume_state,
+            resume_path.as_ref(),
+            &completed_dirs,
+            &pending_dirs,
+            &directory_counts,
+            &folder_subfolder_states,
+            traversal_errors,
+            true,
+        );
+    }
     let (merged_count, _merged_size) = crate::t_cmds::with_current_library(
         &scan_library_id,
         || -> Result<(u64, u64), String> {
@@ -6430,8 +6616,11 @@ pub async fn index_album_worker(
 
             // Delete files that are in DB but not in file system (Mark-and-Sweep)
             if scan_complete {
-                if let Err(error) = crate::t_sqlite::AlbumScanCheckpoint::clear(album_id) {
-                    crate::t_log::lap_warn!("Failed to clear scan checkpoint for album {album_id}: {error}");
+                if !traversal_errors {
+                    if let Err(error) = crate::t_sqlite::AlbumScanCheckpoint::clear(album_id) {
+                        crate::t_log::lap_warn!("Failed to clear scan checkpoint for album {album_id}: {error}");
+                    }
+                    crate::t_scan_resume::clear(&scan_library_id, album_id);
                 }
                 if let Err(error) = AFolder::ensure_subfolder_states(album_id, &folder_subfolder_states) {
                     crate::t_log::lap_warn!(

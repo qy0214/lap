@@ -22,6 +22,7 @@ mod t_thumb_queue;
 mod t_background_pacer;
 mod t_log;
 mod t_scan_timing;
+mod t_scan_resume;
 mod t_xmp_queue;
 mod t_ai_png;
 mod t_batch_rename;
@@ -901,6 +902,7 @@ pub async fn run() {
             t_cmds::index_album,
             t_cmds::cancel_indexing,
             t_cmds::get_index_recovery_info,
+            t_cmds::get_scan_resume_state,
             // folder
             t_cmds::select_folder,
             t_cmds::fetch_folder,

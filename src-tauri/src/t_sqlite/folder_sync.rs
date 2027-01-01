@@ -118,7 +118,7 @@ pub(crate) fn build_new_file(
 #[allow(dead_code)]
 pub(crate) enum FolderWrite {
     New(Box<AFile>),
-    ExistingUnchanged { id: i64, last_scan_time: i64 },
+    ExistingUnchanged { id: i64, last_scan_time: i64, inode: Option<i64> },
     Rename { id: i64, file_path: String, last_scan_time: i64 },
     Delete { id: i64 },
 }
@@ -234,11 +234,15 @@ impl FolderCatalogWriter {
                 FolderWrite::ExistingUnchanged {
                     id,
                     last_scan_time,
+                    inode,
                 } => {
                     let changed = tx
                         .execute(
-                            "UPDATE afiles SET last_scan_time = ?1 WHERE id = ?2",
-                            params![last_scan_time, id],
+                            "UPDATE afiles
+                             SET last_scan_time = ?1,
+                                 inode = COALESCE(inode, ?3)
+                             WHERE id = ?2",
+                            params![last_scan_time, id, inode],
                         )
                         .map_err(|e| e.to_string())?;
                     outcome.marked_seen += changed;
@@ -466,6 +470,7 @@ mod tests {
         writer.push(FolderWrite::ExistingUnchanged {
             id: existing_id,
             last_scan_time: 6000,
+            inode: None,
         });
         let outcome = writer.flush_batch().unwrap();
         assert_eq!(outcome.marked_seen, 1);

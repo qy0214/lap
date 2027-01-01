@@ -630,3 +630,24 @@ test('settings changes broadcast the events consumed by the main window', () => 
   assert.match(apps, /void tauriEmit\('settings-externalApps-changed', externalApps\)/);
   assert.match(apps, /void tauriEmit\('settings-externalApps-changed', config\.settings\.externalApps\)/);
 });
+
+test('album scan persists a file-level resume cursor and exposes a resume action', () => {
+  const api = readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
+  assert.match(api, /invoke\('get_scan_resume_state', \{ albumId \}\)/);
+
+  const albumList = readFileSync(new URL('../src/components/AlbumList.vue', import.meta.url), 'utf8');
+  assert.match(albumList, /getScanResumeState/);
+  assert.match(albumList, /canResumeScan \? t\('face_index\.resume'\)/);
+
+  const tCmds = readFileSync(new URL('../../src-tauri/src/t_cmds.rs', import.meta.url), 'utf8');
+  assert.match(tCmds, /pub fn get_scan_resume_state/);
+
+  const resume = readFileSync(new URL('../../src-tauri/src/t_scan_resume.rs', import.meta.url), 'utf8');
+  assert.match(resume, /RESUME_STATE_VERSION/);
+  assert.match(resume, /mark_file_processed/);
+
+  const utils = readFileSync(new URL('../../src-tauri/src/t_utils.rs', import.meta.url), 'utf8');
+  assert.match(utils, /persist_scan_resume\(/);
+  assert.match(utils, /if !traversal_errors \{\s*if let Err\(error\) = crate::t_sqlite::AlbumScanCheckpoint::clear/);
+  assert.doesNotMatch(utils, /let needs_full_existing_refresh = crate::metadata::xmp::is_xmp_import_enabled\(\)\s*\|\|/);
+});

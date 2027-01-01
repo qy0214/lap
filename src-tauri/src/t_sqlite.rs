@@ -352,7 +352,7 @@ pub struct AFolder {
     pub is_unscanned: bool,                    // computed for sidebar records, not a DB column
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderSubfolderState {
     pub path: String,
     pub created_at: Option<i64>,
@@ -555,7 +555,24 @@ impl AFolder {
         for (old_path, new_path) in &moves {
             tx.execute("UPDATE albums SET path=?3 WHERE id=?1 AND path=?2", params![album_id, old_path, new_path]).map_err(|e| e.to_string())?;
         }
+        // Checkpoint paths are absolute; a moved folder invalidates every
+        // saved directory cursor and the file-level resume sidecar.
+        let has_checkpoints: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'album_scan_checkpoints'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if has_checkpoints > 0 {
+            tx.execute(
+                "DELETE FROM album_scan_checkpoints WHERE album_id = ?1",
+                params![album_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::t_scan_resume::clear(&crate::t_config::current_library_id().unwrap_or_default(), album_id);
         bump_catalog_revision();
         Ok(())
     }
@@ -1190,7 +1207,7 @@ fn missing_folder_roots(mut missing_paths: Vec<String>) -> Vec<String> {
     roots
 }
 
-#[derive(Default, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderScanCounts {
     pub skipped_count: u64,
