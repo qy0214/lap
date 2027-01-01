@@ -28,6 +28,17 @@ pub struct TaskStats {
     /// Monotonic lower bound of the thumbnail phase (first start -> last done).
     pub wall_start: AtomicU64,
     pub wall_end: AtomicU64,
+    /// Sliding window (last REPORT_EVERY tasks) so progressive degradation is
+    /// visible immediately instead of being smeared over the whole app session.
+    pub window_start: AtomicU64,
+    pub window_thumb_us: AtomicU64,
+    pub window_lock_us: AtomicU64,
+    pub window_wait_us: AtomicU64,
+    /// Sub-phase breakdown of `thumb_us` for the real decode/store/queue path.
+    pub decode_us: AtomicU64,
+    pub avg_color_us: AtomicU64,
+    pub shard_put_us: AtomicU64,
+    pub upsert_queue_us: AtomicU64,
 }
 
 pub static TASK_STATS: LazyLock<TaskStats> = LazyLock::new(|| TaskStats {
@@ -38,6 +49,14 @@ pub static TASK_STATS: LazyLock<TaskStats> = LazyLock::new(|| TaskStats {
     lock_us: AtomicU64::new(0),
     wall_start: AtomicU64::new(0),
     wall_end: AtomicU64::new(0),
+    window_start: AtomicU64::new(0),
+    window_thumb_us: AtomicU64::new(0),
+    window_lock_us: AtomicU64::new(0),
+    window_wait_us: AtomicU64::new(0),
+    decode_us: AtomicU64::new(0),
+    avg_color_us: AtomicU64::new(0),
+    shard_put_us: AtomicU64::new(0),
+    upsert_queue_us: AtomicU64::new(0),
 });
 
 const REPORT_EVERY: u64 = 500;
@@ -82,27 +101,55 @@ pub fn now_us() -> u64 {
 /// closure via `add_lock_us` / `add_thumb_us`.
 pub fn record_task_done(permit_wait: Instant) {
     let stats = &*TASK_STATS;
-    stats.permit_wait_us.fetch_add(
-        permit_wait.elapsed().as_micros() as u64,
-        Ordering::Relaxed,
-    );
+    let wait_us = permit_wait.elapsed().as_micros() as u64;
+    stats.permit_wait_us.fetch_add(wait_us, Ordering::Relaxed);
+    stats.window_wait_us.fetch_add(wait_us, Ordering::Relaxed);
+    let now = now_us();
     stats
         .wall_start
-        .compare_exchange(0, now_us(), Ordering::Relaxed, Ordering::Relaxed)
+        .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed)
+        .ok();
+    stats
+        .window_start
+        .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed)
         .ok();
     let done = stats.done.fetch_add(1, Ordering::Relaxed) + 1;
-    stats.wall_end.store(now_us(), Ordering::Relaxed);
+    stats.wall_end.store(now, Ordering::Relaxed);
     if done.is_multiple_of(REPORT_EVERY) {
         report_thumbs();
+        stats.window_start.store(0, Ordering::Relaxed);
+        stats.window_thumb_us.store(0, Ordering::Relaxed);
+        stats.window_lock_us.store(0, Ordering::Relaxed);
+        stats.window_wait_us.store(0, Ordering::Relaxed);
     }
 }
 
 pub fn add_lock_us(us: u64) {
     TASK_STATS.lock_us.fetch_add(us, Ordering::Relaxed);
+    TASK_STATS.window_lock_us.fetch_add(us, Ordering::Relaxed);
 }
 
 pub fn add_thumb_us(us: u64) {
     TASK_STATS.thumb_us.fetch_add(us, Ordering::Relaxed);
+    TASK_STATS.window_thumb_us.fetch_add(us, Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy)]
+pub enum ThumbPhase {
+    Decode,
+    AvgColor,
+    ShardPut,
+    UpsertQueue,
+}
+
+pub fn add_thumb_phase_us(phase: ThumbPhase, us: u64) {
+    let target = match phase {
+        ThumbPhase::Decode => &TASK_STATS.decode_us,
+        ThumbPhase::AvgColor => &TASK_STATS.avg_color_us,
+        ThumbPhase::ShardPut => &TASK_STATS.shard_put_us,
+        ThumbPhase::UpsertQueue => &TASK_STATS.upsert_queue_us,
+    };
+    target.fetch_add(us, Ordering::Relaxed);
 }
 
 pub fn record_busy() {
@@ -126,9 +173,26 @@ fn report_thumbs() {
     let avg_thumb_ms = stats.thumb_us.load(Ordering::Relaxed) / done.max(1) / 1000;
     let avg_lock_ms = stats.lock_us.load(Ordering::Relaxed) / done.max(1) / 1000;
     let avg_wait_ms = stats.permit_wait_us.load(Ordering::Relaxed) / done.max(1) / 1000;
+    let win_start = stats.window_start.load(Ordering::Relaxed);
+    let win_ms = if win_start > 0 && end > win_start {
+        (end - win_start) / 1000
+    } else {
+        0
+    };
+    let window_rate = if win_ms > 0 {
+        REPORT_EVERY.checked_mul(1000).map_or(0, |scaled| scaled / win_ms)
+    } else {
+        0
+    };
+    let window_thumb_ms = stats.window_thumb_us.load(Ordering::Relaxed) / REPORT_EVERY / 1000;
+    let phase = |us: u64| us / done.max(1) / 1000;
     let busy = stats.busy.load(Ordering::Relaxed);
     append_line(&format!(
-        "[thumbs] done={done} wall={wall_ms}ms rate={rate}/s avg_thumb={avg_thumb_ms}ms avg_lock={avg_lock_ms}ms avg_permit_wait={avg_wait_ms}ms busy={busy}"
+        "[thumbs] done={done} wall={wall_ms}ms rate={rate}/s avg_thumb={avg_thumb_ms}ms avg_lock={avg_lock_ms}ms avg_permit_wait={avg_wait_ms}ms busy={busy} win_rate={window_rate}/s win_thumb={window_thumb_ms}ms decode={}ms avg_color={}ms shard_put={}ms upsert_queue={}ms",
+        phase(stats.decode_us.load(Ordering::Relaxed)),
+        phase(stats.avg_color_us.load(Ordering::Relaxed)),
+        phase(stats.shard_put_us.load(Ordering::Relaxed)),
+        phase(stats.upsert_queue_us.load(Ordering::Relaxed)),
     ));
 }
 

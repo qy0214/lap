@@ -1044,6 +1044,7 @@ impl AThumb {
             return Self::fetch_for_library(file_id, library_id);
         }
         let source_version = Self::failure_version(file_id, file_path, thumbnail_size, orientation, prefer_embedded_raw_thumbnail);
+        let decode_start = Instant::now();
         let mut athumb = match Self::new_for_library(
             file_id,
             file_path,
@@ -1070,6 +1071,10 @@ impl AThumb {
                 thumb_data_base64: None,
             },
         };
+        crate::t_scan_timing::add_thumb_phase_us(
+            crate::t_scan_timing::ThumbPhase::Decode,
+            u64::try_from(decode_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
 
         if source_version != Self::failure_version(file_id, file_path, thumbnail_size, orientation, prefer_embedded_raw_thumbnail) {
             return Err("Source changed during thumbnail generation".into());
@@ -1090,7 +1095,12 @@ impl AThumb {
             // in hand: the grid paints it instantly, before the image loads.
             if athumb.avg_color.is_none() {
                 if let Some(data) = athumb.thumb_data.as_deref() {
+                    let avg_color_start = Instant::now();
                     athumb.avg_color = compute_avg_color(data);
+                    crate::t_scan_timing::add_thumb_phase_us(
+                        crate::t_scan_timing::ThumbPhase::AvgColor,
+                        u64::try_from(avg_color_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    );
                 }
             }
             // Pixels now go straight to the sharded store via insert()
@@ -1106,10 +1116,20 @@ impl AThumb {
         // read-after-write round trip is needed to answer this request, and any
         // later read flushes the queue first (read-your-writes).
         let mut pending = athumb.clone();
+        let shard_start = Instant::now();
         if Self::store_thumb_pixels(library_id, &athumb)? {
             pending.thumb_data = None;
         }
+        crate::t_scan_timing::add_thumb_phase_us(
+            crate::t_scan_timing::ThumbPhase::ShardPut,
+            u64::try_from(shard_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+        let queue_start = Instant::now();
         queue_thumb_upsert(library_id, pending);
+        crate::t_scan_timing::add_thumb_phase_us(
+            crate::t_scan_timing::ThumbPhase::UpsertQueue,
+            u64::try_from(queue_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
         Ok(Some(Self::encode_output_bytes(athumb)))
     }
 

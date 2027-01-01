@@ -164,7 +164,8 @@ fn open_shard(path: &Path) -> Result<Connection, String> {
             last_used INTEGER NOT NULL,
             data BLOB NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS thumbs_lru ON thumbs(last_used);",
+         CREATE INDEX IF NOT EXISTS thumbs_lru ON thumbs(last_used);
+         CREATE INDEX IF NOT EXISTS thumbs_tier_lru ON thumbs(tier DESC, last_used ASC);",
     )
     .map_err(|e| format!("Failed to prepare thumb shard {}: {e}", path.display()))?;
     Ok(conn)
@@ -571,7 +572,7 @@ fn trim_shard(conn: &Connection, budget: i64) {
     // frequently scrolled 160/256 grid tiers stay warm under cache pressure.
     if let Ok(mut stmt) = conn.prepare(
         "SELECT key, tier, LENGTH(data) FROM thumbs \
-         ORDER BY CASE WHEN tier >= 1024 THEN 0 ELSE 1 END, last_used ASC",
+         ORDER BY tier DESC, last_used ASC",
     ) {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))

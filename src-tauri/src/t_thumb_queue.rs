@@ -304,6 +304,10 @@ static QUEUE: LazyLock<JobQueue> = LazyLock::new(|| {
 });
 static STARTED: Once = Once::new();
 static REFILL_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// Cooldown after a backfill read fails, so idle workers do not spin on
+/// `SQLITE_BUSY` and flood the catalog with retry transactions.
+static REFILL_RETRY_AT: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+const REFILL_FAILURE_COOLDOWN: Duration = Duration::from_millis(400);
 static FAILED_PREWARM: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub(crate) fn prewarm_failed(file_id: i64) -> bool {
@@ -483,6 +487,11 @@ pub(crate) fn persist_backlog(jobs: &[ThumbnailJob]) -> Result<(), String> {
 }
 
 fn refill_backlog() -> bool {
+    if let Ok(retry_at) = REFILL_RETRY_AT.lock() {
+        if retry_at.is_some_and(|until| Instant::now() < until) {
+            return false;
+        }
+    }
     let Ok(_guard) = REFILL_LOCK.try_lock() else {
         return false;
     };
@@ -496,10 +505,16 @@ fn refill_backlog() -> bool {
     let rows = match ThumbBackfill::take_batch(&library_id, capacity.min(REFILL_BATCH)) {
         Ok(rows) => rows,
         Err(error) => {
+            if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
+                *retry_at = Some(Instant::now() + REFILL_FAILURE_COOLDOWN);
+            }
             crate::t_log::lap_warn!("[thumb-queue] failed to read backfill queue: {error}");
             return false;
         }
     };
+    if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
+        *retry_at = None;
+    }
     if rows.is_empty() {
         return false;
     }
@@ -509,6 +524,16 @@ fn refill_backlog() -> bool {
         match AFile::get_thumb_file_info_batch(&file_ids) {
         Ok(infos) => infos,
         Err(error) => {
+            // take_batch already removed the rows; put them back so a transient
+            // busy catalog does not silently drop queued thumbnails.
+            if let Err(restore_error) = ThumbBackfill::insert_batch(&rows) {
+                crate::t_log::lap_warn!(
+                    "[thumb-queue] failed to restore backfill rows: {restore_error}"
+                );
+            }
+            if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
+                *retry_at = Some(Instant::now() + REFILL_FAILURE_COOLDOWN);
+            }
             crate::t_log::lap_warn!("[thumb-queue] failed to load backfill file info: {error}");
             return false;
         }

@@ -21,7 +21,7 @@ use base64::{Engine, engine::general_purpose};
 use chrono::{Datelike, TimeZone};
 use exif::{In, Tag, Value};
 use image::{GenericImageView, ImageFormat};
-use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
@@ -1468,8 +1468,13 @@ impl ThumbBackfill {
         if rows.is_empty() {
             return Ok(());
         }
-        let conn = open_conn()?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut conn = open_conn()?;
+        // BEGIN IMMEDIATE avoids SQLITE_BUSY_SNAPSHOT: a DEFERRED transaction
+        // that starts with a read cannot upgrade to a write once a concurrent
+        // catalog commit has advanced the WAL snapshot.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
                 .prepare(
@@ -1505,8 +1510,13 @@ impl ThumbBackfill {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let conn = open_conn()?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut conn = open_conn()?;
+        // BEGIN IMMEDIATE takes the write lock before the SELECT, so the
+        // subsequent DELETEs never fail with SQLITE_BUSY_SNAPSHOT under
+        // concurrent catalog commits and thumbnail upsert flushes.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let rows = {
             let mut stmt = tx
                 .prepare(
@@ -6469,6 +6479,39 @@ mod directory_scan_tests {
         assert_eq!(remaining.len(), 1);
         assert!(ThumbBackfill::take_batch("default", 10).unwrap().is_empty());
         assert_eq!(ThumbBackfill::take_batch("other", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn thumb_backfill_take_batch_survives_concurrent_wal_commits() {
+        let _fixture = Catalog::new();
+        let row = ThumbBackfillRow {
+            library_id: "default".to_string(),
+            file_id: 77,
+            album_id: 1,
+            kind: 0,
+            thumbnail_size: 512,
+            raw_mode: 0,
+            prefer_pair: false,
+            auto_bright: false,
+            orientation: 1,
+            invalidate: false,
+        };
+        ThumbBackfill::insert_batch(&[row]).unwrap();
+        // Hold a read snapshot on one connection while another commits a WAL
+        // write. A DEFERRED take_batch would fail with SQLITE_BUSY_SNAPSHOT
+        // when it upgrades from SELECT to DELETE; BEGIN IMMEDIATE avoids it.
+        let reader = open_conn().unwrap();
+        reader
+            .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM thumb_backfill_queue;")
+            .unwrap();
+        let writer = open_conn().unwrap();
+        writer
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS backfill_busy_probe(x); COMMIT;")
+            .unwrap();
+        let taken = ThumbBackfill::take_batch("default", 10).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].file_id, 77);
+        reader.execute_batch("ROLLBACK;").unwrap();
     }
 
     #[test]

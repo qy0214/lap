@@ -46,7 +46,7 @@
 | 元数据解析（EXIF/尺寸/RAW/视频） | 旧路径同步串行，阻塞 walk | 新文件/变更文件 | P0 | `ScanPipeline` 有界并行池（交互 1–4 线程，后台 1–2 线程），解析结果按索引保序落盘，取消后丢弃迟到的结果 | 取消时无未提交结果入库；并行度不超上限（单测覆盖） | **已落地** |
 | 断点续扫 | 每 64 文件全量重写 JSON 侧车；`traversal_errors` 曾误清断点 | 中断/崩溃恢复 | P1 | 目录级 checkpoint + 每目录一次 sidecar 持久化；路径迁移失效断点；`traversal_errors` 保留断点；`get_scan_resume_state` 与续扫入口 | 中断后重扫不重复处理已完成目录；侧车写入次数 = 目录数（+少量终态） | **已落地** |
 | 进度上报 | 预计数全树遍历 + 100ms/2% 事件合并 | 扫描 UI 响应 | P1 | 取消预计数，动态单调增长进度；沿用 `t_progress_coalescer` 合并与终态必达 | 进度不倒退、终态 total 准确；高并发 emit 不造成 WebView2 堆暴涨 | **已落地** |
-| 缩略图生成与队列 | 真实日志 `[thumbs]` 从 331/s 退化到 44/s，avg_thumb 133ms、avg_permit_wait 136ms；`ScanRefresh` 并发上限 4、WAL 512MB 硬暂停 | 导入后缩略图长尾、滚动白块 | P0 | 批量入库已减少 WAL 写放大与 revision 抖动；仍需：按源图像格式/像素数分档调度、交互优先与后台隔离、`ScanRefresh` 在 WAL 暂停下的有界降级策略 | `[thumbs]` rate 与 avg_thumb 回到 ≥100/s、≤40ms 的门禁阈值；连续 500 张无阻塞 | **部分落地，P0 待续** |
+| 缩略图生成与队列 | 真实日志 `[thumbs]` 从 331/s 退化到 44/s，avg_thumb 133ms；进一步实测发现回补队列 livelock：`thumb_backfill_queue` 积压 62,000+ 任务，`refill_backlog` 的 DEFERRED 事务在 SELECT→DELETE 升级时命中 SQLITE_BUSY_SNAPSHOT，日志出现 900+ 次 `database is locked`，后台 worker 空转 | 导入后缩略图长尾、滚动白块 | P0 | `ThumbBackfill::insert_batch`/`take_batch` 改 `BEGIN IMMEDIATE`；失败后 400ms 冷却；`get_thumb_file_info_batch` 失败时恢复已取出行避免丢任务；`trim_shard` 增加 `(tier DESC, last_used ASC)` 索引消除全表排序；`[thumbs]` 增加滑窗速率与 decode/avg_color/shard_put/upsert_queue 阶段分解 | 回补队列无 `database is locked` 重试风暴；`[thumbs]` win_rate ≥100/s、win_thumb ≤40ms；连续 500 张无阻塞 | **livelock 已修复，阶段画像待真实运行验收** |
 | JPEG/非 JPEG 解码 | 非 JPEG 仍可能整幅解码，40MP/256MiB 上限仅在超限时降级 | 大图/RAW/HEIC 导入 | P1 | 保持 libjpeg-turbo shrink-on-load；依赖级 libvips shrink-on-load 需改 `Cargo.toml`/`Cargo.lock`，受本版本受保护文件约束 | 40MP 样本峰值内存 <256MiB、单张 <200ms | **保持现状，依赖级待评估** |
 | SQLite 查询与缓存 | 前台读 busy 500ms、`prepare_cached` 热点、EXPLAIN 快照门禁、版本缓存 | 浏览/搜索/筛选 | P1 | 批量写入减少 revision 抖动，扫描期间缓存命中率上升；时间线覆盖索引需 Migration 47，受版本约束 | EXPLAIN 4 项不变量 0 违规；10 万合成库 p95 无回归 | **已落地（索引待评估）** |
 | WAL 维护与背压 | 512MB 硬暂停会让后台缩略图反复退避；checkpoint 退避 5/10/20/30s | 大库导入稳定性 | P1 | 批量事务降低 WAL 增长速率；`checkpoint_busy_events` 暴露到 `get_perf_snapshot` | 导入期间 WAL 不持续 ≥512MB；busy 事件可观测 | **部分落地** |
@@ -58,7 +58,7 @@
 
 ## 四、仍存在的真实风险（不掩饰）
 
-1. **缩略图吞吐退化未根治**：真实日志显示 44/s、avg_thumb 133ms、avg_permit_wait 136ms。统一扫描让"入库"快了 4.44×，但导入总时长仍会被缩略图长尾拖住。这是下一批 P0，需按图像格式/像素/存储类型做真实画像与有界调度，而不是继续加缓存。
+1. **缩略图吞吐长尾的真实根因已定位并修复 livelock，阶段画像待验收**：真实日志显示 44/s、avg_thumb 133ms；最终在 `%LOCALAPPDATA%\com.julyx10.lap\logs\lap.log` 捕获到决定性证据——`[thumb-queue] full, moving overflow to backfill queue (12000…62000)` 后持续 900+ 次 `failed to read backfill queue: database is locked`。根因是 `ThumbBackfill::take_batch` 用 DEFERRED 事务先 SELECT 后 DELETE，在并发 WAL 提交下升级写锁触发 SQLITE_BUSY_SNAPSHOT（busy_timeout 对此无效），导致回补队列无法消费、后台 worker 空转。已改为 `BEGIN IMMEDIATE` + 400ms 失败冷却 + 失败恢复已取出行 + 分片淘汰索引，并新增滑窗速率与 decode/avg_color/shard_put/upsert_queue 阶段分解遥测。统一扫描让"入库"快 4.44×；下一次真实大库导入需用新 `[thumbs]` 阶段分解确认剩余耗时在解码还是分片写入，再决定是否按图像格式/像素分档调度。
 2. **受保护文件约束**：`Cargo.toml`/`Cargo.lock`/`package.json`/`tauri.conf.json` 保持零 diff，版本固定 0.0.13；因此 libvips shrink-on-load 与 Migration 47 覆盖索引本版本不实施。
 3. **真实图库写入性验证**：需用户明确同意并先备份 `default.db*` / WAL / needs-check 后才执行；目前所有性能结论基于合成真实 JPEG 树与本机已记录的真实遥测日志，不冒充真实大库实测。
 
