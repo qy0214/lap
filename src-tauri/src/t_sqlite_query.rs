@@ -698,6 +698,17 @@ impl AFile {
         (joins, conditions, sql_params)
     }
 
+    /// One canonical cache-key builder for count, timeline, overview and
+    /// ordered-id caches so a future parameter change cannot make one cache
+    /// domain drift from the others.
+    fn query_params_cache_key(params: &QueryParams) -> String {
+        serde_json::to_string(params).unwrap_or_default()
+    }
+
+    fn smart_query_params_cache_key(params: &SmartQueryParams) -> String {
+        format!("smart|{}", serde_json::to_string(params).unwrap_or_default())
+    }
+
     #[allow(dead_code)]
     pub fn get_query_count_and_sum(params: &QueryParams) -> Result<(i64, i64), String> {
         Ok(Self::get_query_count_and_sum_cancellable(params, None)?.unwrap_or((0, 0)))
@@ -715,7 +726,7 @@ impl AFile {
         }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        let cache_key = Self::query_params_cache_key(params);
         if let Some(value) =
             crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key)
         {
@@ -855,7 +866,7 @@ impl AFile {
 
     fn get_query_file_ids_uncached(
         params: &QueryParams,
-        _cancel: &Option<Arc<AtomicBool>>,
+        cancel: &Option<Arc<AtomicBool>>,
     ) -> Result<Vec<i64>, String> {
         let (joins, where_clause, sql_params) = Self::build_search_query_parts(params);
         let mut query = format!(
@@ -878,7 +889,13 @@ impl AFile {
             .map_err(|e| e.to_string())?;
 
         let mut ids = Vec::new();
-        for id in rows {
+        for (index, id) in rows.enumerate() {
+            // Cooperative cancellation during large id-list construction. The
+            // caller (`cached_ordered_ids`) checks the flag again before storing
+            // so a partial list is never cached.
+            if index & 255 == 0 && Self::cancel_requested(cancel) {
+                break;
+            }
             ids.push(id.map_err(|e| e.to_string())?);
         }
         Ok(ids)
@@ -1061,10 +1078,7 @@ impl AFile {
         }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = format!(
-            "smart|{}",
-            serde_json::to_string(params).unwrap_or_default()
-        );
+        let cache_key = Self::smart_query_params_cache_key(params);
         if let Some(cached) = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key) {
             return Ok(Some(cached));
         }
@@ -1256,7 +1270,7 @@ impl AFile {
         }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        let cache_key = Self::query_params_cache_key(params);
         let cached_timelines =
             crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key);
         let cached_count = crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key);
@@ -1352,7 +1366,7 @@ impl AFile {
         }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = format!("smart|{}", serde_json::to_string(params).unwrap_or_default());
+        let cache_key = Self::smart_query_params_cache_key(params);
         let cached_timelines = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key);
         let cached_count = crate::t_sqlite::cached_query_count_at(&db_key, revision, &cache_key);
         if let (Some(timelines), Some(count)) = (cached_timelines, cached_count) {
@@ -1448,7 +1462,7 @@ impl AFile {
     ) -> Result<Option<Arc<Vec<i64>>>, String> {
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        let cache_key = Self::query_params_cache_key(params);
         Self::cached_ordered_ids(&db_key, revision, cache_key, || {
             Self::get_query_file_ids_uncached(params, cancel)
         }, cancel)
@@ -1460,7 +1474,7 @@ impl AFile {
     ) -> Result<Option<Arc<Vec<i64>>>, String> {
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = format!("smart|{}", serde_json::to_string(params).unwrap_or_default());
+        let cache_key = Self::smart_query_params_cache_key(params);
         Self::cached_ordered_ids(&db_key, revision, cache_key, || {
             Self::get_smart_query_file_ids(params)
         }, cancel)
@@ -1484,7 +1498,7 @@ impl AFile {
         }
         let db_key = crate::t_sqlite::catalog_db_key();
         let revision = crate::t_sqlite::catalog_revision();
-        let cache_key = serde_json::to_string(params).unwrap_or_default();
+        let cache_key = Self::query_params_cache_key(params);
         if let Some(cached) = crate::t_sqlite::cached_timeline_at(&db_key, revision, &cache_key) {
             return Ok(Some(cached));
         }

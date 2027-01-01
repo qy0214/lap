@@ -13240,6 +13240,7 @@ onBeforeUnmount(() => {
   if (thumbPrefetchTimer) { clearTimeout(thumbPrefetchTimer); thumbPrefetchTimer = null; }
   if (avgColorTimer) { clearTimeout(avgColorTimer); avgColorTimer = null; }
   pendingAvgColorFiles.clear();
+  avgColorQueriedIds.clear();
 });
 function preserveLoadedThumbnails(files: any[]) {
   const thumbnailsById = new Map<number, string>();
@@ -13268,13 +13269,15 @@ function preserveLoadedThumbnails(files: any[]) {
 // batched in bounded chunks (SQLite's parameter limit is 32766; 900 stays far
 // below it and matches the existing getFilesSizeSum batching).
 const pendingAvgColorFiles = new Map<number, any>();
+const avgColorQueriedIds = new Set<number>();
 let avgColorTimer: ReturnType<typeof setTimeout> | null = null;
 let avgColorSeq = 0;
 
 function scheduleAvgColorHydration(files: any[]) {
   for (const file of files) {
     const id = Number(file?.id || 0);
-    if (id > 0 && isRealFileItem(file) && file.avgColor === undefined) {
+    if (id > 0 && isRealFileItem(file) && file.avgColor === undefined && !avgColorQueriedIds.has(id)) {
+      avgColorQueriedIds.add(id);
       pendingAvgColorFiles.set(id, file);
     }
   }

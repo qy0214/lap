@@ -1491,6 +1491,51 @@ mod tests {
         assert_eq!(colors.len(), ids.len(), "all chunks must be queried");
         assert!(ids.iter().all(|id| colors.get(id) == Some(&Some(0x00FF00))));
     }
+
+    #[test]
+    fn get_thumbnail_avg_colors_backfills_legacy_rows_in_batch() {
+        let fixture = Catalog::new();
+        let (album, folder) = fixture.album("avg-color-backfill", true);
+        let folder_id = folder.id.unwrap();
+        let _album_id = album.id.unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba([12, 34, 56, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let expected = i64::from(compute_avg_color(&png).unwrap());
+
+        let conn = open_conn().unwrap();
+        let mut ids = Vec::new();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut files = tx
+                .prepare("INSERT INTO afiles(folder_id, name, size, file_type) VALUES(?1, ?2, 1, 1)")
+                .unwrap();
+            let mut thumbs = tx
+                .prepare("INSERT INTO athumbs(file_id, error_code, thumb_data, avg_color) VALUES(?1, 0, ?2, NULL)")
+                .unwrap();
+            for index in 1..=12 {
+                files
+                    .execute(params![folder_id, format!("legacy-{index}.png")])
+                    .unwrap();
+                let id = tx.last_insert_rowid();
+                thumbs.execute(params![id, &png]).unwrap();
+                ids.push(id);
+            }
+        }
+        tx.commit().unwrap();
+        drop(conn);
+
+        let colors = get_thumbnail_avg_colors(&ids);
+        assert_eq!(colors.len(), ids.len());
+        assert!(ids.iter().all(|id| colors.get(id) == Some(&Some(expected))));
+        // Second call must not re-decode: the computed colors are now stored.
+        let colors = get_thumbnail_avg_colors(&ids);
+        assert!(ids.iter().all(|id| colors.get(id) == Some(&Some(expected))));
+        // Drain the queued backfill rows so no later test inherits them.
+        flush_pending_thumb_upserts().unwrap();
+        assert_eq!(pending_thumb_upsert_count(), 0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1645,36 +1690,51 @@ pub(crate) fn get_thumbnail_avg_colors(file_ids: &[i64]) -> std::collections::Ha
     if file_ids.is_empty() {
         return out;
     }
-    let Ok(conn) = open_conn() else {
-        return out;
-    };
-    for ids in file_ids.chunks(SQL_IN_CHUNK) {
-        let placeholders = std::iter::repeat_n("?", ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let query = format!(
-            "SELECT file_id, avg_color FROM athumbs WHERE file_id IN ({placeholders})"
-        );
-        let Ok(mut stmt) = conn.prepare(&query) else {
-            continue;
+    {
+        let Ok(conn) = open_conn() else {
+            return out;
         };
-        let Ok(rows) = stmt.query_map(params_from_iter(ids.iter()), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-        }) else {
-            continue;
-        };
-        for row in rows.flatten() {
-            out.insert(row.0, row.1);
+        for ids in file_ids.chunks(SQL_IN_CHUNK) {
+            let placeholders = std::iter::repeat_n("?", ids.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            // Only rows with a stored color count as a cache hit; rows with
+            // NULL avg_color must fall through to the legacy backfill path.
+            let query = format!(
+                "SELECT file_id, avg_color FROM athumbs
+                 WHERE file_id IN ({placeholders}) AND avg_color IS NOT NULL"
+            );
+            let Ok(mut stmt) = conn.prepare(&query) else {
+                continue;
+            };
+            let Ok(rows) = stmt.query_map(params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+            }) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
         }
     }
 
+    // Legacy rows without a stored color are backfilled in one batched fetch
+    // (shard reads run in parallel) instead of one `AThumb::fetch` query per
+    // file, so a visible grid page never pays an N+1 lookup on first paint.
+    const AVG_COLOR_BACKFILL_LIMIT: usize = 64;
+    let to_probe: Vec<i64> = file_ids
+        .iter()
+        .copied()
+        .filter(|id| !out.contains_key(id))
+        .take(AVG_COLOR_BACKFILL_LIMIT)
+        .collect();
+    if to_probe.is_empty() {
+        return out;
+    }
     let library_id = AThumb::get_current_library_id();
-    let mut backfilled = 0usize;
-    for &file_id in file_ids {
-        if out.contains_key(&file_id) || backfilled >= 64 {
-            continue;
-        }
-        let Ok(Some(thumb)) = AThumb::fetch(file_id) else {
+    let fetched = AThumb::fetch_many_for_library(&to_probe, &library_id).unwrap_or_default();
+    for file_id in to_probe {
+        let Some(thumb) = fetched.get(&file_id) else {
             out.insert(file_id, None);
             continue;
         };
@@ -1687,7 +1747,6 @@ pub(crate) fn get_thumbnail_avg_colors(file_ids: &[i64]) -> std::collections::Ha
             let mut updated = thumb.clone();
             updated.avg_color = color.map(|value| u32::try_from(value).unwrap_or(0));
             queue_thumb_upsert(&library_id, updated);
-            backfilled += 1;
         }
         out.insert(file_id, color);
     }

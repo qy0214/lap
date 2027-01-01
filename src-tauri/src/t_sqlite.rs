@@ -3077,10 +3077,18 @@ impl DerefMut for PooledConn {
 pub fn configure_write_connection(conn: &Connection) -> Result<(), String> {
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| format!("Failed to set SQLite busy timeout: {e}"))?;
-    conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
-        row.get::<_, String>(0)
-    })
-    .map_err(|e| format!("Failed to enable WAL mode: {e}"))?;
+    // `PRAGMA journal_mode` (read form) is a read-only query. Checking it first
+    // avoids taking a write lock on every pooled connection when the catalog is
+    // already in WAL mode; only a fresh or restored database switches mode.
+    let current_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("Failed to read journal mode: {e}"))?;
+    if !current_mode.eq_ignore_ascii_case("wal") {
+        conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|e| format!("Failed to enable WAL mode: {e}"))?;
+    }
     conn.execute("PRAGMA synchronous = NORMAL", [])
         .map_err(|e| format!("Failed to set SQLite synchronous mode: {e}"))?;
     conn.execute("PRAGMA foreign_keys = ON", [])
