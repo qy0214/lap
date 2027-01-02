@@ -216,7 +216,10 @@ pub fn status() -> EmbeddingQueueStatus {
     }
 }
 
-fn start_workers(app: &AppHandle) {
+/// Ensure the embedding workers are running at startup, so the persisted
+/// `embeds IS NULL` backlog drains even when the app restarts with no new
+/// scan or enqueue activity.
+pub(crate) fn start_workers(app: &AppHandle) {
     STARTED.call_once(|| {
         for index in 0..WORKERS {
             let app = app.clone();
@@ -227,6 +230,7 @@ fn start_workers(app: &AppHandle) {
                 record_failure(format!("could not start embedding worker {index}: {error}"));
             }
         }
+        QUEUE.1.notify_all();
     });
 }
 

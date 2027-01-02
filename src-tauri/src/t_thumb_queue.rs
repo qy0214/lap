@@ -18,17 +18,30 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const MAX_QUEUE: usize = 4096;
-const REFILL_BATCH: usize = 1024;
+const REFILL_BATCH: usize = 2048;
 const EVENT_BATCH_SIZE: usize = 32;
 const EVENT_BATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// Delay before a folder-sync job that hit the library write guard is retried.
 const FOLDER_SYNC_BUSY_RETRY: Duration = Duration::from_millis(120);
 /// Delay before a paused background thumbnail job is considered again.
 const PAUSED_RETRY_DELAY: Duration = Duration::from_millis(500);
-/// Maximum simultaneous heavy background decodes (PNG/WebP/HEIC/video/RAW).
-/// Heavy jobs are scheduled out of order so light JPEG jobs never head-of-line
-/// block behind them.
-const HEAVY_BACKGROUND_CAP: usize = 2;
+/// Maximum simultaneous heavy background decodes (PNG/WebP/HEIC/video/RAW)
+/// while the foreground is active or memory is tight. Heavy jobs are scheduled
+/// out of order so light JPEG jobs never head-of-line block behind them.
+const HEAVY_ACTIVE_CAP: usize = 2;
+/// With no foreground queries and ample memory, widen the heavy decode budget
+/// so the idle machine actually uses its cores to drain the backfill queue.
+const HEAVY_IDLE_CAP: usize = 6;
+
+fn heavy_cap() -> usize {
+    if low_memory() {
+        1
+    } else if crate::t_query_timing::foreground_query_active() {
+        HEAVY_ACTIVE_CAP
+    } else {
+        HEAVY_IDLE_CAP
+    }
+}
 
 fn is_heavy_thumbnail_job(job: &ThumbnailJob) -> bool {
     if matches!(job.file_type, 2 | 3) {
@@ -68,18 +81,25 @@ const PRIORITY_BUCKETS: usize = 4;
 /// the background budget so scrolling never queues behind a large scan, and
 /// low available memory collapses background decoding to a single job.
 fn bucket_cap(priority: ThumbPriority, interactive_active: bool) -> usize {
-    let base = match priority {
+    let idle_base = match priority {
         ThumbPriority::Interactive => return usize::MAX,
-        ThumbPriority::FolderSync => 8,
-        ThumbPriority::ScanRefresh => 4,
+        ThumbPriority::FolderSync => 16,
+        ThumbPriority::ScanRefresh => 8,
         ThumbPriority::FacePrewarm => 2,
     };
-    let budget = if interactive_active || low_memory() {
-        base / 2
+    if interactive_active || low_memory() {
+        // Exact pre-existing foreground / low-memory caps: interactive
+        // browsing and memory protection behave identically to before.
+        // (Original base 8/4/2 halved => 4/2/1.)
+        match priority {
+            ThumbPriority::Interactive => usize::MAX,
+            ThumbPriority::FolderSync => 4,
+            ThumbPriority::ScanRefresh => 2,
+            ThumbPriority::FacePrewarm => 1,
+        }
     } else {
-        base
-    };
-    budget.max(1)
+        idle_base
+    }
 }
 
 fn low_memory() -> bool {
@@ -287,7 +307,7 @@ impl QueueState {
             return None;
         }
         let cap_interactive_active = self.interactive_in_flight > 0;
-        let heavy_cap = if low_memory() { 1 } else { HEAVY_BACKGROUND_CAP };
+        let heavy_limit = heavy_cap();
         for bucket in &mut self.jobs[1..] {
             if bucket.is_empty()
                 || self.in_flight[bucket[0].priority.index()]
@@ -300,7 +320,7 @@ impl QueueState {
             let eligible = bucket.iter().position(|job| {
                 self.in_flight[job.priority.index()]
                     < bucket_cap(job.priority, cap_interactive_active)
-                    && (!is_heavy_thumbnail_job(job) || self.heavy_in_flight < heavy_cap)
+                    && (!is_heavy_thumbnail_job(job) || self.heavy_in_flight < heavy_limit)
             });
             if let Some(index) = eligible {
                 if let Some(job) = bucket.remove(index) {
@@ -470,15 +490,23 @@ enum WorkerRole {
     Background,
 }
 
-fn start_workers(app: &AppHandle) {
+/// Ensure the thumbnail workers and the durable backfill drain are running.
+///
+/// Called from startup as well as from `enqueue`: on a restart with no new
+/// scan/enqueue activity, the persisted `thumb_backfill_queue` must still be
+/// drained without waiting for the first interactive thumbnail request.
+pub(crate) fn start_workers(app: &AppHandle) {
     STARTED.call_once(|| {
+        // Anchor the watchdog clock at startup so a quiet initial period is
+        // not mistaken for "no completions since the Unix epoch".
+        LAST_THUMB_COMPLETION_MS.store(now_ms_u64(), std::sync::atomic::Ordering::Relaxed);
         let cores = std::thread::available_parallelism()
             .map_or(4, std::num::NonZero::get);
         let mut workers = std::env::var("LAP_THUMB_WORKERS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or_else(|| (cores.saturating_mul(7) / 10).clamp(2, 16))
-            .clamp(2, 16);
+            .unwrap_or_else(|| (cores.saturating_mul(9) / 10).clamp(2, 20))
+            .clamp(2, 20);
         // With <2GB available memory, collapse to 1 interactive + 1 background
         // worker so several large decodes cannot overlap into an OOM.
         if low_memory() {
@@ -514,6 +542,9 @@ fn start_workers(app: &AppHandle) {
         }
         WORKER_COUNT.store(started, std::sync::atomic::Ordering::Release);
         spawn_watchdog();
+        // Wake background workers immediately so they call refill_backlog()
+        // and pick up any persisted rows even before the first enqueue().
+        notify_all_workers();
     });
 }
 
@@ -1023,20 +1054,21 @@ fn now_ms_u64() -> u64 {
         })
 }
 
-/// Background watchdog: if jobs are pending but nothing has completed for 15
+/// Background watchdog: if jobs are pending but nothing has completed for 5
 /// minutes, say so loudly. The 2027-01-02 stall ran silently for hours
-/// because every failure path was silent by construction.
+/// because every failure path was silent by construction, and a 15-minute
+/// window left restart stalls invisible for too long.
 fn spawn_watchdog() {
     let _ = std::thread::Builder::new()
         .name("lap-thumb-watchdog".into())
         .spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(300));
+            std::thread::sleep(Duration::from_secs(60));
             let last = LAST_THUMB_COMPLETION_MS.load(std::sync::atomic::Ordering::Relaxed);
             if last == 0 {
                 continue;
             }
             let now = now_ms_u64();
-            if now.saturating_sub(last) < 900_000 {
+            if now.saturating_sub(last) < 300_000 {
                 continue;
             }
             let state = lock_queue();
@@ -1574,5 +1606,17 @@ mod tests {
         assert_eq!(options.mode, RawPreviewMode::Rendered);
         assert!(options.prefer_pair);
         assert!(options.auto_bright);
+    }
+
+    #[test]
+    fn idle_foreground_widens_background_concurrency() {
+        // When the user stops browsing, the persisted backfill drain should
+        // use more concurrent decoders than during interactive navigation.
+        assert!(
+            bucket_cap(ThumbPriority::FolderSync, false)
+                > bucket_cap(ThumbPriority::FolderSync, true)
+        );
+        assert!(bucket_cap(ThumbPriority::FolderSync, false) >= 8);
+        assert!((1..=HEAVY_IDLE_CAP).contains(&heavy_cap()));
     }
 }

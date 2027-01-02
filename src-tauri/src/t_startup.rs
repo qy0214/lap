@@ -126,6 +126,12 @@ pub fn finish_startup(app: AppHandle, model: i64) {
     {
         return;
     }
+    // Restart without a new scan must still drain persisted backfill queues:
+    // both worker pools used to start lazily on the first enqueue(), so a quiet
+    // startup left hundreds of thousands of queued thumbnails and embeddings
+    // untouched with zero warnings.
+    crate::t_thumb_queue::start_workers(&app);
+    crate::t_embed_queue::start_workers(&app);
     let library_id = crate::t_config::current_library_id().ok();
     tauri::async_runtime::spawn_blocking(move || {
         // A missing optional multilingual pack should not prevent vision indexing.
