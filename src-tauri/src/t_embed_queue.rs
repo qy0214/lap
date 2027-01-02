@@ -52,6 +52,107 @@ static STARTED: Once = Once::new();
 static QUEUED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
+
+/// Rows per catalog sweep when the in-memory queue runs dry.
+const PENDING_SWEEP_BATCH: i64 = 64;
+
+/// A file whose embedding attempt failed recently is not re-enqueued until
+/// this cooldown expires; the row itself keeps `embeds IS NULL`, so the sweep
+/// naturally retries it later instead of hot-looping on a broken file.
+const PENDING_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long an idle worker waits before the next catalog sweep tick.
+const WORKER_IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// Sweep state: last file id handed out plus recent attempt timestamps.
+#[derive(Default)]
+struct PendingSweep {
+    cursor: i64,
+    attempts: std::collections::HashMap<i64, std::time::Instant>,
+}
+
+static PENDING_SWEEP: LazyLock<Mutex<PendingSweep>> =
+    LazyLock::new(|| Mutex::new(PendingSweep::default()));
+
+/// Pull up to `PENDING_SWEEP_BATCH` photo rows that still miss an embedding
+/// and hand them to the in-memory queue. `embeds IS NULL` is the durable
+/// pending marker (the same role `metadata_pending` plays for the XMP
+/// queue), so jobs dropped by a full in-memory queue — and the historical
+/// backlog — drain here instead of being lost.
+fn enqueue_db_pending() -> usize {
+    let Ok(library_id) = crate::t_config::current_library_id() else {
+        return 0;
+    };
+    let mut sweep = match PENDING_SWEEP.lock() {
+        Ok(sweep) => sweep,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let cursor = sweep.cursor;
+    let fetched: Result<Vec<i64>, String> = crate::t_cmds::with_current_library(&library_id, || {
+        let conn = crate::t_sqlite::open_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.id FROM afiles a
+                 WHERE a.embeds IS NULL AND a.file_type IN (1, 3)
+                   AND a.cloud_only = 0 AND a.id > ?1
+                 ORDER BY a.id
+                 LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![cursor, PENDING_SWEEP_BATCH], |row| row.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    });
+    let rows = match fetched {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::t_log::lap_warn!("[embed-queue] failed to sweep missing embeddings: {error}");
+            return 0;
+        }
+    };
+    let fetched_len = rows.len();
+    let now = std::time::Instant::now();
+    sweep
+        .attempts
+        .retain(|_, attempted| now.duration_since(*attempted) < PENDING_RETRY_AFTER);
+    let mut queued = 0usize;
+    let mut next_cursor = cursor;
+    for file_id in rows {
+        next_cursor = file_id;
+        if sweep.attempts.contains_key(&file_id) {
+            continue;
+        }
+        let accepted = match QUEUE.0.lock() {
+            Ok(mut queue) if queue.len() < MAX_QUEUE => {
+                queue.push_back(EmbedJob {
+                    library_id: library_id.clone(),
+                    file_id,
+                    thumb: None,
+                });
+                true
+            }
+            _ => false,
+        };
+        if accepted {
+            sweep.attempts.insert(file_id, now);
+            queued += 1;
+        } else {
+            break;
+        }
+    }
+    sweep.cursor = if (fetched_len as i64) < PENDING_SWEEP_BATCH {
+        0
+    } else {
+        next_cursor
+    };
+    if queued > 0 {
+        QUEUE.1.notify_all();
+    }
+    queued
+}
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// Independent CPU budget for CLIP embeddings, decoupled from the thumbnail
@@ -120,14 +221,14 @@ fn start_workers(app: &AppHandle) {
 }
 
 fn enqueue_ready(library_id: &str, file_id: i64, thumb: Option<std::sync::Arc<Vec<u8>>>) {
-    if let Ok(mut queue) = QUEUE.0.lock() {
-        if queue.len() >= MAX_QUEUE {
-            // Dropped jobs are safe: `has_embedding` stays unset, so the
-            // next album scan re-enqueues the file through
-            // should_process_synced_file.
-            crate::t_log::lap_warn!("[embed-queue] full, dropping file {file_id}");
-            return;
-        }
+        if let Ok(mut queue) = QUEUE.0.lock() {
+            if queue.len() >= MAX_QUEUE {
+                // Dropped jobs are safe: the row keeps `embeds IS NULL`, and
+                // the idle-worker catalog sweep re-enqueues it (with a retry
+                // cooldown) without waiting for the next album scan.
+                crate::t_log::lap_warn!("[embed-queue] full, file {file_id} deferred to catalog sweep");
+                return;
+            }
         queue.push_back(EmbedJob { library_id: library_id.to_string(), file_id, thumb });
         QUEUED.fetch_add(1, Ordering::Relaxed);
         PENDING.fetch_add(1, Ordering::Relaxed);
@@ -265,15 +366,26 @@ fn worker(app: AppHandle, index: usize) {
                 Ok(queue) => queue,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            loop {
-                if let Some(job) = queue.pop_front() {
-                    break (job.library_id, job.file_id, job.thumb);
+            match queue.pop_front() {
+                Some(job) => (job.library_id, job.file_id, job.thumb),
+                None => {
+                    drop(queue);
+                    // In-memory queue is dry: pull rows that still miss an
+                    // embedding straight from the catalog so jobs dropped by
+                    // a full queue (and the historical backlog) drain in the
+                    // background instead of waiting for the next album scan.
+                    if enqueue_db_pending() > 0 {
+                        continue;
+                    }
+                    let queue = match QUEUE.0.lock() {
+                        Ok(queue) => queue,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if queue.is_empty() {
+                        let _ = QUEUE.1.wait_timeout(queue, WORKER_IDLE_WAIT);
+                    }
+                    continue;
                 }
-                // Idle: park until more work arrives (the process lives until exit).
-                queue = match QUEUE.1.wait(queue) {
-                    Ok(queue) => queue,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
             }
         };
         PENDING.fetch_sub(1, Ordering::Relaxed);
@@ -336,7 +448,8 @@ fn worker(app: AppHandle, index: usize) {
         let state = app.state::<AiState>();
         // A panic inside one embedding must not kill the worker thread
         // (panic = "unwind": the queue would stall forever); the file keeps
-        // has_embedding unset and is re-enqueued by the next album scan.
+        // `embeds IS NULL` and the idle catalog sweep retries it after the
+        // cooldown instead of relying on the next album scan.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             AFile::generate_embedding_with_thumb(&app, &state, file_id, thumb.clone())
         }));
