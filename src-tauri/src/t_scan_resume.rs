@@ -14,8 +14,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// v2: discard v1 resume sidecars written by the scan pipeline that dropped
-/// every video with "No runtime handle" while still marking its folder done.
+/// Current sidecar schema. Older versions stay loadable when their fields are
+/// a subset (new fields use `#[serde(default)]`), but only entries written by
+/// v2+ are trusted for `completed_dirs`: v1 sidecars came from the pipeline
+/// that dropped every video with "No runtime handle" while still marking its
+/// folder done, so those directories must be re-enumerated.
 pub const RESUME_STATE_VERSION: u32 = 2;
 pub const MAX_PROCESSED_FILES_PER_DIR: usize = 20_000;
 pub const MAX_RESUME_STATE_BYTES: u64 = 32 * 1024 * 1024;
@@ -45,6 +48,10 @@ pub struct ScanResumeState {
     pub root_path: String,
     pub phase: String,
     pub total_files: u64,
+    /// Files already processed by the interrupted run (progress baseline so a
+    /// resumed scan continues the counter instead of restarting at zero).
+    #[serde(default)]
+    pub processed_files_total: u64,
     #[serde(default)]
     pub search_total: u64,
     pub scan_total: u64,
@@ -85,6 +92,7 @@ impl ScanResumeState {
             root_path: root_path.to_string(),
             phase: "discovering".to_string(),
             total_files,
+            processed_files_total: 0,
             search_total,
             scan_total,
             scan_total_size,
@@ -100,10 +108,18 @@ impl ScanResumeState {
     }
 
     pub fn is_valid_for(&self, library_id: &str, album_id: i64, root_path: &str) -> bool {
-        self.version == RESUME_STATE_VERSION
+        self.version >= 1
+            && self.version <= RESUME_STATE_VERSION
             && self.library_id == library_id
             && self.album_id == album_id
             && self.root_path == root_path
+    }
+
+    /// Whether this sidecar's `completed_dirs` may be trusted as "fully
+    /// indexed". v1 entries can hide directories whose videos were silently
+    /// dropped, so only v2+ checkpoints participate in resume-skip.
+    pub fn completed_dirs_trusted(&self) -> bool {
+        self.version >= 2
     }
 
     /// Retained for corruption-recovery tests; production scans now resume at
@@ -184,7 +200,9 @@ impl ScanResumeState {
         }
         let bytes = fs::read(path).ok()?;
         match serde_json::from_slice::<Self>(&bytes) {
-            Ok(state) if state.version == RESUME_STATE_VERSION => Some(state),
+            // Keep the original version: a v1 sidecar must stay v1 so its
+            // (possibly poisoned) completed_dirs never graduate to trusted.
+            Ok(state) if (1..=RESUME_STATE_VERSION).contains(&state.version) => Some(state),
             _ => {
                 let _ = fs::remove_file(path);
                 None
@@ -259,6 +277,29 @@ mod tests {
         assert!(!loaded.is_valid_for("lib-a", 7, "D:\\Other"));
         fs::remove_file(&path).unwrap();
         assert!(ScanResumeState::load_from(&path).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn older_compatible_sidecar_version_is_loaded_not_discarded() {
+        let dir = std::env::temp_dir().join(format!("lap-resume-legacy-{}", std::process::id()));
+        let path = dir.join("state.json");
+        fs::create_dir_all(&dir).unwrap();
+        let state = sample();
+        let mut value = serde_json::to_value(&state).unwrap();
+        value["version"] = serde_json::json!(1);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = ScanResumeState::load_from(&path).unwrap();
+        // The original version is preserved: a v1 sidecar keeps its poisoned
+        // completed_dirs untrusted instead of graduating to the current schema.
+        assert_eq!(loaded.version, 1);
+        assert!(loaded.is_valid_for("lib-a", 7, "D:\\Photos"));
+        assert!(!loaded.completed_dirs_trusted());
+        // A future/unknown schema is still rejected and removed.
+        value["version"] = serde_json::json!(RESUME_STATE_VERSION + 99);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(ScanResumeState::load_from(&path).is_none());
+        assert!(!path.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -2971,6 +2971,7 @@ struct FolderSyncOutcome {
     updated_file_count: u32,
     deleted_file_count: u32,
     rename_count: u32,
+    unchanged_file_count: u32,
     failed_file_count: u32,
     counts: crate::t_sqlite::FolderScanCounts,
     tasks: Vec<SyncedFileTask>,
@@ -3993,6 +3994,7 @@ fn sync_folder_direct_files(
     let mut new_count = 0u32;
     let mut updated_count = 0u32;
     let mut rename_count = 0u32;
+    let mut unchanged_count = 0u32;
     let mut tasks = Vec::new();
     let mut live_photo_affected_names = HashSet::new();
     let mut failed_file_count = 0;
@@ -4179,9 +4181,15 @@ fn sync_folder_direct_files(
                 } else {
                     current_inode
                 };
+                // A row marked metadata_pending only carries deferred XMP/embedded
+                // text work: the background XMP queue drains it from the DB. Sending
+                // those rows through AFile::add_to_db re-parsed every EXIF field
+                // (~70ms/file on a real 250k-photo library) and invalidated the
+                // thumbnail, so a routine rescan spent tens of minutes redoing work
+                // and regenerated tens of thousands of thumbnails. Keep them on the
+                // batch mark-seen fast path.
                 let unchanged_existing = snapshot_row.is_some_and(|row| {
-                    !row.metadata_pending
-                        && !row.cloud_only
+                    !row.cloud_only
                         && row.file_type == ftype
                         // A record with a missing inode can still take the fast
                         // path when the inode is unobtainable; when it is
@@ -4226,7 +4234,11 @@ fn sync_folder_direct_files(
                     unchanged_existing && !needs_full_existing_refresh
                 }) {
                     // Existing unchanged row: batch the mark-seen update and
-                    // only queue a thumbnail/embedding task if it still needs one.
+                    // only queue a thumbnail task if the row has none yet. The
+                    // old `!has_embedding` arm re-queued every unchanged photo
+                    // on every scan; thumbnail-only jobs cannot create missing
+                    // embeddings anyway (embeddings come from the embed queue).
+                    unchanged_count += 1;
                     writer.push(crate::t_sqlite::folder_sync::FolderWrite::ExistingUnchanged {
                         id: row.id,
                         last_scan_time: scan_time,
@@ -4240,8 +4252,7 @@ fn sync_folder_direct_files(
                             u32::try_from(row.height.max(0)).unwrap_or(0),
                             album.small_image_filter,
                         )
-                        && (!row.has_thumbnail
-                            || (matches!(ftype, 1 | 3) && !row.has_embedding))
+                        && !row.has_thumbnail
                     {
                         tasks.push(SyncedFileTask {
                             library_id: library_id.clone(),
@@ -4509,6 +4520,7 @@ fn sync_folder_direct_files(
         updated_file_count: updated_count,
         deleted_file_count: deleted_count,
         rename_count,
+        unchanged_file_count: unchanged_count,
         failed_file_count,
         counts,
         tasks,
@@ -6023,8 +6035,10 @@ fn persist_scan_resume(
     folder_subfolder_states: &[FolderSubfolderState],
     traversal_errors: bool,
     sync_counts: bool,
+    processed_files: u64,
 ) {
     let Some(path) = resume_path else { return };
+    resume_state.processed_files_total = resume_state.processed_files_total.max(processed_files);
     resume_state.completed_dirs = completed_dirs.clone();
     resume_state.pending_dirs = pending_dirs
         .iter()
@@ -6078,7 +6092,8 @@ pub async fn index_album_worker(
         .filter(|state| state.is_valid_for(&scan_library_id, album_id, &album.path));
     let resume_path = crate::t_scan_resume::state_path(&scan_library_id, album_id).ok();
     let initial_done = resume_state.as_ref().map(|state| {
-        state.dir_resume.values().map(|dir| dir.processed_files.len() as u64).sum::<u64>()
+        let per_file = state.dir_resume.values().map(|dir| dir.processed_files.len() as u64).sum::<u64>();
+        per_file.max(state.processed_files_total)
     }).unwrap_or(0);
     if !directory_accessible(&album.path) {
         app_handle
@@ -6179,6 +6194,17 @@ pub async fn index_album_worker(
         .map(|state| state.directory_counts.clone())
         .unwrap_or_default();
     let mut completed_dirs = crate::t_sqlite::AlbumScanCheckpoint::load(album_id).unwrap_or_default();
+    // The DB checkpoint table is the primary record; the sidecar carries the
+    // same map. Only v2+ sidecars may contribute "completed" directories:
+    // v1 sidecars were written by the pipeline that dropped videos while
+    // still marking folders done, so those directories must be re-enumerated
+    // (the incremental snapshot path keeps that cheap). The directory mtime
+    // recorded with each entry is re-validated against disk before a skip.
+    if let Some(state) = resume_state.as_ref().filter(|state| state.completed_dirs_trusted()) {
+        for (path, dir_modified) in &state.completed_dirs {
+            completed_dirs.entry(path.clone()).or_insert(*dir_modified);
+        }
+    }
     let mut pending_dirs: Vec<(PathBuf, Option<usize>)> = if let Some(state) = &resume_state {
         state.pending_dirs.iter().map(|path| {
             let parent = Path::new(path).parent().and_then(|parent| {
@@ -6426,7 +6452,8 @@ pub async fn index_album_worker(
                     let processed_here = u64::from(
                         outcome.new_file_count
                             + outcome.updated_file_count
-                            + outcome.rename_count,
+                            + outcome.rename_count
+                            + outcome.unchanged_file_count,
                     );
                     with_progress_tracker(&tracker, |tracker| {
                         tracker.modify(|snapshot| {
@@ -6528,6 +6555,7 @@ pub async fn index_album_worker(
                 }
             }
         }
+        let processed_so_far = with_progress_tracker(&tracker, |tracker| tracker.snapshot().processed);
         persist_scan_resume(
             &mut resume_state,
             resume_path.as_ref(),
@@ -6537,6 +6565,7 @@ pub async fn index_album_worker(
             &folder_subfolder_states,
             traversal_errors,
             true,
+            processed_so_far,
         );
     }
 
@@ -6582,6 +6611,7 @@ pub async fn index_album_worker(
             &folder_subfolder_states,
             traversal_errors,
             true,
+            final_snapshot.processed,
         );
     }
     let (merged_count, _merged_size) = crate::t_cmds::with_current_library(

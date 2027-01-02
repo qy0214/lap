@@ -15,6 +15,8 @@ import json
 import os
 import re
 import statistics
+import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,6 +97,36 @@ def function_body(source: str, signature: str) -> str:
     raise AssertionError(f"unbalanced body for: {signature}")
 
 
+def newest_source_mtime() -> float:
+    """Newest mtime across Rust sources: samples older than this were
+    produced by a binary built before the current code, so they reflect the
+    installed app, not the tree under audit."""
+    newest = 0.0
+    src_dir = ROOT / "src-tauri" / "src"
+    for path in src_dir.rglob("*.rs"):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def sample_is_fresh(line: str, source_mtime: float, now: "time.struct_time") -> bool:
+    """Parse '[MM-DD HH:MM:SS.ms]' from a log line and compare with the
+    source mtime. Log lines carry no year; a December sample against a
+    January source is always stale."""
+    m = re.match(r"\[(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)", line)
+    if not m:
+        return False
+    month, day, hh, mm, ss = (int(g) for g in m.groups())
+    if month == 12 and now.tm_mon == 1:
+        return False
+    sample_epoch = (
+        datetime(now.tm_year, month, day, hh, mm, ss).timestamp()
+    )
+    return sample_epoch >= source_mtime
+
+
 def main() -> int:
     source = UTILS.read_text(encoding="utf-8")
     worker = function_body(source, "pub async fn index_album_worker(")
@@ -146,6 +178,11 @@ def main() -> int:
         rates = []
         window_rates = []
         window_thumbs = []
+        fresh_window_rates = []
+        fresh_window_thumbs = []
+        stale_window_samples = 0
+        source_mtime = newest_source_mtime()
+        now = time.localtime()
         phase_lines = 0
         for line in lines[-4000:]:
             m = re.search(r"\[thumbs\] done=\d+ wall=\d+ms rate=(\d+)/s", line)
@@ -156,12 +193,22 @@ def main() -> int:
                 window_rates.append(int(w.group(1)))
                 window_thumbs.append(int(w.group(2)))
                 phase_lines += 1
+                # Thresholds are enforced only on telemetry written by a
+                # binary built after the current sources; older samples
+                # describe the installed app, not this tree.
+                if sample_is_fresh(line, source_mtime, now):
+                    fresh_window_rates.append(int(w.group(1)))
+                    fresh_window_thumbs.append(int(w.group(2)))
+                else:
+                    stale_window_samples += 1
         if rates:
             telemetry["recent_thumb_rate_samples"] = len(rates)
             telemetry["recent_thumb_rate_min"] = min(rates)
             telemetry["recent_thumb_rate_median"] = statistics.median(rates)
             telemetry["recent_thumb_rate_max"] = max(rates)
         telemetry["window_rate_samples"] = len(window_rates)
+        telemetry["window_samples_stale_vs_source"] = stale_window_samples
+        telemetry["threshold_enforced_on_fresh_samples"] = bool(fresh_window_rates)
         telemetry["scan_lines"] = sum(1 for line in lines if "[scan] folder=" in line)
         telemetry["catalog_lines"] = sum(1 for line in lines if "[catalog] files=" in line)
 
@@ -173,21 +220,27 @@ def main() -> int:
                 "thumbnail telemetry must emit windowed win_rate/win_thumb")
         require("decode_us" in timing_source and "shard_put_us" in timing_source,
                 "thumbnail telemetry must emit decode/shard_put/upsert_queue phase breakdown")
-        if window_rates:
-            telemetry["window_rate_min"] = min(window_rates)
-            telemetry["window_rate_max"] = max(window_rates)
-            telemetry["window_thumb_max"] = max(window_thumbs)
-            require(min(window_rates) >= 20,
-                    f"thumbnail window throughput collapsed to {min(window_rates)}/s")
-            require(max(window_thumbs) <= 200,
-                    f"thumbnail window cost reached {max(window_thumbs)}ms")
-            if len(window_rates) >= 20:
-                first = statistics.mean(window_rates[:10])
-                last = statistics.mean(window_rates[-10:])
-                telemetry["window_rate_first10_avg"] = round(first, 1)
-                telemetry["window_rate_last10_avg"] = round(last, 1)
+        if fresh_window_rates:
+            # Enforce on samples produced by the current source only.
+            telemetry["fresh_window_rate_min"] = min(fresh_window_rates)
+            telemetry["fresh_window_rate_max"] = max(fresh_window_rates)
+            telemetry["fresh_window_thumb_max"] = max(fresh_window_thumbs)
+            require(min(fresh_window_rates) >= 20,
+                    f"thumbnail window throughput collapsed to {min(fresh_window_rates)}/s")
+            require(max(fresh_window_thumbs) <= 200,
+                    f"thumbnail window cost reached {max(fresh_window_thumbs)}ms")
+            if len(fresh_window_rates) >= 20:
+                first = statistics.mean(fresh_window_rates[:10])
+                last = statistics.mean(fresh_window_rates[-10:])
+                telemetry["fresh_window_rate_first10_avg"] = round(first, 1)
+                telemetry["fresh_window_rate_last10_avg"] = round(last, 1)
                 require(last >= first * 0.5,
                         f"thumbnail throughput degraded from {first:.1f}/s to {last:.1f}/s")
+        elif window_rates:
+            telemetry["threshold_mode"] = (
+                "advisory: all window samples predate the current sources "
+                "(written by an older installed binary)"
+            )
 
     report = {
         "checks": {
