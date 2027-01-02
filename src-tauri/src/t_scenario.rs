@@ -1326,10 +1326,19 @@ fn visible_conditions() -> String {
 /// broken thumbnail never stops the run.
 fn backfill_scene_embeddings(app: &tauri::AppHandle, conn: &Connection) -> Result<usize, String> {
     let sql = format!(
+        // Only files that already have a thumbnail: without one the loop
+        // would "process" them instantly as skips, which made the progress
+        // counter race through thumb-less regions (that looked like 600k
+        // files embedding in seconds) and then crawl once it reached the
+        // fully-thumbnailed recent imports doing real per-image inference.
+        // Thumb-less files are embedded later by the idle catalog sweep,
+        // which decodes the original instead of the missing thumbnail.
         "SELECT a.id
          FROM afiles a
          JOIN afolders b ON b.id = a.folder_id
-         WHERE a.embeds IS NULL {}
+         WHERE a.embeds IS NULL
+           AND EXISTS (SELECT 1 FROM athumbs t WHERE t.file_id = a.id)
+           {}
          ORDER BY a.id ASC",
         visible_conditions()
     );
@@ -1389,8 +1398,11 @@ fn backfill_enhanced_embeddings(
     engine: &mut crate::t_scene_pack::SceneEngine,
 ) -> Result<usize, String> {
     let sql = format!(
+        // Thumbnail-only filter, same reasoning as the standard tier above.
         "SELECT a.id FROM afiles a JOIN afolders b ON b.id = a.folder_id
-         WHERE NOT EXISTS (SELECT 1 FROM file_embeddings e WHERE e.model = ?1 AND e.file_id = a.id) {}
+         WHERE NOT EXISTS (SELECT 1 FROM file_embeddings e WHERE e.model = ?1 AND e.file_id = a.id)
+           AND EXISTS (SELECT 1 FROM athumbs t WHERE t.file_id = a.id)
+           {}
          ORDER BY a.id ASC",
         visible_conditions()
     );
