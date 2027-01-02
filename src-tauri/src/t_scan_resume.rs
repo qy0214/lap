@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RESUME_STATE_VERSION: u32 = 1;
+/// v2: discard v1 resume sidecars written by the scan pipeline that dropped
+/// every video with "No runtime handle" while still marking its folder done.
+pub const RESUME_STATE_VERSION: u32 = 2;
 pub const MAX_PROCESSED_FILES_PER_DIR: usize = 20_000;
 pub const MAX_RESUME_STATE_BYTES: u64 = 32 * 1024 * 1024;
 

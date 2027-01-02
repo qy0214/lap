@@ -671,15 +671,27 @@ test('github performance plan OPT-G1..G10 is wired through backend, frontend and
   const lib = rust('lib.rs');
   assert.match(lib, /t_window_gate::handle_window_event\(window, event\)/);
 
-  // G2 + G4 + G8: 2x headroom, decode budget, dynamic bucket caps, cache tier eviction
+  // G2 + G4 + G8: direct-to-edge DCT scaling, decode budget, dynamic bucket caps, cache tier eviction
   const image = rust('t_image.rs');
-  assert.match(image, /let turbo_target = thumbnail_size\.saturating_mul\(2\)/);
+  assert.match(image, /let turbo_target = thumbnail_size;/);
   assert.match(image, /MAX_FULL_DECODE_PIXELS/);
   assert.match(image, /LAP_DECODE_LEGACY/);
   const queue = rust('t_thumb_queue.rs');
   assert.match(queue, /LAP_THUMB_WORKERS/);
   assert.match(queue, /fn bucket_cap\(priority: ThumbPriority, interactive_active: bool\)/);
   assert.match(queue, /pub\(crate\) fn queue_depth/);
+  // Fresh imports must not pay a second metadata refresh or sit behind old
+  // ScanRefresh backlog rows; the unified scan uses a thumbnail-only job.
+  assert.match(queue, /ScanThumbnail \{/);
+  const utilsJob = utils;
+  assert.match(utilsJob, /ThumbnailJobKind::ScanThumbnail \{/);
+  const sqliteTake = rust('t_sqlite.rs');
+  assert.match(sqliteTake, /ORDER BY created_at DESC, file_id ASC/);
+  const video = rust('t_video.rs');
+  assert.match(video, /fn run_video_future/);
+  assert.match(video, /fn video_sync_runtime/);
+  const pipeline = rust('t_sqlite/scan_pipeline.rs');
+  assert.match(pipeline, /cores\.clamp\(1, 8\)/);
   const store = rust('t_thumb_store.rs');
   assert.match(store, /LAP_THUMB_CACHE_LIMIT/);
   assert.match(store, /ORDER BY tier DESC, last_used ASC/);

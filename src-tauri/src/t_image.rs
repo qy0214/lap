@@ -733,11 +733,18 @@ fn decode_scaled_jpeg_image(
         return Ok(None);
     }
 
-    // OPT-G2: shrink-on-load with 2x headroom. libjpeg-turbo's 1/8, 1/4, 1/2
-    // factors are block-averaged and can alias when scaled all the way to the
-    // target; decoding to ~2x lets `fast_image_resize` perform the final
-    // high-quality downsample without a full-size decode.
-    let turbo_target = thumbnail_size.saturating_mul(2);
+    // Decode straight to the thumbnail edge (libjpeg-turbo picks 1/2..1/8 so
+    // output lands between thumbnail_size and 2x it). Requesting 2x here forced
+    // an extra DCT step: a 4000x3000 source decoded to 2000x1500 (3 MP) for a
+    // 512px thumbnail instead of 1000x750.
+    //
+    // Reference (idea only, independently reimplemented on LAP's
+    // libjpeg-turbo shim): Picaluma,
+    // https://github.com/mokyiichek/picaluma (commit 562133dda76c3881d6ea59728b683cbf7c8d3f08),
+    // src-tauri/src/thumbs.rs `decode_scaled` / `decode_jpeg_scaled` — DCT
+    // scaling 1/2..1/8 straight to the thumbnail edge. Picaluma is dual
+    // licensed MIT / Apache-2.0; no Picaluma code is copied here.
+    let turbo_target = thumbnail_size;
     match crate::t_jpeg::decode_rgb8_scaled(file_path, turbo_target, turbo_target) {
         Ok((pixels, w, h)) => {
             let img = RgbImage::from_raw(w, h, pixels)

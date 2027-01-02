@@ -615,21 +615,60 @@ pub async fn get_video_thumbnail(
     }
 }
 
+/// Dedicated fallback runtime for synchronous video helpers invoked from plain
+/// OS threads (scan parse workers, thumbnail workers) that have no Tokio
+/// runtime context of their own.
+fn video_sync_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_name("lap-video-sync")
+            .enable_all()
+            .build()
+            .expect("failed to build video sync runtime")
+    })
+}
+
+fn run_video_future<F>(future: F) -> Result<F::Output, String>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle)
+            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+        {
+            Ok(tokio::task::block_in_place(|| handle.block_on(future)))
+        }
+        Ok(_) => {
+            // Single-threaded runtime: block_in_place would panic and
+            // re-entering would deadlock, so drive the future on the shared
+            // blocking runtime from a scoped OS thread.
+            let runtime = video_sync_runtime();
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || runtime.block_on(future))
+                    .join()
+                    .map_err(|_| "video blocking worker panicked".to_string())
+            })
+        }
+        Err(_) => Ok(video_sync_runtime().block_on(future)),
+    }
+}
+
 pub fn get_video_thumbnail_sync(
     file_path: &str,
     sz: u32,
     known_duration: Option<u64>,
     seek_percent: Option<u8>,
 ) -> Result<Option<Vec<u8>>, String> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|_| "No runtime handle")?;
-    tokio::task::block_in_place(|| {
-        handle.block_on(get_video_thumbnail(
-            file_path,
-            sz,
-            known_duration,
-            seek_percent,
-        ))
-    })
+    run_video_future(get_video_thumbnail(
+        file_path,
+        sz,
+        known_duration,
+        seek_percent,
+    ))?
 }
 
 #[derive(Default)]
@@ -1001,8 +1040,7 @@ async fn analyze_strategy(json: &Value, file_path: &str) -> VideoAction {
 }
 
 pub fn get_video_metadata(file_path: &str) -> Result<VideoMetadata, String> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|_| "No runtime handle")?;
-    tokio::task::block_in_place(|| handle.block_on(get_video_metadata_async(file_path)))
+    run_video_future(get_video_metadata_async(file_path))?
 }
 
 fn first_exist(meta: &HashMap<String, String>, keys: &[&str]) -> Option<String> {
@@ -1533,6 +1571,17 @@ fn hash_id(value: &str) -> u64 {
 
 #[cfg(test)]
 mod capture_date_tests {
+    #[test]
+    fn blocking_bridge_works_without_tokio_context() {
+        // Scan parse workers run on plain OS threads with no Tokio runtime;
+        // the bridge must still drive async video futures instead of failing
+        // with "No runtime handle".
+        let value = std::thread::spawn(|| super::run_video_future(async { 41 + 1 }))
+            .join()
+            .expect("thread")
+            .expect("future");
+        assert_eq!(value, 42);
+    }
     use super::*;
 
     #[test]

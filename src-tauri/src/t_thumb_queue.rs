@@ -52,6 +52,9 @@ pub(crate) static WAL_PAUSED_DEFERRALS: std::sync::atomic::AtomicU64 =
 pub(crate) enum ThumbPriority {
     Interactive = 0,
     FolderSync = 1,
+    /// Kept for backwards-compatible cap tests; persisted scan thumbnails are
+    /// now refilled into the FolderSync bucket.
+    #[allow(dead_code)]
     ScanRefresh = 2,
     FacePrewarm = 3,
 }
@@ -67,7 +70,7 @@ const PRIORITY_BUCKETS: usize = 4;
 fn bucket_cap(priority: ThumbPriority, interactive_active: bool) -> usize {
     let base = match priority {
         ThumbPriority::Interactive => return usize::MAX,
-        ThumbPriority::FolderSync => 6,
+        ThumbPriority::FolderSync => 8,
         ThumbPriority::ScanRefresh => 4,
         ThumbPriority::FacePrewarm => 2,
     };
@@ -111,12 +114,28 @@ impl ThumbPriority {
 
 #[derive(Clone)]
 pub(crate) enum ThumbnailJobKind {
+    /// Legacy metadata-refresh job kept for tests and backwards-compatible
+    /// bucket-cap coverage; production scans now enqueue `ScanThumbnail`.
+    #[allow(dead_code)]
     ScanRefresh {
         thumbnail_size: u32,
         options: RawDisplayOptions,
     },
     FolderSync {
         orientation: i32,
+    },
+    /// Thumbnail-only job for files freshly imported by the unified scan.
+    /// It deliberately skips `refresh_metadata` — the scan already parsed the
+    /// file — so thumbnail generation is not gated on a second metadata read.
+    ///
+    /// Reference (idea only): Picaluma,
+    /// https://github.com/mokyiichek/picaluma (commit 562133dda76c3881d6ea59728b683cbf7c8d3f08),
+    /// src-tauri/src/thumbs.rs background warmer keeps warm-up work separate
+    /// from file listing/indexing. Independently implemented for LAP's queue.
+    /// Picaluma is dual licensed MIT / Apache-2.0; no code copied.
+    ScanThumbnail {
+        thumbnail_size: u32,
+        options: RawDisplayOptions,
     },
     /// Face indexing needs cached thumbnail pixels so workers do not decode
     /// full-size originals. This kind only fills the cache.
@@ -160,6 +179,9 @@ impl ThumbnailJob {
                 RawDisplayOptions::rendered_bright(),
                 *orientation,
             ),
+            ThumbnailJobKind::ScanThumbnail { thumbnail_size, options } => {
+                (3, *thumbnail_size, *options, 1)
+            }
             ThumbnailJobKind::FacePrewarm { thumbnail_size } => {
                 (2, *thumbnail_size, RawDisplayOptions::default(), 1)
             }
@@ -588,13 +610,18 @@ fn refill_backlog() -> bool {
             i32::try_from(info.e_orientation).unwrap_or(1)
         };
         let (kind, priority) = match row.kind {
-            0 => (
-                ThumbnailJobKind::ScanRefresh {
+            // Persisted scan thumbnails (legacy kind 0 and new kind 3) already
+            // had their metadata parsed by the scan; regenerate the thumbnail
+            // only instead of paying for a second metadata refresh per file.
+            0 | 3 => (
+                ThumbnailJobKind::ScanThumbnail {
                     thumbnail_size: row.thumbnail_size,
                     options: options_from_row(&row),
                 },
-                ThumbPriority::ScanRefresh,
+                ThumbPriority::FolderSync,
             ),
+            // Persisted scan thumbnails are served through the FolderSync
+            // bucket regardless of the stored kind value (see refill mapping).
             1 => (
                 ThumbnailJobKind::FolderSync { orientation },
                 ThumbPriority::FolderSync,
@@ -953,6 +980,13 @@ fn process_job(job: ThumbnailJob) -> JobOutcome {
                 FolderSyncDecision::Skip => (false, None),
             }
         }
+        ThumbnailJobKind::ScanThumbnail { thumbnail_size, options } => {
+            match process_thumbnail_job(&job, 1, *thumbnail_size, *options) {
+                FolderSyncDecision::Busy => return JobOutcome::Busy,
+                FolderSyncDecision::Generated { generated, bytes } => (generated, bytes),
+                FolderSyncDecision::Skip => (false, None),
+            }
+        }
         ThumbnailJobKind::FacePrewarm { .. } => unreachable!(),
     };
     if !generated {
@@ -1088,6 +1122,20 @@ pub(crate) fn try_folder_sync_read_guard(
 /// worker re-schedule the job after [`FOLDER_SYNC_BUSY_RETRY`] instead of
 /// sleeping inside this function.
 fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> FolderSyncDecision {
+    process_thumbnail_job(
+        job,
+        orientation,
+        crate::t_utils::FOLDER_SYNC_THUMBNAIL_SIZE,
+        RawDisplayOptions::rendered_bright(),
+    )
+}
+
+fn process_thumbnail_job(
+    job: &ThumbnailJob,
+    orientation: i32,
+    thumbnail_size: u32,
+    options: RawDisplayOptions,
+) -> FolderSyncDecision {
     let job = job.clone();
     let wait_start = Instant::now();
     let decision = (|| -> Result<FolderSyncDecision, String> {
@@ -1116,8 +1164,8 @@ fn process_folder_sync(job: &ThumbnailJob, orientation: i32) -> FolderSyncDecisi
             &job.file_path,
             job.file_type,
             orientation,
-            crate::t_utils::FOLDER_SYNC_THUMBNAIL_SIZE,
-            RawDisplayOptions::rendered_bright(),
+            thumbnail_size,
+            options,
             false,
             None,
             None,

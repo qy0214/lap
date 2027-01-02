@@ -8,7 +8,7 @@
     },
     {
       "file": "src-tauri/src/t_migration.rs",
-      "line": 1406,
+      "line": 1429,
       "digest": "fab4931140a836fc"
     },
     {
@@ -30,5 +30,5 @@
     "explain_query_in_core_query": true
   },
   "violations": [],
-  "site_hash": "5575dc778937c06f"
+  "site_hash": "4ebd54096d1ae9a3"
 }

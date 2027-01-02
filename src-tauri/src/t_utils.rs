@@ -6457,8 +6457,8 @@ pub async fn index_album_worker(
                             file_path: task.file_path,
                             file_type: task.file_type,
                             invalidate: task.invalidate_thumbnail,
-                            priority: crate::t_thumb_queue::ThumbPriority::ScanRefresh,
-                            kind: crate::t_thumb_queue::ThumbnailJobKind::ScanRefresh {
+                            priority: crate::t_thumb_queue::ThumbPriority::FolderSync,
+                            kind: crate::t_thumb_queue::ThumbnailJobKind::ScanThumbnail {
                                 thumbnail_size,
                                 options: prefer_embedded_raw_thumbnail,
                             },

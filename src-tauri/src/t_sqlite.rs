@@ -1524,7 +1524,13 @@ impl ThumbBackfill {
                             prefer_pair, auto_bright, orientation, invalidate
                      FROM thumb_backfill_queue
                      WHERE library_id = ?1
-                     ORDER BY created_at ASC, file_id ASC
+                     -- Newest queued thumbnails first so fresh imports are not
+                     -- stuck behind stale backlog rows. Ordering idea from
+                     -- Picaluma (https://github.com/mokyiichek/picaluma,
+                     -- commit 562133dda76c3881d6ea59728b683cbf7c8d3f08,
+                     -- dual MIT / Apache-2.0): background warming handles the
+                     -- newest folders/photos first. Independently written SQL.
+                     ORDER BY created_at DESC, file_id ASC
                      LIMIT ?2",
                 )
                 .map_err(|e| e.to_string())?;
@@ -6366,7 +6372,7 @@ mod directory_scan_tests {
         conn.execute_batch("PRAGMA user_version=25;").unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
         crate::t_migration::check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 47);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 48);
         let history = FolderScanCounts { skipped_count: 95, skipped_size: 950, failed_count: 2, failed_size: 20 };
         assert_eq!(FolderScanState::album_counts(id).unwrap(), history);
         assert_eq!(FolderScanState::directory_scan_failed(root.id.unwrap()).unwrap(), Some(false));

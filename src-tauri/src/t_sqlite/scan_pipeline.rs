@@ -32,7 +32,9 @@ pub(crate) fn parse_worker_count(interactive: bool) -> usize {
     let cores = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get);
     if interactive {
-        cores.clamp(1, 4)
+        // Manual imports should use the machine's cores instead of stopping at
+        // 4 workers on 12th-gen+ hybrid CPUs (6P+8E / 20 threads).
+        cores.clamp(1, 8)
     } else {
         cores.clamp(1, 2)
     }
@@ -125,7 +127,7 @@ mod tests {
 
     #[test]
     fn worker_count_is_bounded_for_interactive_and_background() {
-        assert!((1..=4).contains(&parse_worker_count(true)));
+        assert!((1..=8).contains(&parse_worker_count(true)));
         assert!((1..=2).contains(&parse_worker_count(false)));
         let pipeline = ScanPipeline::new(false);
         assert!((1..=2).contains(&pipeline.workers));
