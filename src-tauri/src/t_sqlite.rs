@@ -1506,6 +1506,7 @@ impl ThumbBackfill {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take_batch(library_id: &str, limit: usize) -> Result<Vec<ThumbBackfillRow>, String> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -1576,6 +1577,77 @@ impl ThumbBackfill {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(rows)
+    }
+
+    /// Read backfill rows WITHOUT deleting them. The caller gathers the file
+    /// info and queues the jobs first, then removes the handled rows with
+    /// [`delete_batch`]. Splitting take into peek+delete closes the window
+    /// where a panic between the SELECT and the job insertion silently
+    /// dropped rows that had already been deleted from the durable queue.
+    pub fn peek_batch(library_id: &str, limit: usize) -> Result<Vec<ThumbBackfillRow>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = open_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT file_id, album_id, kind, thumbnail_size, raw_mode,
+                        prefer_pair, auto_bright, orientation, invalidate
+                 FROM thumb_backfill_queue
+                 WHERE library_id = ?1
+                 ORDER BY created_at DESC, file_id ASC
+                 LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map(params![library_id, limit as i64], |row| {
+                Ok(ThumbBackfillRow {
+                    library_id: library_id.to_string(),
+                    file_id: row.get(0)?,
+                    album_id: row.get(1)?,
+                    kind: row.get(2)?,
+                    thumbnail_size: row.get::<_, i64>(3)?.max(0) as u32,
+                    raw_mode: row.get(4)?,
+                    prefer_pair: row.get::<_, i64>(5)? != 0,
+                    auto_bright: row.get::<_, i64>(6)? != 0,
+                    orientation: row.get(7)?,
+                    invalidate: row.get::<_, i64>(8)? != 0,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            rows.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(rows)
+    }
+
+    /// Remove backfill rows whose jobs were queued (or that are unservable).
+    /// Chunked `BEGIN IMMEDIATE` DELETEs by explicit id, so nothing is lost
+    /// if the caller panics before this point — rows simply re-queue.
+    pub fn delete_batch(library_id: &str, file_ids: &[i64]) -> Result<(), String> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = open_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        const DELETE_CHUNK: usize = 400;
+        for chunk in file_ids.chunks(DELETE_CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "DELETE FROM thumb_backfill_queue WHERE library_id = ?1 AND file_id IN ({placeholders})"
+            );
+            let mut values: Vec<Box<dyn ToSql>> = vec![Box::new(library_id.to_string())];
+            for file_id in chunk {
+                values.push(Box::new(*file_id));
+            }
+            let refs: Vec<&dyn ToSql> = values.iter().map(|value| value.as_ref()).collect();
+            tx.execute(&sql, refs.as_slice()).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 

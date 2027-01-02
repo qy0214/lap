@@ -156,14 +156,17 @@ fn enqueue_db_pending() -> usize {
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// Independent CPU budget for CLIP embeddings, decoupled from the thumbnail
-/// worker pool: during an active background thumbnail backlog or foreground
-/// browsing only one embedding worker runs; during a WAL hard pause none runs.
+/// worker pool: during active foreground browsing only one embedding worker
+/// runs; during a WAL hard pause none runs.
+///
+/// The thumbnail backlog no longer throttles this budget: embedding inference
+/// is CPU-bound single-thread work while thumbnails are I/O+decode bound, and
+/// coupling the two starved scene preparation to ~0.65 embeddings/s for days
+/// (the 2027-01-02 measurement: 553k photos at 0.65/s ≈ 10 days).
 pub fn embedding_budget() -> usize {
     if crate::t_sqlite::background_writes_paused() {
         0
-    } else if crate::t_thumb_queue::queue_depth() > 64
-        || crate::t_query_timing::foreground_query_active()
-    {
+    } else if crate::t_query_timing::foreground_query_active() {
         1
     } else {
         WORKERS

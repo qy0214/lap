@@ -365,6 +365,10 @@ static QUEUE: LazyLock<JobQueue> = LazyLock::new(|| {
 });
 static STARTED: Once = Once::new();
 static REFILL_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// Wall clock of the last job that reached a terminal outcome. The watchdog
+/// compares this against pending job counts to surface a wedged drain.
+static LAST_THUMB_COMPLETION_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 /// Cooldown after a backfill read fails, so idle workers do not spin on
 /// `SQLITE_BUSY` and flood the catalog with retry transactions.
 static REFILL_RETRY_AT: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
@@ -509,6 +513,7 @@ fn start_workers(app: &AppHandle) {
             }
         }
         WORKER_COUNT.store(started, std::sync::atomic::Ordering::Release);
+        spawn_watchdog();
     });
 }
 
@@ -548,13 +553,33 @@ pub(crate) fn persist_backlog(jobs: &[ThumbnailJob]) -> Result<(), String> {
 }
 
 fn refill_backlog() -> bool {
-    if let Ok(retry_at) = REFILL_RETRY_AT.lock() {
-        if retry_at.is_some_and(|until| Instant::now() < until) {
+    // Poison recovery: a panic inside an earlier refill must not silently
+    // disable the drain forever (that exact failure mode froze the whole
+    // background pipeline with zero warnings on 2027-01-02).
+    let retry_at = match REFILL_RETRY_AT.lock() {
+        Ok(retry_at) => *retry_at,
+        Err(poisoned) => {
+            crate::t_log::lap_warn!("[thumb-queue] refill cooldown mutex recovered from poison");
+            let mut value = poisoned.into_inner();
+            let snapshot = *value;
+            *value = None;
+            snapshot
+        }
+    };
+    if retry_at.is_some_and(|until| Instant::now() < until) {
+        return false;
+    }
+    let _guard = match REFILL_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            // The panicked holder dropped its guard during unwinding, so the
+            // lock is free; recover instead of failing refills forever.
+            crate::t_log::lap_warn!("[thumb-queue] refill lock recovered from poison");
+            poisoned.into_inner()
+        }
+        Err(std::sync::TryLockError::WouldBlock) => {
             return false;
         }
-    }
-    let Ok(_guard) = REFILL_LOCK.try_lock() else {
-        return false;
     };
     let Ok(library_id) = crate::t_config::current_library_id() else {
         return false;
@@ -563,7 +588,10 @@ fn refill_backlog() -> bool {
     if capacity == 0 {
         return false;
     }
-    let rows = match ThumbBackfill::take_batch(&library_id, capacity.min(REFILL_BATCH)) {
+    // Peek first and delete only after the jobs are queued: if anything
+    // panics in between, the rows stay in the durable queue and re-queue on
+    // the next tick instead of vanishing.
+    let rows = match ThumbBackfill::peek_batch(&library_id, capacity.min(REFILL_BATCH)) {
         Ok(rows) => rows,
         Err(error) => {
             if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
@@ -573,9 +601,6 @@ fn refill_backlog() -> bool {
             return false;
         }
     };
-    if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
-        *retry_at = None;
-    }
     if rows.is_empty() {
         return false;
     }
@@ -585,13 +610,7 @@ fn refill_backlog() -> bool {
         match AFile::get_thumb_file_info_batch(&file_ids) {
         Ok(infos) => infos,
         Err(error) => {
-            // take_batch already removed the rows; put them back so a transient
-            // busy catalog does not silently drop queued thumbnails.
-            if let Err(restore_error) = ThumbBackfill::insert_batch(&rows) {
-                crate::t_log::lap_warn!(
-                    "[thumb-queue] failed to restore backfill rows: {restore_error}"
-                );
-            }
+            // Nothing was deleted: the rows stay queued for the next tick.
             if let Ok(mut retry_at) = REFILL_RETRY_AT.lock() {
                 *retry_at = Some(Instant::now() + REFILL_FAILURE_COOLDOWN);
             }
@@ -600,8 +619,12 @@ fn refill_backlog() -> bool {
         }
     };
     let mut added = 0usize;
-    for row in rows {
+    let mut handled: Vec<i64> = Vec::with_capacity(rows.len());
+    for row in &rows {
         let Some(info) = infos.get(&row.file_id) else {
+            // The catalog row is gone (deleted/moved library): drop the
+            // backfill entry so it cannot loop forever.
+            handled.push(row.file_id);
             continue;
         };
         let orientation = if row.orientation != 0 {
@@ -616,7 +639,7 @@ fn refill_backlog() -> bool {
             0 | 3 => (
                 ThumbnailJobKind::ScanThumbnail {
                     thumbnail_size: row.thumbnail_size,
-                    options: options_from_row(&row),
+                    options: options_from_row(row),
                 },
                 ThumbPriority::FolderSync,
             ),
@@ -634,7 +657,7 @@ fn refill_backlog() -> bool {
             ),
         };
         let job = ThumbnailJob {
-            library_id: row.library_id,
+            library_id: row.library_id.clone(),
             album_id: row.album_id,
             file_id: row.file_id,
             file_path: info.file_path.clone(),
@@ -645,11 +668,18 @@ fn refill_backlog() -> bool {
         };
         let mut state = lock_queue();
         if state.scheduled.contains(&job.key()) {
+            // The in-memory instance owns the work; the durable row would
+            // only re-queue a duplicate once that job completes.
+            handled.push(row.file_id);
             continue;
         }
         state.scheduled.insert(job.key());
         state.push(job);
+        handled.push(row.file_id);
         added += 1;
+    }
+    if let Err(error) = ThumbBackfill::delete_batch(&library_id, &handled) {
+        crate::t_log::lap_warn!("[thumb-queue] failed to clear handled backfill rows: {error}");
     }
     if added > 0 {
         QUEUE.1.background.notify_all();
@@ -897,61 +927,134 @@ fn worker(app: AppHandle, role: WorkerRole) {
             pending.flush_if_due(&app);
             continue;
         };
-        // Background thumbnails yield to foreground queries and to the WAL
-        // hard pause; Interactive requests are never paced.
-        if job.priority != ThumbPriority::Interactive {
-            let mut defer = false;
-            if crate::t_sqlite::background_writes_paused() {
-                WAL_PAUSED_DEFERRALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                // Park on the pacing signal while holding the job instead of
-                // re-inserting it into the queue on every worker tick.
-                let resumed = crate::t_background_pacer::wait_while_background_paused(
-                    Duration::from_millis(500),
-                );
-                if !resumed || crate::t_sqlite::background_writes_paused() {
-                    defer = true;
-                }
-            }
-            if !defer && should_wait_for_foreground() {
-                // Stateful pacing wait parks on the pacing signal rather than
-                // sleeping blindly; it returns early when the UI goes idle.
-                pacer.wait_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
-                if crate::t_sqlite::background_writes_paused() {
-                    defer = true;
-                }
-            }
-            if defer {
-                reinsert_delayed(job, PAUSED_RETRY_DELAY);
-                continue;
-            }
-        }
-        let job_priority = job.priority;
-        let job_heavy = is_heavy_thumbnail_job(&job);
-        let retry_job = job.clone();
-        let guard = ScheduledGuard { key: job.key(), priority: job_priority, heavy: job_heavy };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            process_job(job)
+        // A panic anywhere in the per-job path (event emit, queue mechanics,
+        // completion handling) must never kill the worker thread: dead
+        // workers silently stall the whole background pipeline. The catch
+        // also updates the completion clock so the watchdog can see liveness.
+        let iter = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_taken_job(job, &mut pending, &mut pacer, &app)
         }));
-        match outcome {
-            Ok(JobOutcome::Done(Some(completion))) => {
-                drop(guard);
-                pending.push(completion);
-                pending.flush_if_due(&app);
-            }
-            Ok(JobOutcome::Done(None)) => {
-                drop(guard);
-            }
-            Ok(JobOutcome::Busy) => {
-                // Requeue for a later retry instead of sleeping in the worker.
-                drop(guard);
-                reinsert_delayed(retry_job, FOLDER_SYNC_BUSY_RETRY);
+        match iter {
+            Ok(completed) => {
+                if completed {
+                    LAST_THUMB_COMPLETION_MS.store(now_ms_u64(), std::sync::atomic::Ordering::Relaxed);
+                }
             }
             Err(_) => {
-                drop(guard);
-                crate::t_log::lap_warn!("[thumb-queue] worker caught a panic; continuing");
+                crate::t_log::lap_warn!("[thumb-queue] worker iteration panicked; continuing");
             }
         }
     }
+}
+
+/// Process one taken job. Returns `true` when the job reached a terminal
+/// outcome (`Done`); `false` for deferred/busy retries that will come back.
+fn run_taken_job(
+    job: ThumbnailJob,
+    pending: &mut PendingThumbEvents,
+    pacer: &mut crate::t_background_pacer::BackgroundPacer,
+    app: &AppHandle,
+) -> bool {
+    // Background thumbnails yield to foreground queries and to the WAL
+    // hard pause; Interactive requests are never paced.
+    if job.priority != ThumbPriority::Interactive {
+        let mut defer = false;
+        if crate::t_sqlite::background_writes_paused() {
+            WAL_PAUSED_DEFERRALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Park on the pacing signal while holding the job instead of
+            // re-inserting it into the queue on every worker tick.
+            let resumed = crate::t_background_pacer::wait_while_background_paused(
+                Duration::from_millis(500),
+            );
+            if !resumed || crate::t_sqlite::background_writes_paused() {
+                defer = true;
+            }
+        }
+        if !defer && should_wait_for_foreground() {
+            // Stateful pacing wait parks on the pacing signal rather than
+            // sleeping blindly; it returns early when the UI goes idle.
+            pacer.wait_before(crate::t_background_pacer::BackgroundWork::ThumbBackground);
+            if crate::t_sqlite::background_writes_paused() {
+                defer = true;
+            }
+        }
+        if defer {
+            reinsert_delayed(job, PAUSED_RETRY_DELAY);
+            return false;
+        }
+    }
+    let job_priority = job.priority;
+    let job_heavy = is_heavy_thumbnail_job(&job);
+    let retry_job = job.clone();
+    let guard = ScheduledGuard { key: job.key(), priority: job_priority, heavy: job_heavy };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        process_job(job)
+    }));
+    match outcome {
+        Ok(JobOutcome::Done(Some(completion))) => {
+            drop(guard);
+            pending.push(completion);
+            pending.flush_if_due(app);
+            true
+        }
+        Ok(JobOutcome::Done(None)) => {
+            drop(guard);
+            true
+        }
+        Ok(JobOutcome::Busy) => {
+            // Requeue for a later retry instead of sleeping in the worker.
+            drop(guard);
+            reinsert_delayed(retry_job, FOLDER_SYNC_BUSY_RETRY);
+            false
+        }
+        Err(_) => {
+            drop(guard);
+            crate::t_log::lap_warn!("[thumb-queue] worker caught a panic; continuing");
+            true
+        }
+    }
+}
+
+fn now_ms_u64() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Background watchdog: if jobs are pending but nothing has completed for 15
+/// minutes, say so loudly. The 2027-01-02 stall ran silently for hours
+/// because every failure path was silent by construction.
+fn spawn_watchdog() {
+    let _ = std::thread::Builder::new()
+        .name("lap-thumb-watchdog".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(300));
+            let last = LAST_THUMB_COMPLETION_MS.load(std::sync::atomic::Ordering::Relaxed);
+            if last == 0 {
+                continue;
+            }
+            let now = now_ms_u64();
+            if now.saturating_sub(last) < 900_000 {
+                continue;
+            }
+            let state = lock_queue();
+            let queued: usize = state.jobs.iter().map(|bucket| bucket.len()).sum();
+            let snapshot = (queued, state.delayed.len(), state.scheduled.len(), state.in_flight);
+            drop(state);
+            if snapshot.0 == 0 && snapshot.1 == 0 && snapshot.2 == 0 {
+                continue;
+            }
+            crate::t_log::lap_warn!(
+                "[thumb-queue] watchdog: no completions for {}s while jobs are pending (queued={} delayed={} scheduled={} in_flight={:?}) — the background drain may be wedged",
+                (now - last) / 1000,
+                snapshot.0,
+                snapshot.1,
+                snapshot.2,
+                snapshot.3
+            );
+        });
 }
 
 fn should_wait_for_foreground() -> bool {
