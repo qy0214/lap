@@ -1350,25 +1350,56 @@ fn backfill_scene_embeddings(app: &tauri::AppHandle, conn: &Connection) -> Resul
         .map_err(|e| e.to_string())?;
     let total = rows.len();
     let mut produced = 0usize;
-    for (done, file_id) in rows.into_iter().enumerate() {
+    let batch = crate::t_ai_batch::batch_size();
+    for (batch_index, chunk) in rows.chunks(batch).enumerate() {
         if is_cancelled() {
             break;
         }
-        let thumb = crate::t_sqlite::AThumb::fetch(file_id)
-            .ok()
-            .flatten()
-            .and_then(|thumb| thumb.thumb_data);
-        let result = match thumb {
-            Some(bytes) => crate::t_ai_batch::encode_image_from_bytes(app, bytes),
-            None => Err("no thumbnail".to_string()),
-        };
-        if let Ok(embedding) = result {
-            if crate::t_sqlite::AFile::update_embedding(file_id, embedding).is_ok() {
-                produced += 1;
+        let mut images: Vec<Vec<u8>> = Vec::with_capacity(chunk.len());
+        let mut ids: Vec<i64> = Vec::with_capacity(chunk.len());
+        for &file_id in chunk {
+            let thumb = crate::t_sqlite::AThumb::fetch(file_id)
+                .ok()
+                .flatten()
+                .and_then(|thumb| thumb.thumb_data);
+            if let Some(bytes) = thumb {
+                images.push(bytes);
+                ids.push(file_id);
             }
         }
-        if done % 25 == 0 || done + 1 == total {
-            emit_progress(app, "embedding", done + 1, total);
+        if !images.is_empty() {
+            // One vision forward pass per batch, and one catalog transaction per
+            // batch instead of one UPDATE per image. With a GPU provider this
+            // keeps the device fed; on CPU it still removes the per-image run
+            // overhead and cuts WAL churn on a 500k-photo backfill.
+            let vectors = crate::t_ai_batch::encode_images_from_bytes_batch(app, &images);
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let mut wrote = false;
+            for (file_id, vector) in ids.iter().zip(vectors) {
+                if let Ok(embedding) = vector {
+                    let mut bytes = Vec::with_capacity(embedding.len() * 4);
+                    for value in embedding {
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                    if tx
+                        .execute(
+                            "UPDATE afiles SET embeds = ?1 WHERE id = ?2",
+                            rusqlite::params![bytes, file_id],
+                        )
+                        .is_ok()
+                    {
+                        produced += 1;
+                        wrote = true;
+                    }
+                }
+            }
+            if wrote {
+                tx.commit().map_err(|e| e.to_string())?;
+            }
+        }
+        let done = ((batch_index + 1) * batch).min(total);
+        if batch_index % 4 == 0 || done == total {
+            emit_progress(app, "embedding", done, total);
         }
     }
     Ok(produced)
@@ -1414,8 +1445,8 @@ fn backfill_enhanced_embeddings(
         .map_err(|e| e.to_string())?;
     let total = rows.len();
     let mut produced = 0usize;
-    const BATCH: usize = 12;
-    for (batch_index, chunk) in rows.chunks(BATCH).enumerate() {
+    let batch = crate::t_ai_batch::batch_size();
+    for (batch_index, chunk) in rows.chunks(batch).enumerate() {
         if is_cancelled() {
             break;
         }
@@ -1457,8 +1488,9 @@ fn backfill_enhanced_embeddings(
                 }
             }
         }
-        if batch_index % 4 == 0 || (batch_index + 1) * BATCH >= total {
-            emit_progress(app, "embedding", ((batch_index + 1) * BATCH).min(total), total);
+        let done = ((batch_index + 1) * batch).min(total);
+        if batch_index % 4 == 0 || done >= total {
+            emit_progress(app, "embedding", done, total);
         }
     }
     Ok(produced)

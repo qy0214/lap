@@ -356,7 +356,11 @@ fn build_session(path: &Path, provider: Option<t_ep::EpKind>) -> Result<Session,
         .map_err(|e| e.to_string())?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| e.to_string())?
-        .with_intra_threads(4)
+        .with_intra_threads(if matches!(provider, Some(t_ep::EpKind::Cuda)) {
+            2
+        } else {
+            4
+        })
         .map_err(|e| e.to_string())?;
     let builder = match provider {
         Some(t_ep::EpKind::Cuda) => builder

@@ -20,9 +20,13 @@ use std::sync::{Condvar, LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// How many workers drain the queue. CLIP is CPU-bound and its results are
-/// written by the engine's own lock, so more workers would only contend.
-const WORKERS: usize = 2;
+/// How many workers drain the queue. On CPU the vision tower is compute bound
+/// and `embedding_budget()` caps active workers at 2 so extra threads would only
+/// contend. On CUDA/DirectML the workers feed a single wide batch to the GPU:
+/// a few producers keep the device saturated while preprocessing and SQLite
+/// writes overlap with inference.
+const WORKERS: usize = 6;
+const CPU_WORKERS: usize = 2;
 
 /// Queue depth cap. Overflow drops the job: the row keeps `has_embedding`
 /// unset, so the next album scan re-enqueues it.
@@ -155,21 +159,24 @@ fn enqueue_db_pending() -> usize {
 }
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 
-/// Independent CPU budget for CLIP embeddings, decoupled from the thumbnail
+/// Independent budget for CLIP embeddings, decoupled from the thumbnail
 /// worker pool: during active foreground browsing only one embedding worker
 /// runs; during a WAL hard pause none runs.
 ///
-/// The thumbnail backlog no longer throttles this budget: embedding inference
-/// is CPU-bound single-thread work while thumbnails are I/O+decode bound, and
-/// coupling the two starved scene preparation to ~0.65 embeddings/s for days
-/// (the 2027-01-02 measurement: 553k photos at 0.65/s ≈ 10 days).
+/// The thumbnail backlog no longer throttles this budget: on CPU the vision
+/// tower is compute bound while thumbnails are I/O+decode bound, and coupling
+/// the two starved scene preparation to ~0.65 embeddings/s for days (the
+/// 2027-01-02 measurement: 553k photos at 0.65/s ≈ 10 days). When the GPU
+/// execution provider is active, all workers can feed the device concurrently.
 pub fn embedding_budget() -> usize {
     if crate::t_sqlite::background_writes_paused() {
         0
     } else if crate::t_query_timing::foreground_query_active() {
         1
-    } else {
+    } else if crate::t_ai::ai_uses_gpu() {
         WORKERS
+    } else {
+        CPU_WORKERS
     }
 }
 

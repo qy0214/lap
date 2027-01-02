@@ -22,17 +22,37 @@ use crate::t_ai::AiState;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use tauri::{AppHandle, Manager};
 
-/// Upper bound on images per forward pass. 8 keeps the peak activation memory of
-/// the quantised CLIP tower modest (~40MB) while amortising the run overhead.
-const DEFAULT_BATCH: usize = 8;
+/// Upper bound on images per forward pass on the CPU path: keeps the peak
+/// activation memory of the quantised CLIP tower modest (~40MB) while amortising
+/// the run overhead. On the CUDA/DirectML path the device has ample headroom and
+/// a wide batch is what keeps the GPU busy instead of paying launch overhead per
+/// image.
+const DEFAULT_CPU_BATCH: usize = 8;
+const DEFAULT_GPU_BATCH: usize = 32;
 /// How long the leader waits for company before running a short batch anyway.
-const WINDOW: std::time::Duration = std::time::Duration::from_millis(3);
+/// A slightly wider window on GPU lets concurrent embedding workers fill a
+/// full forward pass.
+const CPU_WINDOW: std::time::Duration = std::time::Duration::from_millis(3);
+const GPU_WINDOW: std::time::Duration = std::time::Duration::from_millis(6);
+
+pub fn gpu_enabled() -> bool {
+    crate::t_ai::ai_uses_gpu()
+}
 
 pub fn batch_size() -> usize {
+    let default = if gpu_enabled() {
+        DEFAULT_GPU_BATCH
+    } else {
+        DEFAULT_CPU_BATCH
+    };
     std::env::var("LAP_AI_BATCH")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .map_or(DEFAULT_BATCH, |n| n.clamp(1, 32))
+        .map_or(default, |n| n.clamp(1, 64))
+}
+
+fn company_window() -> std::time::Duration {
+    if gpu_enabled() { GPU_WINDOW } else { CPU_WINDOW }
 }
 
 struct Slot {
@@ -126,7 +146,7 @@ pub fn encode_image_from_bytes(app: &AppHandle, bytes: Vec<u8>) -> Result<Vec<f3
 
 fn take_batch(wait_for_company: bool) -> Vec<Job> {
     let limit = batch_size();
-    let deadline = std::time::Instant::now() + WINDOW;
+    let deadline = std::time::Instant::now() + company_window();
     let mut queue = match queue().lock() {
         Ok(queue) => queue,
         Err(poisoned) => poisoned.into_inner(),
@@ -181,18 +201,32 @@ fn drain_as_leader(app: &AppHandle) {
     }
 }
 
-fn run_batch(app: &AppHandle, jobs: Vec<Job>) {
-    if jobs.is_empty() {
-        return;
+/// Encode a caller-supplied batch in one vision-model forward pass.
+///
+/// Used by the scene-clustering backfill, which already owns a full batch of
+/// thumbnails: going through the leader/follower coalescer would add a 3–6ms
+/// wait and a queue round-trip for every batch.
+pub fn encode_images_from_bytes_batch(
+    app: &AppHandle,
+    items: &[Vec<u8>],
+) -> Vec<Result<Vec<f32>, String>> {
+    if items.is_empty() {
+        return Vec::new();
     }
     let state = app.state::<AiState>();
     let mut engine = match state.0.lock() {
         Ok(engine) => engine,
         Err(poisoned) => poisoned.into_inner(),
     };
+    engine.encode_images_from_bytes_batch(items)
+}
+
+fn run_batch(app: &AppHandle, jobs: Vec<Job>) {
+    if jobs.is_empty() {
+        return;
+    }
     let payloads: Vec<Vec<u8>> = jobs.iter().map(|job| job.bytes.clone()).collect();
-    let results = engine.encode_images_from_bytes_batch(&payloads);
-    drop(engine);
+    let results = encode_images_from_bytes_batch(app, &payloads);
     for (job, result) in jobs.into_iter().zip(results) {
         job.slot.publish(result);
     }
@@ -215,11 +249,11 @@ mod tests {
     fn batch_size_is_clamped() {
         // SAFETY: single-threaded test that restores the variable immediately.
         unsafe { std::env::set_var("LAP_AI_BATCH", "999") };
-        assert_eq!(batch_size(), 32);
+        assert_eq!(batch_size(), 64);
         unsafe { std::env::set_var("LAP_AI_BATCH", "0") };
         assert_eq!(batch_size(), 1);
         unsafe { std::env::remove_var("LAP_AI_BATCH") };
-        assert_eq!(batch_size(), DEFAULT_BATCH);
+        assert!((1..=64).contains(&batch_size()));
     }
 
     #[test]

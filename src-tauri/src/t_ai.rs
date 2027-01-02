@@ -6,10 +6,13 @@ use crate::t_common;
 use image::DynamicImage;
 use ndarray::{Array, Array4};
 use ort::{
+    execution_providers::CUDAExecutionProvider,
     inputs,
     session::{Session, builder::GraphOptimizationLevel},
     value::Value,
 };
+#[cfg(windows)]
+use ort::execution_providers::DirectMLExecutionProvider;
 use reqwest::header::{CONTENT_RANGE, RANGE, USER_AGENT};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -36,25 +39,55 @@ pub struct AiEngine {
 
 /// Intra-op threads for the CLIP sessions.
 ///
-/// The vision tower is compute bound and only one inference runs at a time (the
-/// engine lock serialises them), so thread count is the main lever: measured on
-/// the bundled 224px quantised tower, 2 threads cost 41.8ms/image while 16 cost
-/// 29.1ms/image. Half the cores (capped) keeps the UI and thumbnail work alive
-/// without leaving the encoder starved.
-fn ai_intra_threads() -> usize {
+/// On the CPU path the vision tower is compute bound and only one inference runs
+/// at a time (the engine lock serialises them), so thread count is the main
+/// lever: measured on the bundled 224px quantised tower, 2 threads cost
+/// 41.8ms/image while 16 cost 29.1ms/image. Half the cores (capped) keeps the UI
+/// and thumbnail work alive without leaving the encoder starved.
+///
+/// On the GPU path the CUDA/DirectML EP runs the convolutions and matmuls on the
+/// device; extra CPU intra threads only compete with image decode and SQLite,
+/// so a small pool is used for the fallback operators.
+fn ai_intra_threads(gpu: bool) -> usize {
     if let Ok(v) = std::env::var("LAP_AI_THREADS")
         && let Ok(n) = v.parse::<usize>()
     {
         return n.clamp(1, 32);
     }
+    if gpu {
+        return 2;
+    }
     let cores = std::thread::available_parallelism()
         .map_or(4, std::num::NonZero::get);
-    // Embedding runs as a background catch-up queue while the catalog walk
-    // and thumbnail pipeline are also active. A wide intra pool here (8+)
-    // starves those phases: measured on a 20-thread machine, intra=8 kept
-    // ~8 cores busy and throttled the import to ~13 files/s. cores/4 keeps
-    // the queue useful without crowding out the foreground import.
-    (cores / 4).clamp(1, 4)
+    (cores / 2).clamp(2, 8)
+}
+
+/// GPU execution provider for the CLIP vision tower, when the decision cache
+/// says a real accelerator passed the probe and the loaded ORT library can host
+/// it. Returns `None` on CPU-only or unprobed machines so session creation never
+/// blocks startup on a GPU probe.
+fn ai_gpu_provider() -> Option<crate::t_ep::EpKind> {
+    let lib = crate::t_ort::ensure().ok()?;
+    let decision = crate::t_ep::cached_decision()?;
+    if decision.effective == crate::t_ep::EpKind::Cpu
+        || !crate::t_ep::preference_allows(decision.effective)
+    {
+        return None;
+    }
+    match decision.effective {
+        crate::t_ep::EpKind::Cuda if lib.from_pack => Some(crate::t_ep::EpKind::Cuda),
+        #[cfg(windows)]
+        crate::t_ep::EpKind::DirectMl => Some(crate::t_ep::EpKind::DirectMl),
+        _ => None,
+    }
+}
+
+/// Whether the CLIP vision session actually runs on a GPU execution provider.
+/// Cached for the process lifetime: the ORT library and the EP decision are
+/// fixed once the AI engine is loaded, and this is queried on every batch.
+pub fn ai_uses_gpu() -> bool {
+    static GPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GPU.get_or_init(|| ai_gpu_provider().is_some())
 }
 const MULTILINGUAL_TEXT_MODEL_URL: &str =
     "https://github.com/julyx10/lap-binaries/releases/download/models/text_model.onnx";
@@ -225,15 +258,80 @@ impl AiEngine {
     }
 
     fn load_session(path: &Path, model_name: &str) -> Result<Session, String> {
-        crate::t_ort::ensure()?;
-        Session::builder()
-            .map_err(|e| e.to_string())?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| e.to_string())?
-            .with_intra_threads(ai_intra_threads())
-            .map_err(|e| e.to_string())?
-            .commit_from_file(path)
-            .map_err(|e| format!("Failed to load {model_name} model from {path:?}: {e}"))
+        let lib = crate::t_ort::ensure()?;
+        let gpu_ep = ai_gpu_provider();
+        let build = |with_gpu: bool| -> Result<Session, String> {
+            let mut builder = Session::builder()
+                .map_err(|e| e.to_string())?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| e.to_string())?
+                .with_intra_threads(ai_intra_threads(with_gpu))
+                .map_err(|e| e.to_string())?;
+            if with_gpu {
+                builder = match gpu_ep {
+                    Some(crate::t_ep::EpKind::Cuda) => {
+                        let device = crate::t_ep::cached_decision()
+                            .and_then(|decision| decision.device)
+                            .unwrap_or(0);
+                        builder
+                            .with_execution_providers([
+                                CUDAExecutionProvider::default()
+                                    .with_device_id(device)
+                                    .with_tf32(true)
+                                    .build()
+                                    .error_on_failure(),
+                            ])
+                            .map_err(|e| e.to_string())?
+                    }
+                    #[cfg(windows)]
+                    Some(crate::t_ep::EpKind::DirectMl) => {
+                        let device = crate::t_ep::cached_decision()
+                            .and_then(|decision| decision.device)
+                            .unwrap_or(0);
+                        builder
+                            .with_execution_providers([
+                                DirectMLExecutionProvider::default()
+                                    .with_device_id(device)
+                                    .build(),
+                            ])
+                            .map_err(|e| e.to_string())?
+                    }
+                    _ => builder,
+                };
+            }
+            builder
+                .commit_from_file(path)
+                .map_err(|e| format!("Failed to load {model_name} model from {path:?}: {e}"))
+        };
+
+        // The text tower is tiny and latency-sensitive for interactive search;
+        // keep it on CPU. The vision tower is the throughput bottleneck for
+        // scene clustering and embedding backfill, so give it the GPU.
+        if model_name == "vision" && let Some(ep) = gpu_ep {
+            match build(true) {
+                Ok(session) => {
+                    crate::t_log::info(
+                        "ai",
+                        &format!(
+                            "CLIP vision session on {} ({})",
+                            ep.as_str(),
+                            lib.path.display()
+                        ),
+                    );
+                    return Ok(session);
+                }
+                Err(error) => {
+                    crate::t_log::warn(
+                        "ai",
+                        &format!(
+                            "CLIP vision session failed on {}, falling back to CPU: {error}",
+                            ep.as_str()
+                        ),
+                    );
+                }
+            }
+        }
+        build(false)
     }
 
     fn resource_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
